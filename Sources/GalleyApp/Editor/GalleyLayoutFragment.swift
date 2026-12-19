@@ -85,6 +85,30 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         fatalError("init(coder:) is not supported")
     }
 
+    public override var topMargin: CGFloat {
+        guard let chrome = decoration.fencedCodeChrome else {
+            return super.topMargin
+        }
+        switch chrome.position {
+        case .single, .first:
+            return decoration.theme.fencedCodeVerticalPadding
+        case .middle, .last:
+            return 0
+        }
+    }
+
+    public override var bottomMargin: CGFloat {
+        guard let chrome = decoration.fencedCodeChrome else {
+            return super.bottomMargin
+        }
+        switch chrome.position {
+        case .single, .last:
+            return decoration.theme.fencedCodeVerticalPadding
+        case .first, .middle:
+            return 0
+        }
+    }
+
     public override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
         let height = max(bounds.height, decoratedContentHeight)
@@ -153,7 +177,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
            last.characterRange.length == 0
         {
             let prev = textLineFragments[textLineFragments.count - 2]
-            return prev.typographicBounds.maxY
+            return prev.typographicBounds.maxY + bottomMargin
         }
         return layoutFragmentFrame.height
     }
@@ -171,12 +195,19 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             return
         }
 
-        let rect = CGRect(x: columnOriginX, y: origin.y, width: width, height: height)
-        let radius = min(theme.fencedCodeCornerRadius, min(width, height) * 0.5)
         let position = chrome.position
-
         let roundTop = position == .single || position == .first
         let roundBottom = position == .single || position == .last
+
+        let topBleed: CGFloat = roundTop ? 0 : 0.5
+        let bottomBleed: CGFloat = roundBottom ? 0 : 0.5
+        let rect = CGRect(
+            x: columnOriginX,
+            y: origin.y - topBleed,
+            width: width,
+            height: height + topBleed + bottomBleed
+        )
+        let radius = min(theme.fencedCodeCornerRadius, min(width, height) * 0.5)
 
         let fillPath = Self.cardPath(
             in: rect,

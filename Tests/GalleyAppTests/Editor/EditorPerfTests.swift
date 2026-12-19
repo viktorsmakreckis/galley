@@ -596,10 +596,11 @@ final class EditorPerfTests: XCTestCase {
 
             var checksum = EditorBenchRunner.fnvOffsetBasis
             var errors = 0
-            var currentY = clipView.bounds.origin.y
+            let trialStartY = clipView.bounds.origin.y
+            var currentY = trialStartY
 
             for step in 1...stepsPerTrial {
-                let targetY = baseScrollY + CGFloat(step) * stepDeltaY
+                let targetY = trialStartY + CGFloat(step) * stepDeltaY
                 let start = ContinuousClock.now
                 clipView.scroll(to: NSPoint(x: 0, y: targetY))
                 controller.scrollView.reflectScrolledClipView(clipView)

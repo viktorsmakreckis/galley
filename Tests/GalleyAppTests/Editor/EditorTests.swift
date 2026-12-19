@@ -388,7 +388,10 @@ final class EditorTests: XCTestCase {
 
             let openFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: fenceOpen.location, in: controller))
             let contentFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: fenceContent.location, in: controller))
+            let lastContentOffset = try nsRange(of: "}\n```", in: source).location
+            let lastContentFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: lastContentOffset, in: controller))
             let closeFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: fenceClose.location, in: controller))
+            let theme = GalleyEditorTheme.theme(for: mode)
 
             switch mode {
             case .technicalIDE:
@@ -410,6 +413,12 @@ final class EditorTests: XCTestCase {
                 } else {
                     XCTFail("Expected .styledCard on closing fence in technicalIDE")
                 }
+                XCTAssertEqual(openFrag.topMargin, theme.fencedCodeVerticalPadding)
+                XCTAssertEqual(openFrag.bottomMargin, 0)
+                XCTAssertEqual(contentFrag.topMargin, 0)
+                XCTAssertEqual(contentFrag.bottomMargin, 0)
+                XCTAssertEqual(closeFrag.topMargin, 0)
+                XCTAssertEqual(closeFrag.bottomMargin, theme.fencedCodeVerticalPadding)
 
             case .monospaceWriter:
                 XCTAssertEqual(openFrag.decoration.hangingMarker?.kind, .fencedCodeOpening(infoString: "swift"))
@@ -418,11 +427,25 @@ final class EditorTests: XCTestCase {
                 XCTAssertEqual(closeFrag.decoration.hangingMarker?.displayText, "```")
                 XCTAssertNil(openFrag.decoration.fencedCodeChrome)
                 XCTAssertNil(closeFrag.decoration.fencedCodeChrome)
-                if case .hangingContent(_, let lang) = contentFrag.decoration.fencedCodeChrome {
+                if case .hangingContent(let pos, let lang) = contentFrag.decoration.fencedCodeChrome {
+                    XCTAssertEqual(pos, .first)
                     XCTAssertEqual(lang, "swift")
                 } else {
-                    XCTFail("Expected .hangingContent on fenced code content in monospaceWriter")
+                    XCTFail("Expected .hangingContent(.first) on first code line in monospaceWriter")
                 }
+                if case .hangingContent(let pos, _) = lastContentFrag.decoration.fencedCodeChrome {
+                    XCTAssertEqual(pos, .last)
+                } else {
+                    XCTFail("Expected .hangingContent(.last) on closing code line in monospaceWriter")
+                }
+                XCTAssertEqual(contentFrag.topMargin, theme.fencedCodeVerticalPadding)
+                XCTAssertEqual(contentFrag.bottomMargin, 0)
+                XCTAssertEqual(lastContentFrag.topMargin, 0)
+                XCTAssertEqual(lastContentFrag.bottomMargin, theme.fencedCodeVerticalPadding)
+                let codeX = try XCTUnwrap(
+                    controller.selectionFrames(for: NSRange(location: fenceContent.location, length: 1)).first
+                ).minX
+                XCTAssertEqual(codeX - bodyX1, theme.fencedCodeHorizontalInset, accuracy: 0.5)
             }
         }
     }

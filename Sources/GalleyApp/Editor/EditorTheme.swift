@@ -32,6 +32,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let blockquoteIndent: CGFloat
     public let blockquoteBarWidth: CGFloat
     public let fencedCodeHorizontalInset: CGFloat
+    public let fencedCodeVerticalPadding: CGFloat
     public let fencedCodeCornerRadius: CGFloat
     public let concealedFontSize: CGFloat
     public let lineHeightMultiple: CGFloat
@@ -81,11 +82,12 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
 
     public init(
         chromeMode: EditorChromeMode,
-        leftGutterWidth: CGFloat = 68,
-        gutterMarkerGap: CGFloat = 14,
+        leftGutterWidth: CGFloat = 80,
+        gutterMarkerGap: CGFloat = 16,
         blockquoteIndent: CGFloat = 16,
         blockquoteBarWidth: CGFloat = 2.5,
-        fencedCodeHorizontalInset: CGFloat = 14,
+        fencedCodeHorizontalInset: CGFloat = 18,
+        fencedCodeVerticalPadding: CGFloat = 10,
         fencedCodeCornerRadius: CGFloat = 6,
         concealedFontSize: CGFloat = 0.01,
         lineHeightMultiple: CGFloat = 1.45,
@@ -97,6 +99,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.blockquoteIndent = blockquoteIndent
         self.blockquoteBarWidth = blockquoteBarWidth
         self.fencedCodeHorizontalInset = fencedCodeHorizontalInset
+        self.fencedCodeVerticalPadding = fencedCodeVerticalPadding
         self.fencedCodeCornerRadius = fencedCodeCornerRadius
         self.concealedFontSize = concealedFontSize
         self.lineHeightMultiple = lineHeightMultiple
@@ -281,6 +284,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             && lhs.blockquoteIndent == rhs.blockquoteIndent
             && lhs.blockquoteBarWidth == rhs.blockquoteBarWidth
             && lhs.fencedCodeHorizontalInset == rhs.fencedCodeHorizontalInset
+            && lhs.fencedCodeVerticalPadding == rhs.fencedCodeVerticalPadding
             && lhs.fencedCodeCornerRadius == rhs.fencedCodeCornerRadius
             && lhs.concealedFontSize == rhs.concealedFontSize
             && lhs.lineHeightMultiple == rhs.lineHeightMultiple
