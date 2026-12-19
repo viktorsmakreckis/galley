@@ -1,0 +1,275 @@
+import Darwin
+import Foundation
+
+public struct AtomicWriteResult: Sendable, Equatable, Hashable {
+    public let identity: FileIdentity
+    public let bytesWritten: Int
+    public let posixPermissions: UInt16
+
+    public init(identity: FileIdentity, bytesWritten: Int, posixPermissions: UInt16) {
+        self.identity = identity
+        self.bytesWritten = bytesWritten
+        self.posixPermissions = posixPermissions
+    }
+}
+
+public enum AtomicFileWriterError: Error, Sendable, Equatable {
+    case invalidDestinationURL(URL)
+    case posixError(operation: String, code: Int32, path: String)
+}
+
+public enum AtomicFileWriter: Sendable {
+    private static let kernelManagedXattrs: Set<String> = [
+        "com.apple.provenance",
+        "com.apple.macl"
+    ]
+    private static let maxXattrRangeRetries = 8
+
+    public static func write(
+        _ data: Data,
+        to destinationURL: URL,
+        permissions: UInt16? = nil,
+        beforeRename: ((FileIdentity) -> Void)? = nil
+    ) throws -> AtomicWriteResult {
+        guard destinationURL.isFileURL, !destinationURL.hasDirectoryPath else {
+            throw AtomicFileWriterError.invalidDestinationURL(destinationURL)
+        }
+
+        let targetPath = destinationURL.path(percentEncoded: false)
+        guard !targetPath.isEmpty, targetPath != "/" else {
+            throw AtomicFileWriterError.invalidDestinationURL(destinationURL)
+        }
+
+        let directoryPath = destinationURL.deletingLastPathComponent().path(percentEncoded: false)
+        guard !directoryPath.isEmpty else {
+            throw AtomicFileWriterError.invalidDestinationURL(destinationURL)
+        }
+
+        var existingStat = stat()
+        let targetExists: Bool
+        if Darwin.lstat(targetPath, &existingStat) == 0 {
+            if (existingStat.st_mode & S_IFMT) == S_IFDIR {
+                throw AtomicFileWriterError.posixError(operation: "lstat", code: EISDIR, path: targetPath)
+            }
+            targetExists = true
+        } else {
+            let err = errno
+            if err == ENOENT {
+                targetExists = false
+            } else {
+                throw AtomicFileWriterError.posixError(operation: "lstat", code: err, path: targetPath)
+            }
+        }
+
+        let resolvedPermissions: UInt16
+        if let permissions {
+            resolvedPermissions = permissions & 0o7777
+        } else if targetExists {
+            resolvedPermissions = UInt16(existingStat.st_mode & 0o7777)
+        } else {
+            resolvedPermissions = 0o644
+        }
+
+        let tempName = ".galley-tmp-\(UUID().uuidString).tmp"
+        let tempPath = destinationURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(tempName, isDirectory: false)
+            .path(percentEncoded: false)
+
+        let fd = Darwin.open(
+            tempPath,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+            mode_t(0o600)
+        )
+        if fd < 0 {
+            throw AtomicFileWriterError.posixError(operation: "open", code: errno, path: tempPath)
+        }
+
+        var fdOpen = true
+        var renamed = false
+        defer {
+            if fdOpen {
+                _ = Darwin.close(fd)
+            }
+            if !renamed {
+                _ = Darwin.unlink(tempPath)
+            }
+        }
+
+        let totalBytes = data.count
+        try writeAllBytes(data, to: fd, tempPath: tempPath)
+        let digest = FileIdentity.sha256(of: data)
+
+        if Darwin.fchmod(fd, mode_t(resolvedPermissions)) != 0 {
+            throw AtomicFileWriterError.posixError(operation: "fchmod", code: errno, path: tempPath)
+        }
+
+        if targetExists {
+            try copyExtendedAttributes(from: targetPath, to: fd, tempPath: tempPath)
+        }
+
+        var tempStat = stat()
+        if Darwin.fstat(fd, &tempStat) != 0 {
+            throw AtomicFileWriterError.posixError(operation: "fstat", code: errno, path: tempPath)
+        }
+
+        fdOpen = false
+        if Darwin.close(fd) != 0 {
+            throw AtomicFileWriterError.posixError(operation: "close", code: errno, path: tempPath)
+        }
+
+        let identity = FileIdentity(inode: UInt64(tempStat.st_ino), sha256: digest)
+        beforeRename?(identity)
+
+        if Darwin.rename(tempPath, targetPath) != 0 {
+            throw AtomicFileWriterError.posixError(operation: "rename", code: errno, path: targetPath)
+        }
+        renamed = true
+
+        return AtomicWriteResult(
+            identity: identity,
+            bytesWritten: totalBytes,
+            posixPermissions: resolvedPermissions
+        )
+    }
+
+    private static func writeAllBytes(_ data: Data, to fd: Int32, tempPath: String) throws {
+        let totalBytes = data.count
+        guard totalBytes > 0 else {
+            return
+        }
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return
+            }
+            var written = 0
+            while written < totalBytes {
+                let remaining = totalBytes - written
+                let result = Darwin.write(fd, baseAddress.advanced(by: written), remaining)
+                if result < 0 {
+                    let err = errno
+                    if err == EINTR {
+                        continue
+                    }
+                    throw AtomicFileWriterError.posixError(operation: "write", code: err, path: tempPath)
+                }
+                if result == 0 {
+                    throw AtomicFileWriterError.posixError(operation: "write", code: EIO, path: tempPath)
+                }
+                written += result
+            }
+        }
+    }
+
+    private static func copyExtendedAttributes(
+        from sourcePath: String,
+        to destinationFD: Int32,
+        tempPath: String
+    ) throws {
+        let names = try listExtendedAttributeNames(at: sourcePath)
+        for name in names {
+            guard let value = try readExtendedAttribute(named: name, at: sourcePath) else {
+                continue
+            }
+            let status: Int32
+            if value.isEmpty {
+                var emptyByte: UInt8 = 0
+                status = Darwin.fsetxattr(destinationFD, name, &emptyByte, 0, 0, 0)
+            } else {
+                status = value.withUnsafeBytes { rawBuffer in
+                    Darwin.fsetxattr(destinationFD, name, rawBuffer.baseAddress, value.count, 0, 0)
+                }
+            }
+            if status != 0 {
+                let err = errno
+                if err == EPERM && kernelManagedXattrs.contains(name) {
+                    continue
+                }
+                throw AtomicFileWriterError.posixError(operation: "fsetxattr", code: err, path: tempPath)
+            }
+        }
+    }
+
+    private static func listExtendedAttributeNames(at path: String) throws -> [String] {
+        for _ in 0..<maxXattrRangeRetries {
+            let requiredSize = Darwin.listxattr(path, nil, 0, XATTR_NOFOLLOW)
+            if requiredSize < 0 {
+                let err = errno
+                if err == ENOTSUP {
+                    return []
+                }
+                throw AtomicFileWriterError.posixError(operation: "listxattr", code: err, path: path)
+            }
+            if requiredSize == 0 {
+                return []
+            }
+
+            var buffer = [UInt8](repeating: 0, count: requiredSize)
+            let actualSize = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.baseAddress?.assumingMemoryBound(to: CChar.self) else {
+                    return 0
+                }
+                return Darwin.listxattr(path, baseAddress, requiredSize, XATTR_NOFOLLOW)
+            }
+
+            if actualSize < 0 {
+                let err = errno
+                if err == ERANGE {
+                    continue
+                }
+                throw AtomicFileWriterError.posixError(operation: "listxattr", code: err, path: path)
+            }
+
+            var names: [String] = []
+            var start = 0
+            for index in 0..<actualSize where buffer[index] == 0 {
+                if index > start {
+                    names.append(String(decoding: buffer[start..<index], as: UTF8.self))
+                }
+                start = index + 1
+            }
+            return names
+        }
+
+        throw AtomicFileWriterError.posixError(operation: "listxattr", code: ERANGE, path: path)
+    }
+
+    private static func readExtendedAttribute(named name: String, at path: String) throws -> [UInt8]? {
+        for _ in 0..<maxXattrRangeRetries {
+            let requiredSize = Darwin.getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
+            if requiredSize < 0 {
+                let err = errno
+                if err == ENOATTR || (err == EPERM && kernelManagedXattrs.contains(name)) {
+                    return nil
+                }
+                throw AtomicFileWriterError.posixError(operation: "getxattr", code: err, path: path)
+            }
+            if requiredSize == 0 {
+                return []
+            }
+
+            var buffer = [UInt8](repeating: 0, count: requiredSize)
+            let actualSize = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                Darwin.getxattr(path, name, rawBuffer.baseAddress, requiredSize, 0, XATTR_NOFOLLOW)
+            }
+
+            if actualSize < 0 {
+                let err = errno
+                if err == ERANGE {
+                    continue
+                }
+                if err == ENOATTR || (err == EPERM && kernelManagedXattrs.contains(name)) {
+                    return nil
+                }
+                throw AtomicFileWriterError.posixError(operation: "getxattr", code: err, path: path)
+            }
+
+            if actualSize < buffer.count {
+                buffer.removeLast(buffer.count - actualSize)
+            }
+            return buffer
+        }
+
+        throw AtomicFileWriterError.posixError(operation: "getxattr", code: ERANGE, path: path)
+    }
+}
