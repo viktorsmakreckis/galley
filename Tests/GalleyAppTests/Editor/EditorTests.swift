@@ -1071,4 +1071,200 @@ final class EditorTests: XCTestCase {
             assertZeroTextKit1Fallbacks(controller, context: "chrome switch to \(mode)")
         }
     }
+
+    func testFencedCodeBlockInteractiveTypingAndSeamlessChrome() throws {
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(size: NSSize(width: 1080, height: 720), chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let textView = controller.textView
+
+            controller.loadDocument(text: "", stabilize: true)
+            hosted.refreshLayout()
+
+            func typeText(_ string: String) {
+                let before = textView.selectedRange()
+                textView.insertText(string, replacementRange: before)
+                hosted.refreshLayout()
+            }
+
+            typeText("``` csharp")
+            typeText("\n")
+            typeText("```")
+            XCTAssertEqual(textView.galleyTextStorage.string, "``` csharp\n```")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 14, length: 0))
+            let emptyOpenFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let emptyCloseFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: 11, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(
+                    emptyOpenFrag.decoration.fencedCodeChrome,
+                    .styledCard(position: .first, language: "csharp"),
+                    "mode=\(mode): empty code block opening fence must be .first without bottom split border"
+                )
+                XCTAssertEqual(
+                    emptyCloseFrag.decoration.fencedCodeChrome,
+                    .styledCard(position: .last, language: "csharp"),
+                    "mode=\(mode): empty code block closing fence must be .last"
+                )
+            } else {
+                XCTAssertEqual(emptyOpenFrag.decoration.hangingMarker?.kind, .fencedCodeOpening(infoString: "csharp"))
+                XCTAssertEqual(emptyCloseFrag.decoration.hangingMarker?.kind, .fencedCodeClosing)
+            }
+
+            controller.loadDocument(text: "", stabilize: true)
+            hosted.refreshLayout()
+
+            typeText("```")
+            typeText("\n")
+            typeText("public")
+
+            let unclosedSource = textView.galleyTextStorage.string
+            XCTAssertEqual(unclosedSource, "```\npublic")
+            XCTAssertEqual(
+                textView.selectedRange(),
+                NSRange(location: (unclosedSource as NSString).length, length: 0),
+                "mode=\(mode): caret jumped while typing unclosed code block"
+            )
+
+            let openFragUnclosed = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let bodyFragUnclosed = try XCTUnwrap(layoutFragment(atUTF16Offset: 4, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(
+                    openFragUnclosed.decoration.fencedCodeChrome,
+                    .styledCard(position: .first, language: nil),
+                    "mode=\(mode): opening fence kept stale .single border after adding content line"
+                )
+                XCTAssertEqual(
+                    bodyFragUnclosed.decoration.fencedCodeChrome,
+                    .styledCard(position: .last, language: nil),
+                    "mode=\(mode): content line should be .last in 2-line unclosed fence"
+                )
+            } else {
+                XCTAssertNil(openFragUnclosed.decoration.fencedCodeChrome)
+                XCTAssertEqual(
+                    bodyFragUnclosed.decoration.fencedCodeChrome,
+                    .hangingContent(position: .single, language: nil)
+                )
+            }
+
+            typeText("\n")
+            typeText("```")
+
+            let closedSource = textView.galleyTextStorage.string
+            XCTAssertEqual(closedSource, "```\npublic\n```")
+            XCTAssertEqual(
+                textView.selectedRange(),
+                NSRange(location: (closedSource as NSString).length, length: 0),
+                "mode=\(mode): caret jumped while closing code block"
+            )
+
+            let openFragClosed = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let bodyFragClosed = try XCTUnwrap(layoutFragment(atUTF16Offset: 4, in: controller))
+            let closeFragClosed = try XCTUnwrap(layoutFragment(atUTF16Offset: 11, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(
+                    openFragClosed.decoration.fencedCodeChrome,
+                    .styledCard(position: .first, language: nil),
+                    "mode=\(mode): opening fence must be .first after closing fence added"
+                )
+                XCTAssertEqual(
+                    bodyFragClosed.decoration.fencedCodeChrome,
+                    .styledCard(position: .middle, language: nil),
+                    "mode=\(mode): middle content line kept stale .last border after closing fence added"
+                )
+                XCTAssertEqual(
+                    closeFragClosed.decoration.fencedCodeChrome,
+                    .styledCard(position: .last, language: nil),
+                    "mode=\(mode): closing fence must be .last"
+                )
+            } else {
+                XCTAssertNil(openFragClosed.decoration.fencedCodeChrome)
+                XCTAssertEqual(
+                    bodyFragClosed.decoration.fencedCodeChrome,
+                    .hangingContent(position: .single, language: nil)
+                )
+                XCTAssertNil(closeFragClosed.decoration.fencedCodeChrome)
+            }
+
+            controller.loadDocument(text: "```csharp\n\n```\n", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 10, length: 0))
+            hosted.refreshLayout()
+
+            let typedSequence = ["h", "i", " ", "=", " ", "1", ";"]
+            var expectedOffset = 10
+            var expectedLine = ""
+            for ch in typedSequence {
+                textView.insertText(ch, replacementRange: textView.selectedRange())
+                hosted.refreshLayout()
+                expectedOffset += ch.utf16.count
+                expectedLine += ch
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: expectedOffset, length: 0),
+                    "mode=\(mode): caret jumped after typing '\(ch)' inside fenced code block; storage=\(textView.galleyTextStorage.string.debugDescription)"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\n\(expectedLine)\n```\n")
+
+            textView.insertText("\n", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            expectedOffset += 1
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: expectedOffset, length: 0))
+            textView.insertText("x = 2;", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            expectedOffset += 6
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: expectedOffset, length: 0))
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\nhi = 1;\nx = 2;\n```\n")
+
+            let f0 = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let f1 = try XCTUnwrap(layoutFragment(atUTF16Offset: 10, in: controller))
+            let f2 = try XCTUnwrap(layoutFragment(atUTF16Offset: 18, in: controller))
+            let f3 = try XCTUnwrap(layoutFragment(atUTF16Offset: 25, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(f0.decoration.fencedCodeChrome, .styledCard(position: .first, language: "csharp"))
+                XCTAssertEqual(f1.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+                XCTAssertEqual(f2.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+                XCTAssertEqual(f3.decoration.fencedCodeChrome, .styledCard(position: .last, language: "csharp"))
+            } else {
+                XCTAssertNil(f0.decoration.fencedCodeChrome)
+                XCTAssertEqual(f1.decoration.fencedCodeChrome, .hangingContent(position: .first, language: "csharp"))
+                XCTAssertEqual(f2.decoration.fencedCodeChrome, .hangingContent(position: .last, language: "csharp"))
+                XCTAssertNil(f3.decoration.fencedCodeChrome)
+            }
+
+            assertZeroTextKit1Fallbacks(controller, context: "mode=\(mode) after interactive fenced code typing")
+
+            controller.loadDocument(text: "Title\n", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 6, length: 0))
+            hosted.refreshLayout()
+            for (idx, ch) in ["=", "=", "="].enumerated() {
+                textView.insertText(ch, replacementRange: textView.selectedRange())
+                hosted.refreshLayout()
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: 7 + idx, length: 0),
+                    "mode=\(mode): caret jumped on Setext '=' character \(idx)"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "Title\n===")
+
+            controller.loadDocument(text: "", stabilize: true)
+            hosted.refreshLayout()
+            let inlineChars = Array("hi **bold** ok").map(String.init)
+            for (idx, ch) in inlineChars.enumerated() {
+                textView.insertText(ch, replacementRange: textView.selectedRange())
+                hosted.refreshLayout()
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: idx + 1, length: 0),
+                    "mode=\(mode): caret jumped after typing '\(ch)' at \(idx) in inline emphasis"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "hi **bold** ok")
+            assertZeroTextKit1Fallbacks(controller, context: "mode=\(mode) after Setext and inline typing")
+        }
+    }
 }
