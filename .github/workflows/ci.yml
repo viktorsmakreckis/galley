@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate offline test corpus
+        run: python3 scripts/generate-corpus.py
+
+      - name: Verify test corpus outputs
+        run: |
+          test -s .build/test-corpus/markdown/commonmark_0.31.2_spec.json
+          test -s .build/test-corpus/markdown/gfm_edge_cases.md
+          test -s .build/test-corpus/markdown/gfm_expected_headings.json
+          test -s .build/test-corpus/markdown/hostile_50k.md
+          test -s .build/test-corpus/markdown/hostile_unicode.md
+          test -s .build/test-corpus/markdown/hostile_crlf.md
+          test -s .build/test-corpus/markdown/hostile_mixed_eol.md
+          test -s .build/test-corpus/markdown/hostile_bom_no_trailing_nl.md
+          test -s .build/test-corpus/markdown/showcase_sample.md
+          test -d .build/test-corpus/git_torture/.git
+          test -s .build/test-corpus/git_ignore_oracle.json
+          test -s .build/test-corpus/nav_benchmark/paths_35k.txt
+          test -s .build/test-corpus/nav_benchmark/queries_labeled.json
+
+      - name: Build release
+        run: swift build -c release
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Verify GalleyCore has no AppKit dependency
+        run: |
+          if grep -rnE '^\s*import\s+(AppKit|Cocoa)\b' Sources/GalleyCore; then
+            echo "GalleyCore must not import AppKit or Cocoa" >&2
+            exit 1
+          fi
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          FOUND=0
+          while IFS= read -r obj; do
+            FOUND=1
+            OTOOL_L="$(otool -L "$obj")"
+            if printf '%s\n' "$OTOOL_L" | grep -iqE 'AppKit|Cocoa'; then
+              echo "GalleyCore must not link AppKit or Cocoa: $obj" >&2
+              exit 1
+            fi
+            OTOOL_LOAD="$(otool -l "$obj")"
+            if printf '%s\n' "$OTOOL_LOAD" | grep -iqE 'AppKit|Cocoa'; then
+              echo "GalleyCore must not reference AppKit or Cocoa linker options: $obj" >&2
+              exit 1
+            fi
+          done < <(find "$BIN_DIR" \( -path '*GalleyCore*.build/*.o' -o -name 'GalleyCore.o' -o -name 'libGalleyCore.a' \))
+          test "$FOUND" -eq 1
+
+      - name: Build and verify Galley.app bundle
+        run: |
+          ./scripts/build-app.sh release
+          codesign --verify --strict .build/release/Galley.app
+          ./.build/release/Galley.app/Contents/MacOS/GalleyApp --smoke-exit --print-launch-ms
