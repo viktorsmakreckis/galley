@@ -132,15 +132,29 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
     private let launchStart: ContinuousClock.Instant
     private var mainWindow: NSWindow?
     private var editorController: GalleyEditorController?
+    private var pendingOpenURL: URL?
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
         self.configuration = configuration
         self.launchStart = launchStart
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.isFileURL }) else {
+            return
+        }
+        if let controller = editorController, let window = mainWindow {
+            openDocument(at: url, in: controller, window: window)
+        } else {
+            pendingOpenURL = url
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let resolvedMode = configuration.chromeMode ?? EditorChromeMode.defaultMode(isDirectory: false)
         let theme = GalleyEditorTheme.theme(for: resolvedMode)
+
+        installMinimalMainMenu()
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
@@ -153,35 +167,42 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Galley"
         window.center()
 
-        if let filePath = configuration.openFilePath {
-            let controller = GalleyEditorController(
-                frame: window.contentLayoutRect,
-                chromeMode: resolvedMode
-            )
-            window.contentView = controller.scrollView
-            editorController = controller
+        let controller = GalleyEditorController(
+            frame: window.contentLayoutRect,
+            chromeMode: resolvedMode
+        )
+        window.contentView = controller.scrollView
+        editorController = controller
+        mainWindow = window
 
-            let fileURL = URL(fileURLWithPath: filePath)
+        let initialURL = configuration.openFilePath.map { URL(fileURLWithPath: $0) } ?? pendingOpenURL
+        pendingOpenURL = nil
+
+        if let fileURL = initialURL {
             do {
                 try controller.loadFile(at: fileURL)
                 window.title = fileURL.lastPathComponent
             } catch {
-                fputs("error: failed to load \(filePath): \(error)\n", stderr)
+                fputs("error: failed to load \(fileURL.path): \(error)\n", stderr)
                 fflush(stderr)
                 exit(1)
             }
-        } else {
-            window.contentView = NSView(frame: window.contentLayoutRect)
+        } else if !configuration.smokeExit {
+            controller.loadDocument(
+                text: "# Untitled\n\nStart typing Markdown (**bold**, *italic*, `code`, [link](https://example.com)) or press Cmd+O to open a file.\n",
+                stabilize: true
+            )
+            controller.setSelection(NSRange(location: 0, length: 0))
         }
 
         window.makeKeyAndOrderFront(nil)
-        if let controller = editorController {
-            window.makeFirstResponder(controller.textView)
+        window.makeFirstResponder(controller.textView)
+        if !configuration.smokeExit {
+            NSApplication.shared.activate()
         }
         window.layoutIfNeeded()
-        editorController?.layoutVisibleViewport()
+        controller.layoutVisibleViewport()
         window.displayIfNeeded()
-        mainWindow = window
 
         let elapsed = launchStart.duration(to: ContinuousClock.now)
         let launchMilliseconds =
@@ -238,6 +259,104 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    @objc private func openDocumentPanel(_ sender: Any?) {
+        guard let controller = editorController, let window = mainWindow else {
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else {
+                return
+            }
+            Task { @MainActor in
+                self?.openDocument(at: url, in: controller, window: window)
+            }
+        }
+    }
+
+    @objc private func toggleViewMode(_ sender: Any?) {
+        guard let controller = editorController else {
+            return
+        }
+        controller.setChromeMode(controller.documentState.chromeMode.toggled)
+    }
+
+    private func openDocument(
+        at url: URL,
+        in controller: GalleyEditorController,
+        window: NSWindow
+    ) {
+        do {
+            try controller.loadFile(at: url)
+            window.title = url.lastPathComponent
+            window.layoutIfNeeded()
+            controller.layoutVisibleViewport()
+            window.displayIfNeeded()
+            window.makeFirstResponder(controller.textView)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    private func installMinimalMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Galley")
+        appMenu.addItem(
+            withTitle: "Quit Galley",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        let openItem = NSMenuItem(
+            title: "Open…",
+            action: #selector(openDocumentPanel(_:)),
+            keyEquivalent: "o"
+        )
+        openItem.target = self
+        fileMenu.addItem(openItem)
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let toggleItem = NSMenuItem(
+            title: "Toggle View Mode",
+            action: #selector(toggleViewMode(_:)),
+            keyEquivalent: "M"
+        )
+        toggleItem.keyEquivalentModifierMask = [.command, .shift]
+        toggleItem.target = self
+        viewMenu.addItem(toggleItem)
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        NSApplication.shared.mainMenu = mainMenu
     }
 
     private func applyRequestedSelection(on controller: GalleyEditorController) {
