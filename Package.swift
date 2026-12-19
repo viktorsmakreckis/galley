@@ -11,6 +11,10 @@ let package = Package(
         .library(
             name: "GalleyCore",
             targets: ["GalleyCore"]
+        ),
+        .executable(
+            name: "GalleyApp",
+            targets: ["GalleyApp"]
         )
     ],
     targets: [
@@ -76,9 +80,25 @@ let package = Package(
                 "CTreeSitterMarkdownInline"
             ]
         ),
+        .executableTarget(
+            name: "GalleyApp",
+            dependencies: [
+                "GalleyCore"
+            ]
+        ),
         .testTarget(
             name: "GalleyCoreTests",
             dependencies: [
+                "GalleyCore",
+                "CTreeSitter",
+                "CTreeSitterMarkdown",
+                "CTreeSitterMarkdownInline"
+            ]
+        ),
+        .testTarget(
+            name: "GalleyAppTests",
+            dependencies: [
+                "GalleyApp",
                 "GalleyCore",
                 "CTreeSitter",
                 "CTreeSitterMarkdown",
