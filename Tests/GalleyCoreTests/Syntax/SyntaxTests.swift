@@ -1,4 +1,6 @@
 import CTreeSitter
+import CTreeSitterMarkdown
+import CTreeSitterMarkdownInline
 import Foundation
 import XCTest
 @testable import GalleyCore
@@ -131,22 +133,21 @@ final class SyntaxTests: XCTestCase {
         let buffer = UTF8GapBuffer(mixed)
         let bridge = UTF8UTF16Bridge(buffer: buffer)
 
-        // Only '\n' (0x0A) increments rows: "a\r\n" (line 0), "b\rc\n" (line 1), "d\n" (line 2), "" (line 3)
         XCTAssertEqual(bridge.lineCount, 4)
         XCTAssertEqual(bridge.utf8ByteCount, mixed.utf8.count)
         XCTAssertEqual(bridge.utf16CodeUnitCount, mixed.utf16.count)
 
         let expectedPoints: [(Int, Int, Int)] = [
-            (0, 0, 0), // 'a'
-            (1, 0, 1), // '\r'
-            (2, 0, 2), // '\n'
-            (3, 1, 0), // 'b'
-            (4, 1, 1), // '\r' stays on row 1
-            (5, 1, 2), // 'c'
-            (6, 1, 3), // '\n'
-            (7, 2, 0), // 'd'
-            (8, 2, 1), // '\n'
-            (9, 3, 0), // EOF on trailing empty line
+            (0, 0, 0),
+            (1, 0, 1),
+            (2, 0, 2),
+            (3, 1, 0),
+            (4, 1, 1),
+            (5, 1, 2),
+            (6, 1, 3),
+            (7, 2, 0),
+            (8, 2, 1),
+            (9, 3, 0),
         ]
 
         for (byte, row, col) in expectedPoints {
@@ -161,7 +162,6 @@ final class SyntaxTests: XCTestCase {
             XCTAssertEqual(bridge.utf8Offset(for: try XCTUnwrap(UTF16CodeUnitOffset(exact: byte)), in: buffer), offset)
         }
 
-        // Column equal to non-last line length (past '\n') is invalid because that offset is next line col 0
         XCTAssertNil(bridge.utf8Offset(for: try XCTUnwrap(SyntaxPoint(line: .zero, columnUTF8Bytes: 3))))
         XCTAssertNil(bridge.point(for: try XCTUnwrap(UTF8ByteOffset(exact: 10))))
         XCTAssertNil(bridge.lineUTF8Range(for: try XCTUnwrap(DocumentLineIndex(exact: 4))))
@@ -194,7 +194,6 @@ final class SyntaxTests: XCTestCase {
             )
         }
 
-        // Verify mid-scalar UTF-8 and mid-surrogate UTF-16 return nil
         let emojiLineRange = try XCTUnwrap(bridge.lineUTF8Range(for: try XCTUnwrap(DocumentLineIndex(exact: 3))))
         let emojiStart = try XCTUnwrap(emojiLineRange.lowerBound.advanced(by: 1))
         XCTAssertNotNil(bridge.utf16Offset(for: emojiStart, in: buffer))
@@ -232,6 +231,323 @@ final class SyntaxTests: XCTestCase {
         let decoder = JSONDecoder()
         XCTAssertEqual(try decoder.decode(SyntaxPoint.self, from: encoder.encode(p1)), p1)
         XCTAssertEqual(try decoder.decode(SyntaxRange.self, from: encoder.encode(syntaxRange)), syntaxRange)
+    }
+
+    func testManagedTreeCopyEditChangedRangesAndSnapshot() throws {
+        let language = try XCTUnwrap(tree_sitter_markdown())
+        let parser = ManagedTSParser(language: language)
+        var buffer = UTF8GapBuffer("# Title\n\nParagraph one.\n\nParagraph two.\n")
+        var bridge = UTF8UTF16Bridge(buffer: buffer)
+        let tree = try XCTUnwrap(parser.parse(buffer: buffer))
+        let snapshot = SyntaxNodeSnapshot(node: tree.rootNode())
+        XCTAssertEqual(snapshot.type, "document")
+        XCTAssertTrue(snapshot.isNamed)
+        XCTAssertFalse(snapshot.hasError)
+        XCTAssertEqual(snapshot.byteRange.length, buffer.byteCount)
+
+        let treeCopy = tree.copy()
+        XCTAssertEqual(treeCopy.sExpression(), tree.sExpression())
+
+        let insertAt = try XCTUnwrap(UTF8ByteOffset(exact: 9))
+        let editRange = UTF8ByteRange(emptyAt: insertAt)
+        let replacement = Array("**bold** ".utf8)
+        XCTAssertTrue(buffer.replaceBytes(in: editRange, with: replacement))
+        let bridgeEdit = try XCTUnwrap(bridge.applyEdit(utf8Range: editRange, replacementUTF8: replacement, in: buffer))
+
+        tree.edit(bridgeEdit.tsInputEdit)
+        let reparsed = try XCTUnwrap(parser.parse(buffer: buffer, oldTree: tree))
+        let changed = tree.changedRanges(comparedTo: reparsed)
+        XCTAssertFalse(changed.isEmpty)
+
+        let cold = try XCTUnwrap(parser.parse(buffer: buffer, oldTree: nil))
+        XCTAssertEqual(reparsed.sExpression(), cold.sExpression())
+    }
+
+    func testSyntaxCursorTrailingBlankLineLinearFallback() throws {
+        let doc = "# Heading One\n\nFirst paragraph.\n\n\n\n## Heading Two\n\nSecond paragraph.\n\n\n"
+        let engine = DualGrammarEngine(doc, stabilize: false)
+
+        var sawFallbackFindingChild = false
+        var sawFastPathFindingChild = false
+
+        engine.withBlockTree { tree in
+            let root = tree.rootNode()
+            SyntaxNode.forEachDescendant(of: root, in: nil) { parent in
+                guard ts_node_child_count(parent) > 0 else {
+                    return false
+                }
+                let pStart = Int(ts_node_start_byte(parent))
+                let pEnd = Int(ts_node_end_byte(parent))
+                let cursor = SyntaxCursor(node: parent)
+                for byte in pStart..<pEnd {
+                    cursor.reset(to: parent)
+                    let goal = UTF8ByteOffset(UInt32(byte))
+                    let seek = cursor.gotoFirstChildWithDiagnostics(forByte: goal)
+                    if seek.childIndex >= 0 {
+                        let found = cursor.currentNode
+                        let foundStart = Int(ts_node_start_byte(found))
+                        let foundEnd = Int(ts_node_end_byte(found))
+                        XCTAssertTrue(foundEnd > byte || foundStart >= byte)
+                        if seek.usedLinearFallback {
+                            sawFallbackFindingChild = true
+                        } else {
+                            sawFastPathFindingChild = true
+                        }
+                    }
+                }
+
+                cursor.reset(to: parent)
+                let pastEnd = UTF8ByteOffset(UInt32(pEnd + 100))
+                let pastResult = cursor.gotoFirstChildWithDiagnostics(forByte: pastEnd)
+                XCTAssertEqual(pastResult.childIndex, -1)
+                XCTAssertTrue(ts_node_eq(cursor.currentNode, parent))
+                return true
+            }
+        }
+
+        XCTAssertTrue(sawFastPathFindingChild)
+        XCTAssertTrue(sawFallbackFindingChild, "Expected upstream tree_cursor.c -1 fallback to trigger on trailing blank lines")
+
+        let secondIdx = try XCTUnwrap(doc.range(of: "Second")?.lowerBound)
+        let secondHeadingByte = doc.utf8.distance(from: doc.utf8.startIndex, to: secondIdx)
+        let blankIdx = try XCTUnwrap(doc.range(of: "\n\n\n\n")?.lowerBound)
+        let blankStartByte = doc.utf8.distance(from: doc.utf8.startIndex, to: blankIdx) + 2
+        let blankStart = try XCTUnwrap(UTF8ByteOffset(exact: blankStartByte))
+        let queryRange = try XCTUnwrap(
+            UTF8ByteRange(lowerBound: blankStart, upperBound: try XCTUnwrap(UTF8ByteOffset(exact: secondHeadingByte + 6)))
+        )
+        let descriptors = engine.inlineDescriptors(in: queryRange)
+        let texts = descriptors.compactMap { engine.buffer.string(in: $0.byteRange) }
+        XCTAssertTrue(texts.contains(where: { $0.contains("Heading Two") }))
+        XCTAssertTrue(texts.contains(where: { $0.contains("Second paragraph") }))
+    }
+
+    func testChunkedInlineTreeCacheReuseBlockContinuationAndEviction() throws {
+        let doc = """
+        First **bold** paragraph.
+
+        > Quoted *italic* line one
+        > and **strong** line two.
+
+        Third `code` paragraph.
+        """
+        let engine = DualGrammarEngine(doc, stabilize: true)
+        engine.resetInlineCacheStats()
+
+        let descriptors = engine.allInlineDescriptors()
+        XCTAssertEqual(descriptors.count, 3)
+
+        let quotedDescriptor = descriptors[1]
+        XCTAssertFalse(quotedDescriptor.relativeIncludedRanges.isEmpty)
+
+        var strongBytes: UTF8ByteRange?
+        engine.withInlineRoot(for: quotedDescriptor) { root in
+            XCTAssertEqual(SyntaxNode.byteRange(of: root).lowerBound, quotedDescriptor.byteRange.lowerBound)
+            SyntaxNode.forEachDescendant(of: root, in: nil) { node in
+                if SyntaxNode.isType(node, "strong_emphasis") {
+                    strongBytes = SyntaxNode.byteRange(of: node)
+                }
+                return true
+            }
+        }
+        let resolvedStrong = try XCTUnwrap(strongBytes)
+        XCTAssertEqual(engine.buffer.string(in: resolvedStrong), "**strong**")
+
+        for descriptor in descriptors {
+            _ = engine.withInlineRoot(for: descriptor) { SyntaxNode.type(of: $0) }
+        }
+        XCTAssertEqual(engine.inlineCacheStats.misses, 3)
+        XCTAssertEqual(engine.inlineCacheStats.hits, 1)
+
+        let prefixRange = UTF8ByteRange(emptyAt: .zero)
+        XCTAssertNotNil(engine.applyEdit(utf8Range: prefixRange, replacementUTF8: Array("Added ".utf8), viewport: nil))
+        let statsBeforeQuery = engine.inlineCacheStats
+        let shiftedDescriptors = engine.allInlineDescriptors()
+        XCTAssertEqual(shiftedDescriptors.count, 3)
+        XCTAssertEqual(
+            shiftedDescriptors[2].byteRange.lowerBound.rawValue,
+            descriptors[2].byteRange.lowerBound.rawValue + 6
+        )
+        for descriptor in shiftedDescriptors {
+            _ = engine.withInlineRoot(for: descriptor) { SyntaxNode.sExpression(of: $0) }
+        }
+        let statsAfterQuery = engine.inlineCacheStats
+        XCTAssertEqual(statsAfterQuery.misses, statsBeforeQuery.misses, "Shifted untouched paragraphs should be cache hits")
+        XCTAssertEqual(statsAfterQuery.hits, statsBeforeQuery.hits + 3)
+
+        let smallCache = ChunkedInlineTreeCache(maxEntries: 64)
+        for index in 0..<120 {
+            let line = "Paragraph number **\(index)** with `inline_\(index)`.\n"
+            let buf = UTF8GapBuffer(line)
+            let desc = InlineNodeDescriptor(
+                byteRange: buf.fullRange,
+                startPoint: .zero,
+                endPoint: SyntaxPoint(TSPoint(row: 1, column: 0)),
+                relativeIncludedRanges: []
+            )
+            smallCache.beginEpoch()
+            XCTAssertNotNil(smallCache.tree(for: desc, in: buf))
+        }
+        XCTAssertLessThanOrEqual(smallCache.cachedCount, 64)
+    }
+
+    func testDualGrammarEngineViewportLazyMaterializationFrontmatterAndAsyncOpen() async throws {
+        let yamlDoc = "---\ntitle: Galley\n---\n\n# Real Heading\n"
+        let yamlEngine = DualGrammarEngine(yamlDoc)
+        let fmRange = try XCTUnwrap(yamlEngine.frontmatterRange)
+        XCTAssertEqual(yamlEngine.buffer.string(in: fmRange), "---\ntitle: Galley\n---\n")
+
+        let tomlDoc = "+++\ntitle = 'Galley'\n+++\n\n# Real Heading\n"
+        let tomlEngine = DualGrammarEngine(tomlDoc)
+        XCTAssertNotNil(tomlEngine.frontmatterRange)
+
+        let plainEngine = DualGrammarEngine("# No Frontmatter\n\nBody.\n")
+        XCTAssertNil(plainEngine.frontmatterRange)
+
+        let opened = await DualGrammarEngine.openAndStabilize("# Async **Open**\n\nParagraph.\n")
+        XCTAssertTrue(opened.hasStabilizedBlockTree)
+        XCTAssertEqual(DocumentSymbolExtractor.extract(from: opened).map(\.title), ["Async **Open**"])
+
+        await Self.verifyMainActorSendingTransfer()
+
+        let emojiEngine = DualGrammarEngine("a👩‍👩‍👧‍👦b")
+        let beforeText = emojiEngine.buffer.fullString()
+        let midSurrogate = try XCTUnwrap(
+            UTF16Range(location: try XCTUnwrap(UTF16CodeUnitOffset(exact: 1)), length: 1)
+        )
+        XCTAssertNil(emojiEngine.applyEdit(utf16Range: midSurrogate, replacement: "X"))
+        XCTAssertEqual(emojiEngine.buffer.fullString(), beforeText)
+
+        var manyParagraphs = "Intro\n\n"
+        for idx in 0..<300 {
+            manyParagraphs += "Paragraph \(idx) with **bold** and `code`.\n\n"
+        }
+        let bulkEngine = DualGrammarEngine(manyParagraphs, stabilize: true)
+        bulkEngine.resetInlineCacheStats()
+
+        let viewport = try XCTUnwrap(UTF8ByteRange(location: .zero, length: 200))
+        let flipResult = try XCTUnwrap(
+            bulkEngine.applyEdit(utf8Range: .zero, replacementUTF8: Array("```markdown\n".utf8), viewport: viewport)
+        )
+        XCTAssertLessThan(flipResult.materializedInlineCount, 10)
+        XCTAssertLessThan(bulkEngine.inlineCacheStats.misses, 10)
+
+        let unflipResult = try XCTUnwrap(
+            bulkEngine.applyEdit(
+                utf8Range: try XCTUnwrap(UTF8ByteRange(location: .zero, length: 12)),
+                replacementUTF8: [],
+                viewport: nil
+            )
+        )
+        XCTAssertLessThanOrEqual(unflipResult.materializedInlineCount, 64)
+        XCTAssertEqual(bulkEngine.blockSExpression(), DualGrammarEngine(manyParagraphs, stabilize: false).blockSExpression())
+    }
+
+    func testDocumentSymbolExtractorHeadingsSlugsAndDeduplication() throws {
+        let doc = """
+        # Top Title
+
+        Setext One
+        ==========
+
+        Setext Two
+        ----------
+
+        ## Heading With `Code` and [Ref Link][ref1]
+
+        ### Closing Hash Heading ###
+
+        #### Escaped Hash \\#
+
+        ##### Attached#
+
+        ## 
+        #
+        ### ###
+
+        > Multiline
+        > Setext Quote
+        > ------------
+
+        - List item
+          ###### Nested List Heading
+
+        ```markdown
+        # Ignored Backtick Fence
+        ```
+
+        ~~~
+        # Ignored Tilde Fence
+        ~~~
+
+            # Ignored Indented Code
+
+        # Duplicate
+        # Duplicate 1
+        # Duplicate
+        # API `foo_bar` & **日本語**
+
+        [ref1]: https://example.com
+        """
+
+        let engine = DualGrammarEngine(doc)
+        let symbols = DocumentSymbolExtractor.extract(from: engine)
+
+        struct ExpectedSymbol: Equatable {
+            let kind: HeadingKind
+            let level: Int
+            let title: String
+            let slug: String
+        }
+
+        let actual = symbols.map { ExpectedSymbol(kind: $0.kind, level: $0.level, title: $0.title, slug: $0.slug) }
+        XCTAssertEqual(
+            actual,
+            [
+                ExpectedSymbol(kind: .atx, level: 1, title: "Top Title", slug: "top-title"),
+                ExpectedSymbol(kind: .setext, level: 1, title: "Setext One", slug: "setext-one"),
+                ExpectedSymbol(kind: .setext, level: 2, title: "Setext Two", slug: "setext-two"),
+                ExpectedSymbol(kind: .atx, level: 2, title: "Heading With `Code` and [Ref Link][ref1]", slug: "heading-with-code-and-ref-link"),
+                ExpectedSymbol(kind: .atx, level: 3, title: "Closing Hash Heading", slug: "closing-hash-heading"),
+                ExpectedSymbol(kind: .atx, level: 4, title: "Escaped Hash \\#", slug: "escaped-hash-"),
+                ExpectedSymbol(kind: .atx, level: 5, title: "Attached#", slug: "attached"),
+                ExpectedSymbol(kind: .atx, level: 2, title: "", slug: ""),
+                ExpectedSymbol(kind: .atx, level: 1, title: "", slug: "-1"),
+                ExpectedSymbol(kind: .atx, level: 3, title: "", slug: "-2"),
+                ExpectedSymbol(kind: .setext, level: 2, title: "Multiline Setext Quote", slug: "multiline-setext-quote"),
+                ExpectedSymbol(kind: .atx, level: 6, title: "Nested List Heading", slug: "nested-list-heading"),
+                ExpectedSymbol(kind: .atx, level: 1, title: "Duplicate", slug: "duplicate"),
+                ExpectedSymbol(kind: .atx, level: 1, title: "Duplicate 1", slug: "duplicate-1"),
+                ExpectedSymbol(kind: .atx, level: 1, title: "Duplicate", slug: "duplicate-2"),
+                ExpectedSymbol(kind: .atx, level: 1, title: "API `foo_bar` & **日本語**", slug: "api-foo_bar--日本語"),
+            ]
+        )
+
+        let reverseDupEngine = DualGrammarEngine("# Foo\n# Foo\n# Foo 1\n")
+        XCTAssertEqual(
+            DocumentSymbolExtractor.extract(from: reverseDupEngine).map(\.slug),
+            ["foo", "foo-1", "foo-1-1"]
+        )
+
+        XCTAssertEqual(
+            DocumentSymbolExtractor.githubSlug(for: "Heading With `Code` and [Ref Link][ref1]"),
+            "heading-with-code-and-ref-link"
+        )
+        XCTAssertEqual(
+            DocumentSymbolExtractor.githubSlug(for: "API `foo_bar` & **日本語**"),
+            "api-foo_bar--日本語"
+        )
+
+        for symbol in symbols {
+            XCTAssertEqual(
+                engine.bridge.utf16Range(for: symbol.utf8Range, in: engine.buffer),
+                symbol.utf16Range
+            )
+            XCTAssertEqual(
+                engine.bridge.utf16Range(for: symbol.contentUTF8Range, in: engine.buffer),
+                symbol.contentUTF16Range
+            )
+        }
     }
 
     func testUTF8UTF16BridgeMultiBlockSplitMergeAndIncrementalEdits() throws {
@@ -305,6 +621,13 @@ final class SyntaxTests: XCTestCase {
                 }
             }
         }
+    }
+
+    @MainActor
+    private static func verifyMainActorSendingTransfer() async {
+        let engine = await DualGrammarEngine.openAndStabilize("## MainActor Transfer\n\nBody.\n")
+        XCTAssertTrue(engine.hasStabilizedBlockTree)
+        XCTAssertEqual(DocumentSymbolExtractor.extract(from: engine).map(\.title), ["MainActor Transfer"])
     }
 
     private func validUTF8ScalarBoundaries(in string: String) -> [Int] {
