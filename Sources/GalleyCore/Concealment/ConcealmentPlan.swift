@@ -1,0 +1,1703 @@
+import CTreeSitter
+import CTreeSitterMarkdown
+import CTreeSitterMarkdownInline
+
+/// Immutable viewport concealment snapshot produced from `DualGrammarEngine` block and inline trees.
+public struct ConcealmentPlan: Sendable, Equatable {
+    public let viewportUTF8Range: UTF8ByteRange
+    public let viewportUTF16Range: UTF16Range
+    public let selection: UTF16Range?
+    public let chromeMode: EditorChromeMode
+    public let concealedSpans: [ConcealedSpan]
+    public let revealedDelimiterSpans: [ConcealedSpan]
+    public let semanticSpans: [SemanticSpan]
+    public let hangingMarkers: [HangingMarginMarker]
+    public let fencedCodeBlocks: [FencedCodeBlockDescriptor]
+    public let atomicSkipRanges: [AtomicSkipRange]
+    public let strippedProse: StrippedProseProjection
+
+    public init(
+        viewportUTF8Range: UTF8ByteRange,
+        viewportUTF16Range: UTF16Range,
+        selection: UTF16Range?,
+        chromeMode: EditorChromeMode,
+        concealedSpans: [ConcealedSpan],
+        revealedDelimiterSpans: [ConcealedSpan],
+        semanticSpans: [SemanticSpan],
+        hangingMarkers: [HangingMarginMarker],
+        fencedCodeBlocks: [FencedCodeBlockDescriptor],
+        atomicSkipRanges: [AtomicSkipRange],
+        strippedProse: StrippedProseProjection
+    ) {
+        self.viewportUTF8Range = viewportUTF8Range
+        self.viewportUTF16Range = viewportUTF16Range
+        self.selection = selection
+        self.chromeMode = chromeMode
+        self.concealedSpans = concealedSpans
+        self.revealedDelimiterSpans = revealedDelimiterSpans
+        self.semanticSpans = semanticSpans
+        self.hangingMarkers = hangingMarkers
+        self.fencedCodeBlocks = fencedCodeBlocks
+        self.atomicSkipRanges = atomicSkipRanges
+        self.strippedProse = strippedProse
+    }
+
+    public static func build(
+        engine: DualGrammarEngine,
+        viewport: UTF8ByteRange? = nil,
+        selection: UTF16Range? = nil,
+        chromeMode: EditorChromeMode
+    ) -> ConcealmentPlan {
+        let mapper = ViewportUTF16Mapper(engine: engine, requestedViewport: viewport)
+        if mapper.viewportBytes.isEmpty {
+            let emptyProse = StrippedProseProjection(
+                sourceRange: mapper.viewportUTF16Range,
+                proseText: "",
+                proseUTF16Length: 0,
+                hiddenRanges: [],
+                segments: []
+            )
+            return ConcealmentPlan(
+                viewportUTF8Range: mapper.viewportUTF8Range,
+                viewportUTF16Range: mapper.viewportUTF16Range,
+                selection: selection,
+                chromeMode: chromeMode,
+                concealedSpans: [],
+                revealedDelimiterSpans: [],
+                semanticSpans: [],
+                hangingMarkers: [],
+                fencedCodeBlocks: [],
+                atomicSkipRanges: [],
+                strippedProse: emptyProse
+            )
+        }
+
+        var builder = PlanBuilder(
+            engine: engine,
+            mapper: mapper,
+            selection: selection,
+            chromeMode: chromeMode
+        )
+        return builder.build()
+    }
+
+    public static func build(
+        engine: DualGrammarEngine,
+        lineRange: ClosedRange<DocumentLineIndex>,
+        selection: UTF16Range? = nil,
+        chromeMode: EditorChromeMode
+    ) -> ConcealmentPlan {
+        let viewport = Self.resolveViewportRange(engine: engine, lineRange: lineRange)
+        return build(engine: engine, viewport: viewport, selection: selection, chromeMode: chromeMode)
+    }
+
+    /// Returns the atomic skip range that strictly contains `offset`, if any.
+    public func atomicSkipRange(containing offset: UTF16CodeUnitOffset) -> AtomicSkipRange? {
+        var low = 0
+        var high = atomicSkipRanges.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let candidate = atomicSkipRanges[mid]
+            if candidate.range.upperBound <= offset {
+                low = mid + 1
+            } else if candidate.range.lowerBound >= offset {
+                high = mid
+            } else {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Returns the atomic skip range whose boundary touches `offset` in `direction`, if any.
+    public func atomicSkipRange(
+        touching offset: UTF16CodeUnitOffset,
+        direction: CursorStepDirection
+    ) -> AtomicSkipRange? {
+        var low = 0
+        var high = atomicSkipRanges.count
+        switch direction {
+        case .forward:
+            while low < high {
+                let mid = low + (high - low) / 2
+                let candidate = atomicSkipRanges[mid]
+                if candidate.range.lowerBound < offset {
+                    low = mid + 1
+                } else if candidate.range.lowerBound > offset {
+                    high = mid
+                } else {
+                    return candidate
+                }
+            }
+        case .backward:
+            while low < high {
+                let mid = low + (high - low) / 2
+                let candidate = atomicSkipRanges[mid]
+                if candidate.range.upperBound < offset {
+                    low = mid + 1
+                } else if candidate.range.upperBound > offset {
+                    high = mid
+                } else {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Resolves a proposed cursor movement symmetrically across concealed atomic skip ranges.
+    public func resolveAtomicStep(
+        proposed: UTF16CodeUnitOffset,
+        direction: CursorStepDirection
+    ) -> UTF16CodeUnitOffset {
+        guard let interior = atomicSkipRange(containing: proposed) else {
+            return proposed
+        }
+        switch direction {
+        case .forward:
+            return interior.range.upperBound
+        case .backward:
+            return interior.range.lowerBound
+        }
+    }
+
+    internal struct PhaseTimings: Sendable, Equatable {
+        let viewportMapMilliseconds: Double
+        let syntaxWalkMilliseconds: Double
+        let finalizeAndProseMilliseconds: Double
+    }
+
+    internal static func buildMeasured(
+        engine: DualGrammarEngine,
+        lineRange: ClosedRange<DocumentLineIndex>,
+        selection: UTF16Range? = nil,
+        chromeMode: EditorChromeMode
+    ) -> (plan: ConcealmentPlan, timings: PhaseTimings) {
+        let t0 = ContinuousClock.now
+        let viewport = Self.resolveViewportRange(engine: engine, lineRange: lineRange)
+        let mapper = ViewportUTF16Mapper(engine: engine, requestedViewport: viewport)
+        let t1 = ContinuousClock.now
+        if mapper.viewportBytes.isEmpty {
+            let emptyPlan = build(engine: engine, viewport: .zero, selection: selection, chromeMode: chromeMode)
+            let mapMs = Self.milliseconds(from: t0.duration(to: t1))
+            return (emptyPlan, PhaseTimings(viewportMapMilliseconds: mapMs, syntaxWalkMilliseconds: 0, finalizeAndProseMilliseconds: 0))
+        }
+        var builder = PlanBuilder(
+            engine: engine,
+            mapper: mapper,
+            selection: selection,
+            chromeMode: chromeMode
+        )
+        builder.walkSyntax()
+        let t2 = ContinuousClock.now
+        let plan = builder.finalize()
+        let t3 = ContinuousClock.now
+        return (
+            plan,
+            PhaseTimings(
+                viewportMapMilliseconds: Self.milliseconds(from: t0.duration(to: t1)),
+                syntaxWalkMilliseconds: Self.milliseconds(from: t1.duration(to: t2)),
+                finalizeAndProseMilliseconds: Self.milliseconds(from: t2.duration(to: t3))
+            )
+        )
+    }
+
+    private static func resolveViewportRange(
+        engine: DualGrammarEngine,
+        lineRange: ClosedRange<DocumentLineIndex>
+    ) -> UTF8ByteRange {
+        guard !engine.buffer.isEmpty else {
+            return .zero
+        }
+        let maxLine = max(0, engine.bridge.lineCount - 1)
+        let clampedLow = min(lineRange.lowerBound.rawValue, maxLine)
+        let clampedHigh = min(max(clampedLow, lineRange.upperBound.rawValue), maxLine)
+        guard let lowIndex = DocumentLineIndex(exact: clampedLow),
+              let highIndex = DocumentLineIndex(exact: clampedHigh),
+              let lowRange = engine.bridge.lineUTF8Range(for: lowIndex),
+              let highRange = engine.bridge.lineUTF8Range(for: highIndex),
+              let resolved = UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: highRange.upperBound)
+        else {
+            return .zero
+        }
+        return resolved
+    }
+
+    private static func milliseconds(from duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1_000.0
+            + Double(duration.components.attoseconds) / 1e15
+    }
+}
+
+private struct BlockSymbols: Sendable {
+    static let shared = BlockSymbols()
+
+    let atxHeading: TSSymbol
+    let atxH1Marker: TSSymbol
+    let atxH2Marker: TSSymbol
+    let atxH3Marker: TSSymbol
+    let atxH4Marker: TSSymbol
+    let atxH5Marker: TSSymbol
+    let atxH6Marker: TSSymbol
+    let setextHeading: TSSymbol
+    let setextH1Underline: TSSymbol
+    let setextH2Underline: TSSymbol
+    let blockQuote: TSSymbol
+    let blockQuoteMarker: TSSymbol
+    let blockContinuation: TSSymbol
+    let fencedCodeBlock: TSSymbol
+    let fencedCodeBlockDelimiter: TSSymbol
+    let infoString: TSSymbol
+    let language: TSSymbol
+    let codeFenceContent: TSSymbol
+    let indentedCodeBlock: TSSymbol
+    let htmlBlock: TSSymbol
+    let minusMetadata: TSSymbol
+    let plusMetadata: TSSymbol
+    let linkReferenceDefinition: TSSymbol
+    let thematicBreak: TSSymbol
+    let paragraph: TSSymbol
+    let inline: TSSymbol
+    let pipeTableCell: TSSymbol
+
+    private init() {
+        guard let lang = tree_sitter_markdown() else {
+            preconditionFailure("tree_sitter_markdown returned nil")
+        }
+        func lookup(_ name: StaticString) -> TSSymbol {
+            let symbol: TSSymbol = name.withUTF8Buffer { buffer in
+                guard let base = buffer.baseAddress else {
+                    return 0
+                }
+                return ts_language_symbol_for_name(
+                    lang,
+                    UnsafeRawPointer(base).assumingMemoryBound(to: CChar.self),
+                    UInt32(buffer.count),
+                    true
+                )
+            }
+            precondition(symbol != 0, "Missing block symbol \(name)")
+            return symbol
+        }
+
+        self.atxHeading = lookup("atx_heading")
+        self.atxH1Marker = lookup("atx_h1_marker")
+        self.atxH2Marker = lookup("atx_h2_marker")
+        self.atxH3Marker = lookup("atx_h3_marker")
+        self.atxH4Marker = lookup("atx_h4_marker")
+        self.atxH5Marker = lookup("atx_h5_marker")
+        self.atxH6Marker = lookup("atx_h6_marker")
+        self.setextHeading = lookup("setext_heading")
+        self.setextH1Underline = lookup("setext_h1_underline")
+        self.setextH2Underline = lookup("setext_h2_underline")
+        self.blockQuote = lookup("block_quote")
+        self.blockQuoteMarker = lookup("block_quote_marker")
+        self.blockContinuation = lookup("block_continuation")
+        self.fencedCodeBlock = lookup("fenced_code_block")
+        self.fencedCodeBlockDelimiter = lookup("fenced_code_block_delimiter")
+        self.infoString = lookup("info_string")
+        self.language = lookup("language")
+        self.codeFenceContent = lookup("code_fence_content")
+        self.indentedCodeBlock = lookup("indented_code_block")
+        self.htmlBlock = lookup("html_block")
+        self.minusMetadata = lookup("minus_metadata")
+        self.plusMetadata = lookup("plus_metadata")
+        self.linkReferenceDefinition = lookup("link_reference_definition")
+        self.thematicBreak = lookup("thematic_break")
+        self.paragraph = lookup("paragraph")
+        self.inline = lookup("inline")
+        self.pipeTableCell = lookup("pipe_table_cell")
+    }
+
+    @inline(__always)
+    func atxHeadingLevel(for symbol: TSSymbol) -> Int? {
+        if symbol == atxH1Marker { return 1 }
+        if symbol == atxH2Marker { return 2 }
+        if symbol == atxH3Marker { return 3 }
+        if symbol == atxH4Marker { return 4 }
+        if symbol == atxH5Marker { return 5 }
+        if symbol == atxH6Marker { return 6 }
+        return nil
+    }
+}
+
+private struct InlineSymbols: Sendable {
+    static let shared = InlineSymbols()
+
+    let emphasis: TSSymbol
+    let strongEmphasis: TSSymbol
+    let strikethrough: TSSymbol
+    let emphasisDelimiter: TSSymbol
+    let codeSpan: TSSymbol
+    let codeSpanDelimiter: TSSymbol
+    let inlineLink: TSSymbol
+    let fullReferenceLink: TSSymbol
+    let collapsedReferenceLink: TSSymbol
+    let shortcutLink: TSSymbol
+    let linkText: TSSymbol
+    let image: TSSymbol
+    let imageDescription: TSSymbol
+    let backslashEscape: TSSymbol
+
+    private init() {
+        guard let lang = tree_sitter_markdown_inline() else {
+            preconditionFailure("tree_sitter_markdown_inline returned nil")
+        }
+        func lookup(_ name: StaticString) -> TSSymbol {
+            let symbol: TSSymbol = name.withUTF8Buffer { buffer in
+                guard let base = buffer.baseAddress else {
+                    return 0
+                }
+                return ts_language_symbol_for_name(
+                    lang,
+                    UnsafeRawPointer(base).assumingMemoryBound(to: CChar.self),
+                    UInt32(buffer.count),
+                    true
+                )
+            }
+            precondition(symbol != 0, "Missing inline symbol \(name)")
+            return symbol
+        }
+
+        self.emphasis = lookup("emphasis")
+        self.strongEmphasis = lookup("strong_emphasis")
+        self.strikethrough = lookup("strikethrough")
+        self.emphasisDelimiter = lookup("emphasis_delimiter")
+        self.codeSpan = lookup("code_span")
+        self.codeSpanDelimiter = lookup("code_span_delimiter")
+        self.inlineLink = lookup("inline_link")
+        self.fullReferenceLink = lookup("full_reference_link")
+        self.collapsedReferenceLink = lookup("collapsed_reference_link")
+        self.shortcutLink = lookup("shortcut_link")
+        self.linkText = lookup("link_text")
+        self.image = lookup("image")
+        self.imageDescription = lookup("image_description")
+        self.backslashEscape = lookup("backslash_escape")
+    }
+}
+
+private struct RawConcealedEntry {
+    let byteRange: Range<Int>
+    let span: ConcealedSpan
+    let role: AtomicSkipRole
+}
+
+private struct RawBlockquoteMarkerFragment {
+    let line: Int
+    let markerStartByte: Int
+    let markerEndByte: Int
+    let prefixStartByte: Int
+    let prefixEndByte: Int
+    let depth: Int
+}
+
+private struct PlanBuilder {
+    private static let headingDisplayTexts = ["#", "##", "###", "####", "#####", "######"]
+    private static let blockquoteDisplayTexts = [">", "> >", "> > >", "> > > >"]
+
+    private let engine: DualGrammarEngine
+    private let mapper: ViewportUTF16Mapper
+    private let selection: UTF16Range?
+    private let chromeMode: EditorChromeMode
+    private let fencedChromeStyle: FencedCodeChromeStyle
+    private let blockSymbols = BlockSymbols.shared
+    private let inlineSymbols = InlineSymbols.shared
+
+    private var rawConcealed: [RawConcealedEntry] = []
+    private var revealedSpans: [ConcealedSpan] = []
+    private var semanticSpans: [SemanticSpan] = []
+    private var hangingMarkers: [HangingMarginMarker] = []
+    private var blockquoteFragments: [RawBlockquoteMarkerFragment] = []
+    private var fencedCodeBlocks: [FencedCodeBlockDescriptor] = []
+
+    init(
+        engine: DualGrammarEngine,
+        mapper: ViewportUTF16Mapper,
+        selection: UTF16Range?,
+        chromeMode: EditorChromeMode
+    ) {
+        self.engine = engine
+        self.mapper = mapper
+        self.selection = selection
+        self.chromeMode = chromeMode
+        self.fencedChromeStyle = FencedCodeChromeStyle(chromeMode: chromeMode)
+    }
+
+    mutating func build() -> ConcealmentPlan {
+        walkSyntax()
+        return finalize()
+    }
+
+    mutating func walkSyntax() {
+        engine.withBlockTree { blockTree in
+            SyntaxNode.forEachDescendant(of: blockTree.rootNode(), in: mapper.viewportUTF8Range) { node in
+                visitBlockNode(node)
+            }
+        }
+    }
+
+    mutating func finalize() -> ConcealmentPlan {
+        finalizeBlockquoteHangingMarkers()
+
+        rawConcealed.sort { lhs, rhs in
+            if lhs.byteRange.lowerBound != rhs.byteRange.lowerBound {
+                return lhs.byteRange.lowerBound < rhs.byteRange.lowerBound
+            }
+            return lhs.byteRange.upperBound < rhs.byteRange.upperBound
+        }
+
+        var concealedSpans: [ConcealedSpan] = []
+        concealedSpans.reserveCapacity(rawConcealed.count)
+        var atomicSkipRanges: [AtomicSkipRange] = []
+        atomicSkipRanges.reserveCapacity(rawConcealed.count)
+        var hiddenByteRanges: [Range<Int>] = []
+        hiddenByteRanges.reserveCapacity(rawConcealed.count)
+        var hiddenUTF16Ranges: [UTF16Range] = []
+        hiddenUTF16Ranges.reserveCapacity(rawConcealed.count)
+
+        var lastByteEnd = -1
+        for entry in rawConcealed {
+            guard entry.byteRange.lowerBound < entry.byteRange.upperBound,
+                  entry.byteRange.lowerBound >= lastByteEnd
+            else {
+                continue
+            }
+            lastByteEnd = entry.byteRange.upperBound
+            concealedSpans.append(entry.span)
+
+            if let previousSkip = atomicSkipRanges.last,
+               previousSkip.range.upperBound == entry.span.range.lowerBound,
+               let previousBytes = hiddenByteRanges.last,
+               previousBytes.upperBound == entry.byteRange.lowerBound,
+               let mergedRange = UTF16Range(
+                   lowerBound: previousSkip.range.lowerBound,
+                   upperBound: entry.span.range.upperBound
+               ),
+               let mergedOwner = UTF16Range(
+                   lowerBound: min(previousSkip.ownerNodeRange.lowerBound, entry.span.ownerNodeRange.lowerBound),
+                   upperBound: max(previousSkip.ownerNodeRange.upperBound, entry.span.ownerNodeRange.upperBound)
+               )
+            {
+                atomicSkipRanges[atomicSkipRanges.count - 1] = AtomicSkipRange(
+                    range: mergedRange,
+                    ownerNodeRange: mergedOwner,
+                    role: .delimiterRun
+                )
+                hiddenByteRanges[hiddenByteRanges.count - 1] = previousBytes.lowerBound..<entry.byteRange.upperBound
+                hiddenUTF16Ranges[hiddenUTF16Ranges.count - 1] = mergedRange
+            } else {
+                atomicSkipRanges.append(
+                    AtomicSkipRange(
+                        range: entry.span.range,
+                        ownerNodeRange: entry.span.ownerNodeRange,
+                        role: entry.role
+                    )
+                )
+                hiddenByteRanges.append(entry.byteRange)
+                hiddenUTF16Ranges.append(entry.span.range)
+            }
+        }
+
+        revealedSpans.sort { lhs, rhs in
+            if lhs.range.lowerBound != rhs.range.lowerBound {
+                return lhs.range.lowerBound < rhs.range.lowerBound
+            }
+            return lhs.range.upperBound < rhs.range.upperBound
+        }
+
+        hangingMarkers.sort { lhs, rhs in
+            if lhs.line != rhs.line {
+                return lhs.line < rhs.line
+            }
+            if lhs.prefixRange.lowerBound != rhs.prefixRange.lowerBound {
+                return lhs.prefixRange.lowerBound < rhs.prefixRange.lowerBound
+            }
+            return lhs.markerRange.lowerBound < rhs.markerRange.lowerBound
+        }
+
+        fencedCodeBlocks.sort { lhs, rhs in
+            lhs.fullRange.lowerBound < rhs.fullRange.lowerBound
+        }
+
+        semanticSpans.sort { lhs, rhs in
+            if lhs.range.lowerBound != rhs.range.lowerBound {
+                return lhs.range.lowerBound < rhs.range.lowerBound
+            }
+            return lhs.range.length > rhs.range.length
+        }
+
+        let strippedProse = StrippedProseProjection.build(
+            viewportBytes: mapper.viewportBytes,
+            baseUTF8: mapper.viewportUTF8Range.lowerBound.rawValue,
+            sourceRange: mapper.viewportUTF16Range,
+            hiddenByteRanges: hiddenByteRanges,
+            hiddenUTF16Ranges: hiddenUTF16Ranges
+        )
+
+        return ConcealmentPlan(
+            viewportUTF8Range: mapper.viewportUTF8Range,
+            viewportUTF16Range: mapper.viewportUTF16Range,
+            selection: selection,
+            chromeMode: chromeMode,
+            concealedSpans: concealedSpans,
+            revealedDelimiterSpans: revealedSpans,
+            semanticSpans: semanticSpans,
+            hangingMarkers: hangingMarkers,
+            fencedCodeBlocks: fencedCodeBlocks,
+            atomicSkipRanges: atomicSkipRanges,
+            strippedProse: strippedProse
+        )
+    }
+
+    private mutating func visitBlockNode(_ node: TSNode) -> Bool {
+        let symbol = ts_node_symbol(node)
+
+        if symbol == blockSymbols.atxHeading {
+            handleATXHeading(node)
+            return false
+        }
+        if symbol == blockSymbols.setextHeading {
+            handleSetextHeading(node)
+            return false
+        }
+        if symbol == blockSymbols.blockQuote {
+            handleBlockQuote(node)
+            return true
+        }
+        if symbol == blockSymbols.blockQuoteMarker || symbol == blockSymbols.blockContinuation {
+            collectBlockquoteMarker(from: node)
+            return false
+        }
+        if symbol == blockSymbols.fencedCodeBlock {
+            handleFencedCodeBlock(node)
+            return false
+        }
+        if symbol == blockSymbols.inline || symbol == blockSymbols.pipeTableCell {
+            handleInlineContainer(node)
+            return false
+        }
+        if symbol == blockSymbols.indentedCodeBlock
+            || symbol == blockSymbols.htmlBlock
+            || symbol == blockSymbols.minusMetadata
+            || symbol == blockSymbols.plusMetadata
+            || symbol == blockSymbols.linkReferenceDefinition
+            || symbol == blockSymbols.thematicBreak
+        {
+            collectDirectBlockContinuations(in: node)
+            return false
+        }
+        return true
+    }
+
+    private mutating func handleATXHeading(_ node: TSNode) {
+        var level: Int?
+        var markerNode: TSNode?
+        var inlineNode: TSNode?
+
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            let childSymbol = ts_node_symbol(child)
+            if markerNode == nil, let detectedLevel = blockSymbols.atxHeadingLevel(for: childSymbol) {
+                level = detectedLevel
+                markerNode = child
+            } else if childSymbol == blockSymbols.inline {
+                inlineNode = child
+            } else if childSymbol == blockSymbols.blockContinuation {
+                collectBlockquoteMarker(from: child)
+            }
+        }
+
+        guard let headingLevel = level, let marker = markerNode else {
+            return
+        }
+
+        let headingEndByte = Int(ts_node_end_byte(node))
+        let rawMarkerStart = Int(ts_node_start_byte(marker))
+        let rawMarkerEnd = Int(ts_node_end_byte(marker))
+
+        var markerStart = rawMarkerStart
+        var markerEnd = rawMarkerEnd
+        while markerStart < markerEnd, let b = mapper.byte(at: markerStart), Self.isSpaceOrTab(b) {
+            markerStart += 1
+        }
+        while markerEnd > markerStart, let b = mapper.byte(at: markerEnd - 1), Self.isSpaceOrTab(b) {
+            markerEnd -= 1
+        }
+        if markerStart >= markerEnd {
+            markerStart = rawMarkerStart
+            markerEnd = rawMarkerEnd
+        }
+
+        var prefixEnd = markerEnd
+        let separatorLimit = inlineNode.map { Int(ts_node_start_byte($0)) } ?? headingEndByte
+        while prefixEnd < separatorLimit, let separator = mapper.byte(at: prefixEnd), Self.isSpaceOrTab(separator) {
+            prefixEnd += 1
+        }
+
+        if mapper.intersectsViewport(startByte: rawMarkerStart, endByte: prefixEnd),
+           let markerUTF16 = mapper.utf16Range(forByteStart: markerStart, end: markerEnd),
+           let prefixUTF16 = mapper.utf16Range(forByteStart: rawMarkerStart, end: prefixEnd)
+        {
+            let line = DocumentLineIndex(ts_node_start_point(marker).row)
+            let displayText = Self.headingDisplayTexts[min(max(headingLevel - 1, 0), 5)]
+            hangingMarkers.append(
+                HangingMarginMarker(
+                    line: line,
+                    kind: .heading(level: headingLevel),
+                    markerRange: markerUTF16,
+                    prefixRange: prefixUTF16,
+                    displayText: displayText
+                )
+            )
+        }
+
+        if let inline = inlineNode {
+            let inlineStart = Int(ts_node_start_byte(inline))
+            let inlineEnd = trimTrailingLineBreak(startByte: inlineStart, endByte: Int(ts_node_end_byte(inline)))
+            let contentStart = max(inlineStart, prefixEnd)
+            emitClippedSemanticSpan(
+                startByte: contentStart,
+                endByte: inlineEnd,
+                kind: .heading(level: headingLevel)
+            )
+            handleInlineContainer(inline)
+        }
+    }
+
+    private mutating func handleSetextHeading(_ node: TSNode) {
+        var level: Int?
+        var paragraphNode: TSNode?
+        var underlineNode: TSNode?
+
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            let childSymbol = ts_node_symbol(child)
+            if childSymbol == blockSymbols.setextH1Underline {
+                level = 1
+                underlineNode = child
+            } else if childSymbol == blockSymbols.setextH2Underline {
+                level = 2
+                underlineNode = child
+            } else if childSymbol == blockSymbols.paragraph {
+                paragraphNode = child
+            } else if childSymbol == blockSymbols.blockContinuation {
+                collectBlockquoteMarker(from: child)
+            }
+        }
+
+        guard let headingLevel = level else {
+            return
+        }
+
+        if let paragraph = paragraphNode {
+            let pStart = Int(ts_node_start_byte(paragraph))
+            let pEnd = trimTrailingLineBreak(startByte: pStart, endByte: Int(ts_node_end_byte(paragraph)))
+            emitClippedSemanticSpan(
+                startByte: pStart,
+                endByte: pEnd,
+                kind: .heading(level: headingLevel)
+            )
+
+            let pChildCount = ts_node_named_child_count(paragraph)
+            for idx in 0..<pChildCount {
+                let child = ts_node_named_child(paragraph, idx)
+                let sym = ts_node_symbol(child)
+                if sym == blockSymbols.inline {
+                    handleInlineContainer(child)
+                } else if sym == blockSymbols.blockContinuation {
+                    collectBlockquoteMarker(from: child)
+                }
+            }
+        }
+
+        if let underline = underlineNode {
+            let uStart = Int(ts_node_start_byte(underline))
+            let uEnd = trimTrailingLineBreak(startByte: uStart, endByte: Int(ts_node_end_byte(underline)))
+            emitClippedSemanticSpan(
+                startByte: uStart,
+                endByte: uEnd,
+                kind: .headingUnderline(level: headingLevel)
+            )
+        }
+    }
+
+    private mutating func handleBlockQuote(_ node: TSNode) {
+        let start = Int(ts_node_start_byte(node))
+        let end = trimTrailingLineBreak(startByte: start, endByte: Int(ts_node_end_byte(node)))
+        emitClippedSemanticSpan(startByte: start, endByte: end, kind: .blockquote)
+    }
+
+    private mutating func handleFencedCodeBlock(_ node: TSNode) {
+        var openingDelimiterNode: TSNode?
+        var closingDelimiterNode: TSNode?
+        var infoStringNode: TSNode?
+        var contentNode: TSNode?
+
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            let sym = ts_node_symbol(child)
+            if sym == blockSymbols.fencedCodeBlockDelimiter {
+                if openingDelimiterNode == nil {
+                    openingDelimiterNode = child
+                } else {
+                    closingDelimiterNode = child
+                }
+            } else if sym == blockSymbols.infoString {
+                infoStringNode = child
+            } else if sym == blockSymbols.codeFenceContent {
+                contentNode = child
+                collectDirectBlockContinuations(in: child)
+            } else if sym == blockSymbols.blockContinuation {
+                collectBlockquoteMarker(from: child)
+            }
+        }
+
+        guard let openDelim = openingDelimiterNode else {
+            return
+        }
+
+        let fullStart = Int(ts_node_start_byte(node))
+        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: Int(ts_node_end_byte(node)))
+        guard let fullUTF16 = mapper.utf16Range(forByteStart: fullStart, end: fullEnd) else {
+            return
+        }
+
+        let openStart = Int(ts_node_start_byte(openDelim))
+        let rawOpenEnd = infoStringNode.map { Int(ts_node_end_byte($0)) } ?? Int(ts_node_end_byte(openDelim))
+        let openEnd = trimTrailingLineBreak(startByte: openStart, endByte: rawOpenEnd)
+        guard let openUTF16 = mapper.utf16Range(forByteStart: openStart, end: openEnd) else {
+            return
+        }
+
+        var trimmedInfoRange: UTF16Range?
+        var trimmedInfoText: String?
+        var languageText: String?
+
+        if let infoNode = infoStringNode {
+            let infoRawStart = Int(ts_node_start_byte(infoNode))
+            let infoRawEnd = Int(ts_node_end_byte(infoNode))
+            if let (tStart, tEnd) = trimWhitespaceAndLineBreaks(startByte: infoRawStart, endByte: infoRawEnd) {
+                trimmedInfoRange = mapper.utf16Range(forByteStart: tStart, end: tEnd)
+                trimmedInfoText = mapper.string(startByte: tStart, endByte: tEnd)
+            }
+
+            let infoChildCount = ts_node_named_child_count(infoNode)
+            for idx in 0..<infoChildCount {
+                let infoChild = ts_node_named_child(infoNode, idx)
+                if ts_node_symbol(infoChild) == blockSymbols.language {
+                    let lStart = Int(ts_node_start_byte(infoChild))
+                    let lEnd = Int(ts_node_end_byte(infoChild))
+                    if let (tlStart, tlEnd) = trimWhitespaceAndLineBreaks(startByte: lStart, endByte: lEnd) {
+                        languageText = mapper.string(startByte: tlStart, endByte: tlEnd)
+                    }
+                    break
+                }
+            }
+            if languageText == nil {
+                languageText = trimmedInfoText
+            }
+        }
+
+        var contentUTF16: UTF16Range?
+        if let content = contentNode {
+            let cStart = Int(ts_node_start_byte(content))
+            let cEnd = Int(ts_node_end_byte(content))
+            if cStart < cEnd {
+                contentUTF16 = mapper.utf16Range(forByteStart: cStart, end: cEnd)
+                emitClippedSemanticSpan(startByte: cStart, endByte: cEnd, kind: .fencedCodeContent)
+            }
+        }
+
+        var closeUTF16: UTF16Range?
+        var closeByteRange: Range<Int>?
+        if let closeDelim = closingDelimiterNode {
+            let cStart = Int(ts_node_start_byte(closeDelim))
+            let cEnd = trimTrailingLineBreak(startByte: cStart, endByte: Int(ts_node_end_byte(closeDelim)))
+            if cStart < cEnd, let utf16 = mapper.utf16Range(forByteStart: cStart, end: cEnd) {
+                closeUTF16 = utf16
+                closeByteRange = cStart..<cEnd
+            }
+        }
+
+        fencedCodeBlocks.append(
+            FencedCodeBlockDescriptor(
+                chromeStyle: fencedChromeStyle,
+                fullRange: fullUTF16,
+                openingDelimiterRange: openUTF16,
+                infoStringRange: trimmedInfoRange,
+                language: languageText,
+                contentRange: contentUTF16,
+                closingDelimiterRange: closeUTF16
+            )
+        )
+
+        emitClippedSemanticSpan(
+            startByte: fullStart,
+            endByte: fullEnd,
+            kind: .fencedCodeBlock(chromeStyle: fencedChromeStyle, language: languageText)
+        )
+        emitClippedSemanticSpan(
+            startByte: openStart,
+            endByte: openEnd,
+            kind: .fencedCodeDelimiter(chromeStyle: fencedChromeStyle)
+        )
+        if let closeByteRange {
+            emitClippedSemanticSpan(
+                startByte: closeByteRange.lowerBound,
+                endByte: closeByteRange.upperBound,
+                kind: .fencedCodeDelimiter(chromeStyle: fencedChromeStyle)
+            )
+        }
+
+        if chromeMode == .monospaceWriter {
+            if mapper.intersectsViewport(startByte: openStart, endByte: openEnd) {
+                let openLine = DocumentLineIndex(ts_node_start_point(openDelim).row)
+                let trimmedOpenStart = trimLeadingHorizontalWhitespace(startByte: openStart, endByte: openEnd)
+                let openMarkerUTF16 = mapper.utf16Range(forByteStart: trimmedOpenStart, end: openEnd) ?? openUTF16
+                hangingMarkers.append(
+                    HangingMarginMarker(
+                        line: openLine,
+                        kind: .fencedCodeOpening(infoString: trimmedInfoText),
+                        markerRange: openMarkerUTF16,
+                        prefixRange: openUTF16,
+                        displayText: mapper.string(startByte: trimmedOpenStart, endByte: openEnd)
+                    )
+                )
+            }
+            if let closeDelim = closingDelimiterNode,
+               let closeUTF16,
+               let closeByteRange,
+               mapper.intersectsViewport(startByte: closeByteRange.lowerBound, endByte: closeByteRange.upperBound)
+            {
+                let closeLine = DocumentLineIndex(ts_node_start_point(closeDelim).row)
+                let trimmedCloseStart = trimLeadingHorizontalWhitespace(
+                    startByte: closeByteRange.lowerBound,
+                    endByte: closeByteRange.upperBound
+                )
+                let closeMarkerUTF16 = mapper.utf16Range(
+                    forByteStart: trimmedCloseStart,
+                    end: closeByteRange.upperBound
+                ) ?? closeUTF16
+                hangingMarkers.append(
+                    HangingMarginMarker(
+                        line: closeLine,
+                        kind: .fencedCodeClosing,
+                        markerRange: closeMarkerUTF16,
+                        prefixRange: closeUTF16,
+                        displayText: mapper.string(
+                            startByte: trimmedCloseStart,
+                            endByte: closeByteRange.upperBound
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    private mutating func collectDirectBlockContinuations(in node: TSNode) {
+        let childCount = ts_node_named_child_count(node)
+        guard childCount > 0 else {
+            return
+        }
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            if ts_node_symbol(child) == blockSymbols.blockContinuation {
+                collectBlockquoteMarker(from: child)
+            }
+        }
+    }
+
+    private mutating func collectBlockquoteMarker(from node: TSNode) {
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard nodeStart < nodeEnd, mapper.intersectsViewport(startByte: nodeStart, endByte: nodeEnd) else {
+            return
+        }
+        guard let slice = mapper.sliceBytes(startByte: nodeStart, endByte: nodeEnd) else {
+            return
+        }
+
+        let startRow = Int(ts_node_start_point(node).row)
+        var rowOffset = 0
+        var lineStart = slice.startIndex
+        var cursor = slice.startIndex
+
+        while cursor <= slice.endIndex {
+            let atEnd = cursor == slice.endIndex
+            if atEnd || slice[cursor] == 0x0A {
+                var lineEnd = cursor
+                if lineEnd > lineStart && slice[lineEnd - 1] == 0x0D {
+                    lineEnd -= 1
+                }
+                if lineStart < lineEnd {
+                    var firstGT: Int?
+                    var lastGT: Int?
+                    var gtCount = 0
+                    var idx = lineStart
+                    while idx < lineEnd {
+                        if slice[idx] == 0x3E {
+                            if firstGT == nil {
+                                firstGT = idx
+                            }
+                            lastGT = idx
+                            gtCount += 1
+                        }
+                        idx += 1
+                    }
+                    if let first = firstGT, let last = lastGT, gtCount > 0 {
+                        let baseShift = nodeStart - slice.startIndex
+                        let prefixStart = baseShift + lineStart
+                        let markerStart = baseShift + first
+                        let markerEnd = baseShift + last + 1
+                        var prefixEnd = markerEnd
+                        if last + 1 < lineEnd && Self.isSpaceOrTab(slice[last + 1]) {
+                            prefixEnd = markerEnd + 1
+                        }
+                        if mapper.intersectsViewport(startByte: prefixStart, endByte: prefixEnd) {
+                            blockquoteFragments.append(
+                                RawBlockquoteMarkerFragment(
+                                    line: startRow + rowOffset,
+                                    markerStartByte: markerStart,
+                                    markerEndByte: markerEnd,
+                                    prefixStartByte: prefixStart,
+                                    prefixEndByte: prefixEnd,
+                                    depth: gtCount
+                                )
+                            )
+                        }
+                    }
+                }
+                rowOffset += 1
+                lineStart = cursor + 1
+            }
+            cursor += 1
+        }
+    }
+
+    private mutating func finalizeBlockquoteHangingMarkers() {
+        guard !blockquoteFragments.isEmpty else {
+            return
+        }
+        blockquoteFragments.sort { lhs, rhs in
+            if lhs.line != rhs.line {
+                return lhs.line < rhs.line
+            }
+            if lhs.prefixStartByte != rhs.prefixStartByte {
+                return lhs.prefixStartByte < rhs.prefixStartByte
+            }
+            return lhs.prefixEndByte < rhs.prefixEndByte
+        }
+
+        var current = blockquoteFragments[0]
+        for index in 1..<blockquoteFragments.count {
+            let next = blockquoteFragments[index]
+            if next.line == current.line && canCoalesceBlockquoteGap(from: current.prefixEndByte, to: next.prefixStartByte) {
+                if next.prefixEndByte <= current.prefixEndByte && next.markerStartByte >= current.markerStartByte {
+                    continue
+                }
+                current = RawBlockquoteMarkerFragment(
+                    line: current.line,
+                    markerStartByte: min(current.markerStartByte, next.markerStartByte),
+                    markerEndByte: max(current.markerEndByte, next.markerEndByte),
+                    prefixStartByte: current.prefixStartByte,
+                    prefixEndByte: max(current.prefixEndByte, next.prefixEndByte),
+                    depth: current.depth + next.depth
+                )
+            } else {
+                appendBlockquoteMarker(current)
+                current = next
+            }
+        }
+        appendBlockquoteMarker(current)
+    }
+
+    private func canCoalesceBlockquoteGap(from previousEnd: Int, to nextStart: Int) -> Bool {
+        if nextStart <= previousEnd {
+            return true
+        }
+        var cursor = previousEnd
+        while cursor < nextStart {
+            guard let byte = mapper.byte(at: cursor), Self.isSpaceOrTab(byte) else {
+                return false
+            }
+            cursor += 1
+        }
+        return true
+    }
+
+    private mutating func appendBlockquoteMarker(_ fragment: RawBlockquoteMarkerFragment) {
+        guard let lineIndex = DocumentLineIndex(exact: fragment.line),
+              let markerUTF16 = mapper.utf16Range(
+                  forByteStart: fragment.markerStartByte,
+                  end: fragment.markerEndByte
+              ),
+              let prefixUTF16 = mapper.utf16Range(
+                  forByteStart: fragment.prefixStartByte,
+                  end: fragment.prefixEndByte
+              )
+        else {
+            return
+        }
+        let displayText: String
+        if fragment.depth >= 1 && fragment.depth <= Self.blockquoteDisplayTexts.count {
+            displayText = Self.blockquoteDisplayTexts[fragment.depth - 1]
+        } else {
+            displayText = Array(repeating: ">", count: fragment.depth).joined(separator: " ")
+        }
+        hangingMarkers.append(
+            HangingMarginMarker(
+                line: lineIndex,
+                kind: .blockquote(depth: fragment.depth),
+                markerRange: markerUTF16,
+                prefixRange: prefixUTF16,
+                displayText: displayText
+            )
+        )
+    }
+
+    private mutating func handleInlineContainer(_ blockNode: TSNode) {
+        collectDirectBlockContinuations(in: blockNode)
+
+        let descriptor = InlineNodeDescriptor.from(blockInlineNode: blockNode)
+        guard !descriptor.byteRange.isEmpty else {
+            return
+        }
+
+        let allowedRanges = absoluteIncludedRanges(for: descriptor)
+        guard !allowedRanges.isEmpty else {
+            return
+        }
+
+        engine.withInlineRoot(for: descriptor) { inlineRoot in
+            visitInlineChildren(
+                of: inlineRoot,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: nil
+            )
+        }
+    }
+
+    private func absoluteIncludedRanges(for descriptor: InlineNodeDescriptor) -> [Range<Int>] {
+        let base = descriptor.byteRange.lowerBound.rawValue
+        let end = descriptor.byteRange.upperBound.rawValue
+        if descriptor.relativeIncludedRanges.isEmpty {
+            return base < end ? [base..<end] : []
+        }
+        var ranges: [Range<Int>] = []
+        ranges.reserveCapacity(descriptor.relativeIncludedRanges.count)
+        for rel in descriptor.relativeIncludedRanges {
+            let absStart = base + rel.byteRange.lowerBound.rawValue
+            let absEnd = base + rel.byteRange.upperBound.rawValue
+            if absStart < absEnd {
+                ranges.append(absStart..<absEnd)
+            }
+        }
+        return ranges
+    }
+
+    private mutating func visitInlineChildren(
+        of parent: TSNode,
+        allowedRanges: [Range<Int>],
+        inheritedActivationRange: UTF16Range?
+    ) {
+        let count = ts_node_named_child_count(parent)
+        guard count > 0 else {
+            return
+        }
+        for index in 0..<count {
+            let child = ts_node_named_child(parent, index)
+            visitInlineNode(
+                child,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: inheritedActivationRange
+            )
+        }
+    }
+
+    private mutating func visitInlineNode(
+        _ node: TSNode,
+        allowedRanges: [Range<Int>],
+        inheritedActivationRange: UTF16Range?
+    ) {
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard nodeStart < nodeEnd, mapper.intersectsViewport(startByte: nodeStart, endByte: nodeEnd) else {
+            return
+        }
+
+        let symbol = ts_node_symbol(node)
+
+        if symbol == inlineSymbols.backslashEscape {
+            return
+        }
+        if symbol == inlineSymbols.emphasis {
+            handleEmphasisNode(
+                node,
+                delimiterKind: .emphasis,
+                semanticKind: .emphasis,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: inheritedActivationRange
+            )
+            return
+        }
+        if symbol == inlineSymbols.strongEmphasis {
+            handleEmphasisNode(
+                node,
+                delimiterKind: .strongEmphasis,
+                semanticKind: .strongEmphasis,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: inheritedActivationRange
+            )
+            return
+        }
+        if symbol == inlineSymbols.strikethrough {
+            handleStrikethroughNode(
+                node,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: inheritedActivationRange
+            )
+            return
+        }
+        if symbol == inlineSymbols.codeSpan {
+            handleCodeSpanNode(
+                node,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: inheritedActivationRange
+            )
+            return
+        }
+        if symbol == inlineSymbols.inlineLink
+            || symbol == inlineSymbols.fullReferenceLink
+            || symbol == inlineSymbols.collapsedReferenceLink
+        {
+            handleLinkNode(node, allowedRanges: allowedRanges)
+            return
+        }
+        if symbol == inlineSymbols.image {
+            handleImageNode(node, allowedRanges: allowedRanges)
+            return
+        }
+        if symbol == inlineSymbols.shortcutLink {
+            visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+            return
+        }
+
+        visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+    }
+
+    private mutating func handleEmphasisNode(
+        _ node: TSNode,
+        delimiterKind: ConcealedDelimiterKind,
+        semanticKind: SemanticSpanKind,
+        allowedRanges: [Range<Int>],
+        inheritedActivationRange: UTF16Range?
+    ) {
+        guard let split = extractDelimiterPair(
+            of: node,
+            delimiterSymbol: inlineSymbols.emphasisDelimiter
+        ) else {
+            visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+            return
+        }
+
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard let nodeUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd) else {
+            return
+        }
+        let effectiveOwner = inheritedActivationRange ?? nodeUTF16
+        let active = isSelectionActive(for: effectiveOwner)
+
+        emitDelimiter(
+            rawRange: split.openingRange,
+            kind: delimiterKind,
+            role: .openingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: split.closingRange,
+            kind: delimiterKind,
+            role: .closingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(
+            startByte: split.openingRange.upperBound,
+            endByte: split.closingRange.lowerBound,
+            kind: semanticKind
+        )
+
+        visitInteriorChildren(
+            of: node,
+            interiorStartIndex: split.firstInteriorChildIndex,
+            interiorEndIndex: split.lastInteriorChildIndex,
+            interiorByteStart: split.openingRange.upperBound,
+            interiorByteEnd: split.closingRange.lowerBound,
+            effectiveOwner: effectiveOwner,
+            allowedRanges: allowedRanges
+        )
+    }
+
+    private mutating func handleStrikethroughNode(
+        _ node: TSNode,
+        allowedRanges: [Range<Int>],
+        inheritedActivationRange: UTF16Range?
+    ) {
+        guard let outerSplit = extractDelimiterPair(
+            of: node,
+            delimiterSymbol: inlineSymbols.emphasisDelimiter
+        ) else {
+            visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+            return
+        }
+
+        // `tree-sitter-markdown-inline` parses `~~text~~` as nested `strikethrough` nodes, each
+        // owning a 1-byte `~` `emphasis_delimiter`. Coalesce directly wrapped layers into one span.
+        let openStart = outerSplit.openingRange.lowerBound
+        var openEnd = outerSplit.openingRange.upperBound
+        var closeStart = outerSplit.closingRange.lowerBound
+        let closeEnd = outerSplit.closingRange.upperBound
+        var innermost = node
+        var innermostSplit = outerSplit
+
+        while innermostSplit.firstInteriorChildIndex == innermostSplit.lastInteriorChildIndex {
+            let soleChild = ts_node_named_child(innermost, innermostSplit.firstInteriorChildIndex)
+            guard ts_node_symbol(soleChild) == inlineSymbols.strikethrough,
+                  Int(ts_node_start_byte(soleChild)) == openEnd,
+                  Int(ts_node_end_byte(soleChild)) == closeStart,
+                  let innerSplit = extractDelimiterPair(
+                      of: soleChild,
+                      delimiterSymbol: inlineSymbols.emphasisDelimiter
+                  ),
+                  innerSplit.openingRange.lowerBound == openEnd,
+                  innerSplit.closingRange.upperBound == closeStart
+            else {
+                break
+            }
+            openEnd = innerSplit.openingRange.upperBound
+            closeStart = innerSplit.closingRange.lowerBound
+            innermost = soleChild
+            innermostSplit = innerSplit
+        }
+
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard let nodeUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd) else {
+            return
+        }
+        let effectiveOwner = inheritedActivationRange ?? nodeUTF16
+        let active = isSelectionActive(for: effectiveOwner)
+
+        emitDelimiter(
+            rawRange: openStart..<openEnd,
+            kind: .strikethrough,
+            role: .openingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: closeStart..<closeEnd,
+            kind: .strikethrough,
+            role: .closingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(
+            startByte: openEnd,
+            endByte: closeStart,
+            kind: .strikethrough
+        )
+
+        visitInteriorChildren(
+            of: innermost,
+            interiorStartIndex: innermostSplit.firstInteriorChildIndex,
+            interiorEndIndex: innermostSplit.lastInteriorChildIndex,
+            interiorByteStart: openEnd,
+            interiorByteEnd: closeStart,
+            effectiveOwner: effectiveOwner,
+            allowedRanges: allowedRanges
+        )
+    }
+
+    private mutating func handleCodeSpanNode(
+        _ node: TSNode,
+        allowedRanges: [Range<Int>],
+        inheritedActivationRange: UTF16Range?
+    ) {
+        guard let split = extractDelimiterPair(
+            of: node,
+            delimiterSymbol: inlineSymbols.codeSpanDelimiter
+        ) else {
+            return
+        }
+
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard let nodeUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd) else {
+            return
+        }
+        let effectiveOwner = inheritedActivationRange ?? nodeUTF16
+        let active = isSelectionActive(for: effectiveOwner)
+
+        emitDelimiter(
+            rawRange: split.openingRange,
+            kind: .codeSpan,
+            role: .openingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: split.closingRange,
+            kind: .codeSpan,
+            role: .closingDelimiter,
+            ownerNodeRange: effectiveOwner,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(
+            startByte: split.openingRange.upperBound,
+            endByte: split.closingRange.lowerBound,
+            kind: .codeSpan
+        )
+    }
+
+    private mutating func handleLinkNode(_ node: TSNode, allowedRanges: [Range<Int>]) {
+        var linkTextNode: TSNode?
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            if ts_node_symbol(child) == inlineSymbols.linkText {
+                linkTextNode = child
+                break
+            }
+        }
+
+        guard let linkText = linkTextNode else {
+            return
+        }
+
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        let textStart = Int(ts_node_start_byte(linkText))
+        let textEnd = Int(ts_node_end_byte(linkText))
+        guard textStart < textEnd, nodeStart < textStart, textEnd < nodeEnd else {
+            return
+        }
+        guard let ownerUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd) else {
+            return
+        }
+
+        let active = isSelectionActive(for: ownerUTF16)
+        emitDelimiter(
+            rawRange: nodeStart..<textStart,
+            kind: .linkOpening,
+            role: .openingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: textEnd..<nodeEnd,
+            kind: .linkClosing,
+            role: .closingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(startByte: textStart, endByte: textEnd, kind: .link)
+
+        visitInlineChildren(of: linkText, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+    }
+
+    private mutating func handleImageNode(_ node: TSNode, allowedRanges: [Range<Int>]) {
+        var descriptionNode: TSNode?
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            if ts_node_symbol(child) == inlineSymbols.imageDescription {
+                descriptionNode = child
+                break
+            }
+        }
+
+        guard let desc = descriptionNode else {
+            return
+        }
+
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        let descStart = Int(ts_node_start_byte(desc))
+        let descEnd = Int(ts_node_end_byte(desc))
+        guard descStart < descEnd, nodeStart < descStart, descEnd + 1 < nodeEnd else {
+            visitInlineChildren(of: desc, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+            return
+        }
+        guard let ownerUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd) else {
+            return
+        }
+
+        let active = isSelectionActive(for: ownerUTF16)
+        emitDelimiter(
+            rawRange: nodeStart..<descStart,
+            kind: .imageOpening,
+            role: .openingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: descEnd..<nodeEnd,
+            kind: .imageClosing,
+            role: .closingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(startByte: descStart, endByte: descEnd, kind: .image)
+
+        visitInlineChildren(of: desc, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+    }
+
+    private mutating func visitInteriorChildren(
+        of parent: TSNode,
+        interiorStartIndex: UInt32,
+        interiorEndIndex: UInt32,
+        interiorByteStart: Int,
+        interiorByteEnd: Int,
+        effectiveOwner: UTF16Range,
+        allowedRanges: [Range<Int>]
+    ) {
+        guard interiorStartIndex <= interiorEndIndex else {
+            return
+        }
+        let isSingleChild = interiorStartIndex == interiorEndIndex
+        for idx in interiorStartIndex...interiorEndIndex {
+            let child = ts_node_named_child(parent, idx)
+            var propagated: UTF16Range?
+            if isSingleChild {
+                let childSym = ts_node_symbol(child)
+                let isFlushFormat = childSym == inlineSymbols.emphasis
+                    || childSym == inlineSymbols.strongEmphasis
+                    || childSym == inlineSymbols.strikethrough
+                if isFlushFormat,
+                   Int(ts_node_start_byte(child)) == interiorByteStart,
+                   Int(ts_node_end_byte(child)) == interiorByteEnd
+                {
+                    propagated = effectiveOwner
+                }
+            }
+            visitInlineNode(
+                child,
+                allowedRanges: allowedRanges,
+                inheritedActivationRange: propagated
+            )
+        }
+    }
+
+    private struct DelimiterSplit {
+        let openingRange: Range<Int>
+        let closingRange: Range<Int>
+        let firstInteriorChildIndex: UInt32
+        let lastInteriorChildIndex: UInt32
+    }
+
+    private func extractDelimiterPair(
+        of node: TSNode,
+        delimiterSymbol: TSSymbol
+    ) -> DelimiterSplit? {
+        let count = ts_node_named_child_count(node)
+        guard count >= 2 else {
+            return nil
+        }
+
+        let firstChild = ts_node_named_child(node, 0)
+        guard ts_node_symbol(firstChild) == delimiterSymbol else {
+            return nil
+        }
+        let openStart = Int(ts_node_start_byte(firstChild))
+        var openEnd = Int(ts_node_end_byte(firstChild))
+        var firstInterior: UInt32 = 1
+
+        while firstInterior < count - 1 {
+            let next = ts_node_named_child(node, firstInterior)
+            guard ts_node_symbol(next) == delimiterSymbol,
+                  Int(ts_node_start_byte(next)) == openEnd
+            else {
+                break
+            }
+            openEnd = Int(ts_node_end_byte(next))
+            firstInterior += 1
+        }
+
+        let lastChild = ts_node_named_child(node, count - 1)
+        guard ts_node_symbol(lastChild) == delimiterSymbol else {
+            return nil
+        }
+        var closeStart = Int(ts_node_start_byte(lastChild))
+        let closeEnd = Int(ts_node_end_byte(lastChild))
+        var lastInterior: Int = Int(count) - 2
+
+        while lastInterior >= Int(firstInterior) {
+            let prev = ts_node_named_child(node, UInt32(lastInterior))
+            guard ts_node_symbol(prev) == delimiterSymbol,
+                  Int(ts_node_end_byte(prev)) == closeStart
+            else {
+                break
+            }
+            closeStart = Int(ts_node_start_byte(prev))
+            lastInterior -= 1
+        }
+
+        guard openStart < openEnd, closeStart < closeEnd, openEnd <= closeStart else {
+            return nil
+        }
+
+        let clampedLastInterior = lastInterior >= Int(firstInterior) ? UInt32(lastInterior) : 0
+        let adjustedFirstInterior = lastInterior >= Int(firstInterior) ? firstInterior : 1
+
+        return DelimiterSplit(
+            openingRange: openStart..<openEnd,
+            closingRange: closeStart..<closeEnd,
+            firstInteriorChildIndex: adjustedFirstInterior,
+            lastInteriorChildIndex: clampedLastInterior
+        )
+    }
+
+    private mutating func emitDelimiter(
+        rawRange: Range<Int>,
+        kind: ConcealedDelimiterKind,
+        role: AtomicSkipRole,
+        ownerNodeRange: UTF16Range,
+        isActive: Bool,
+        allowedRanges: [Range<Int>]
+    ) {
+        guard rawRange.lowerBound < rawRange.upperBound else {
+            return
+        }
+
+        for allowed in allowedRanges {
+            let start = max(rawRange.lowerBound, allowed.lowerBound)
+            let end = min(rawRange.upperBound, allowed.upperBound)
+            guard start < end, let clipped = mapper.clipToViewport(startByte: start, endByte: end) else {
+                continue
+            }
+
+            let baseUTF8 = mapper.viewportUTF8Range.lowerBound.rawValue
+            var segStart = clipped.lowerBound
+            var cursor = clipped.lowerBound
+            while cursor <= clipped.upperBound {
+                let atEnd = cursor == clipped.upperBound
+                let isLineBreak = !atEnd && Self.isLineBreak(mapper.viewportBytes[cursor - baseUTF8])
+                if atEnd || isLineBreak {
+                    if segStart < cursor,
+                       let utf16 = mapper.utf16Range(forByteStart: segStart, end: cursor)
+                    {
+                        let span = ConcealedSpan(
+                            range: utf16,
+                            kind: kind,
+                            ownerNodeRange: ownerNodeRange
+                        )
+                        if isActive {
+                            revealedSpans.append(span)
+                        } else {
+                            rawConcealed.append(
+                                RawConcealedEntry(
+                                    byteRange: segStart..<cursor,
+                                    span: span,
+                                    role: role
+                                )
+                            )
+                        }
+                    }
+                    segStart = cursor + 1
+                }
+                cursor += 1
+            }
+        }
+    }
+
+    private mutating func emitClippedSemanticSpan(
+        startByte: Int,
+        endByte: Int,
+        kind: SemanticSpanKind
+    ) {
+        guard let clipped = mapper.clipToViewport(startByte: startByte, endByte: endByte),
+              let utf16 = mapper.utf16Range(forByteStart: clipped.lowerBound, end: clipped.upperBound),
+              !utf16.isEmpty
+        else {
+            return
+        }
+        semanticSpans.append(SemanticSpan(range: utf16, kind: kind))
+    }
+
+    @inline(__always)
+    private func isSelectionActive(for ownerRange: UTF16Range) -> Bool {
+        guard let selection else {
+            return false
+        }
+        if selection.isEmpty {
+            let caret = selection.lowerBound
+            return ownerRange.lowerBound <= caret && caret <= ownerRange.upperBound
+        }
+        return selection.lowerBound < ownerRange.upperBound
+            && selection.upperBound > ownerRange.lowerBound
+    }
+
+    private func trimTrailingLineBreak(startByte: Int, endByte: Int) -> Int {
+        var end = endByte
+        if end > startByte, mapper.byte(at: end - 1) == 0x0A {
+            end -= 1
+        }
+        if end > startByte, mapper.byte(at: end - 1) == 0x0D {
+            end -= 1
+        }
+        return end
+    }
+
+    private func trimLeadingHorizontalWhitespace(startByte: Int, endByte: Int) -> Int {
+        var start = startByte
+        while start < endByte, let b = mapper.byte(at: start), Self.isSpaceOrTab(b) {
+            start += 1
+        }
+        return start < endByte ? start : startByte
+    }
+
+    private func trimWhitespaceAndLineBreaks(startByte: Int, endByte: Int) -> (Int, Int)? {
+        var start = startByte
+        var end = endByte
+        while start < end, let b = mapper.byte(at: start), Self.isWhitespaceOrLineBreak(b) {
+            start += 1
+        }
+        while end > start, let b = mapper.byte(at: end - 1), Self.isWhitespaceOrLineBreak(b) {
+            end -= 1
+        }
+        guard start < end else {
+            return nil
+        }
+        return (start, end)
+    }
+
+    @inline(__always)
+    private static func isSpaceOrTab(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09
+    }
+
+    @inline(__always)
+    private static func isLineBreak(_ byte: UInt8) -> Bool {
+        byte == 0x0A || byte == 0x0D
+    }
+
+    @inline(__always)
+    private static func isWhitespaceOrLineBreak(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+}
