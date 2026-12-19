@@ -12,6 +12,7 @@ public final class GalleyTextView: NSTextView {
     public private(set) var unsupportedAttributeAddedCount: Int = 0
 
     internal var onAtomicSelectionChange: ((NSRange) -> Void)?
+    internal var onDidChangeText: (() -> Void)?
     internal var onDidDrawFrame: (() -> Void)?
 
     private unowned let documentState: EditorDocumentState
@@ -130,6 +131,7 @@ public final class GalleyTextView: NSTextView {
 
     public override func didChangeText() {
         super.didChangeText()
+        onDidChangeText?()
         clearTransientEditedRenderingAttribute()
     }
 

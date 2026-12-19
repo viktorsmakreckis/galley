@@ -16,6 +16,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private var isUpdatingSelectionProgrammatically = false
     private var isPruningOffscreenFragments = false
+    private var pendingPostEditDirtyRanges: [NSRange] = []
+    private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
     private var lastEditToFrameMilliseconds: Double = 0
     nonisolated(unsafe) private var boundsObserverToken: NSObjectProtocol?
@@ -64,6 +66,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onAtomicSelectionChange = { [weak self] destination in
             self?.setSelection(destination)
         }
+        editorView.onDidChangeText = { [weak self] in
+            self?.flushPendingPostEditDirtyRanges()
+        }
         editorView.onDidDrawFrame = { [weak self] in
             self?.completeEditToFrameInterval()
         }
@@ -95,6 +100,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         stabilize: Bool = true
     ) {
         completeEditToFrameInterval()
+        pendingPostEditDirtyRanges.removeAll()
 
         syncPhase = .replacingDocument
         defer { syncPhase = .idle }
@@ -134,6 +140,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
 
+        pendingPostEditDirtyRanges.removeAll()
         let savedScrollY = scrollView.contentView.bounds.origin.y
         let savedSelection = textView.selectedRange()
 
@@ -187,10 +194,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             isUpdatingSelectionProgrammatically = false
         }
 
+        flushPendingPostEditDirtyRanges()
         applySelectionConcealmentUpdate(clampedRange)
     }
 
     public func layoutVisibleViewport() {
+        flushPendingPostEditDirtyRanges()
         let layoutManager = textView.galleyTextLayoutManager
         layoutManager.textViewportLayoutController.layoutViewport()
 
@@ -214,6 +223,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func concealedWidth(for utf16Range: NSRange) -> CGFloat {
+        flushPendingPostEditDirtyRanges()
         guard let textRange = makeTextRange(for: utf16Range) else {
             return 0
         }
@@ -233,6 +243,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func selectionFrames(for utf16Range: NSRange) -> [CGRect] {
+        flushPendingPostEditDirtyRanges()
         guard let textRange = makeTextRange(for: utf16Range) else {
             return []
         }
@@ -253,6 +264,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func hitTestUTF16Offset(atViewPoint point: NSPoint) -> Int? {
+        flushPendingPostEditDirtyRanges()
         let origin = textView.textContainerOrigin
         let containerPoint = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
         let layoutManager = textView.galleyTextLayoutManager
@@ -415,9 +427,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         defer { syncPhase = .idle }
 
         let oldLength = max(0, editedRange.length - delta)
-        guard let oldUTF16Range = UTF16Range(nsRange: NSRange(location: editedRange.location, length: oldLength)) else {
+        let oldNSRange = NSRange(location: editedRange.location, length: oldLength)
+        guard let oldUTF16Range = UTF16Range(nsRange: oldNSRange) else {
             return
         }
+
+        shiftPendingDirtyRanges(past: oldNSRange, delta: delta, newTotalLength: textStorage.length)
 
         let backing = textStorage.string as NSString
         let safeLoc = min(max(0, editedRange.location), backing.length)
@@ -438,15 +453,50 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 stabilize: true
             )
             _ = documentState.updateSelection(UTF16Range(emptyAt: postEditCaret))
+            let viewportUTF16 = documentState.currentPlan.viewportUTF16Range
+            let loc = min(viewportUTF16.lowerBound.rawValue, textStorage.length)
+            let len = min(viewportUTF16.length, textStorage.length - loc)
+            if len > 0 {
+                enqueuePostEditDirtyRanges([NSRange(location: loc, length: len)])
+            }
             return
         }
 
+        let directlyEditedParagraphRange: NSRange?
+        if safeLen > 0,
+           let startOffset = UTF16CodeUnitOffset(exact: safeLoc),
+           let endOffset = UTF16CodeUnitOffset(exact: safeLoc + safeLen - 1),
+           let startLine = documentState.engine.bridge.lineIndex(for: startOffset),
+           let endLine = documentState.engine.bridge.lineIndex(for: endOffset),
+           let firstLineRange = documentState.engine.bridge.lineUTF16Range(for: startLine),
+           let lastLineRange = documentState.engine.bridge.lineUTF16Range(for: endLine)
+        {
+            let loc = min(firstLineRange.lowerBound.rawValue, textStorage.length)
+            let end = min(lastLineRange.upperBound.rawValue, textStorage.length)
+            directlyEditedParagraphRange = end > loc ? NSRange(location: loc, length: end - loc) : nil
+        } else {
+            directlyEditedParagraphRange = nil
+        }
+
+        var deferred: [NSRange] = []
+        deferred.reserveCapacity(extraDirtyRanges.count)
         for dirty in extraDirtyRanges {
             let loc = min(max(0, dirty.location), textStorage.length)
             let len = min(max(0, dirty.length), textStorage.length - loc)
-            if len > 0 {
-                textStorage.edited(.editedAttributes, range: NSRange(location: loc, length: len), changeInLength: 0)
+            guard len > 0 else {
+                continue
             }
+            let clamped = NSRange(location: loc, length: len)
+            if let covered = directlyEditedParagraphRange,
+               clamped.location >= covered.location,
+               NSMaxRange(clamped) <= NSMaxRange(covered)
+            {
+                continue
+            }
+            deferred.append(clamped)
+        }
+        if !deferred.isEmpty {
+            enqueuePostEditDirtyRanges(deferred)
         }
     }
 
@@ -459,9 +509,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         else {
             return
         }
-        if let textRange = makeTextRange(for: editedRange) {
-            textView.galleyTextLayoutManager.ensureLayout(for: textRange)
-        }
         if textView.window == nil {
             completeEditToFrameInterval()
         } else {
@@ -471,6 +518,145 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 }
             }
         }
+    }
+
+    internal func flushPendingPostEditDirtyRanges() {
+        guard syncPhase == .idle, !pendingPostEditDirtyRanges.isEmpty else {
+            return
+        }
+
+        let storage = textView.galleyTextStorage
+        let rawDirty = pendingPostEditDirtyRanges
+        pendingPostEditDirtyRanges.removeAll()
+
+        let coalesced = Self.coalescedNSRanges(rawDirty, maxLength: storage.length)
+        guard !coalesced.isEmpty else {
+            return
+        }
+
+        let savedSelection = textView.selectedRange()
+        let savedScrollY = scrollView.contentView.bounds.origin.y
+
+        let previousPhase = syncPhase
+        syncPhase = .refreshingAttributes
+        for dirty in coalesced {
+            storage.beginEditing()
+            storage.edited(.editedAttributes, range: dirty, changeInLength: 0)
+            storage.endEditing()
+        }
+        syncPhase = previousPhase
+
+        let layoutManager = textView.galleyTextLayoutManager
+        for dirty in coalesced {
+            if let textRange = makeTextRange(for: dirty) {
+                layoutManager.invalidateLayout(for: textRange)
+            }
+        }
+
+        let clampedLoc = min(max(0, savedSelection.location), storage.length)
+        let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
+        let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
+        if textView.selectedRange() != clampedSelection {
+            isUpdatingSelectionProgrammatically = true
+            textView.setSelectedRange(clampedSelection)
+            isUpdatingSelectionProgrammatically = false
+        }
+
+        restoreScrollY(savedScrollY)
+        textView.setNeedsDisplay(textView.visibleRect)
+    }
+
+    private func enqueuePostEditDirtyRanges(_ ranges: [NSRange]) {
+        pendingPostEditDirtyRanges.append(contentsOf: ranges)
+        guard !isAsyncPostEditFlushScheduled else {
+            return
+        }
+        isAsyncPostEditFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    return
+                }
+                self.isAsyncPostEditFlushScheduled = false
+                self.flushPendingPostEditDirtyRanges()
+            }
+        }
+    }
+
+    private func shiftPendingDirtyRanges(
+        past oldRange: NSRange,
+        delta: Int,
+        newTotalLength: Int
+    ) {
+        guard !pendingPostEditDirtyRanges.isEmpty else {
+            return
+        }
+        let oldStart = oldRange.location
+        let oldEnd = NSMaxRange(oldRange)
+        let newEnd = max(oldStart, oldEnd + delta)
+        pendingPostEditDirtyRanges = pendingPostEditDirtyRanges.compactMap { existing in
+            let start = existing.location
+            let end = NSMaxRange(existing)
+            let mappedStart: Int
+            if start <= oldStart {
+                mappedStart = start
+            } else if start >= oldEnd {
+                mappedStart = start + delta
+            } else {
+                mappedStart = oldStart
+            }
+            let mappedEnd: Int
+            if end <= oldStart {
+                mappedEnd = end
+            } else if end >= oldEnd {
+                mappedEnd = end + delta
+            } else {
+                mappedEnd = newEnd
+            }
+            let clampedStart = min(max(0, mappedStart), newTotalLength)
+            let clampedEnd = min(max(clampedStart, mappedEnd), newTotalLength)
+            let length = clampedEnd - clampedStart
+            return length > 0 ? NSRange(location: clampedStart, length: length) : nil
+        }
+    }
+
+    private static func coalescedNSRanges(_ ranges: [NSRange], maxLength: Int) -> [NSRange] {
+        guard maxLength > 0, !ranges.isEmpty else {
+            return []
+        }
+        var clamped: [NSRange] = []
+        clamped.reserveCapacity(ranges.count)
+        for range in ranges {
+            guard range.location != NSNotFound else {
+                continue
+            }
+            let loc = min(max(0, range.location), maxLength)
+            let end = min(max(loc, range.location + max(0, range.length)), maxLength)
+            if end > loc {
+                clamped.append(NSRange(location: loc, length: end - loc))
+            }
+        }
+        guard !clamped.isEmpty else {
+            return []
+        }
+        clamped.sort { lhs, rhs in
+            if lhs.location != rhs.location {
+                return lhs.location < rhs.location
+            }
+            return lhs.length < rhs.length
+        }
+        var merged: [NSRange] = [clamped[0]]
+        for range in clamped.dropFirst() {
+            let last = merged[merged.count - 1]
+            let lastEnd = NSMaxRange(last)
+            if range.location <= lastEnd {
+                let newEnd = max(lastEnd, NSMaxRange(range))
+                merged[merged.count - 1] = NSRange(location: last.location, length: newEnd - last.location)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
     }
 
     private func applySelectionConcealmentUpdate(_ clampedRange: NSRange) {

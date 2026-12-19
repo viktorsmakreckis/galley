@@ -347,6 +347,55 @@ public final class EditorDocumentState {
             extraDirtyRanges.append(range)
         }
 
+        let newFencedBlocks = Set(newPlan.fencedCodeBlocks)
+        var shiftedOldFencedBlocks: Set<FencedCodeBlockDescriptor> = []
+        shiftedOldFencedBlocks.reserveCapacity(oldPlan.fencedCodeBlocks.count)
+        for oldBlock in oldPlan.fencedCodeBlocks {
+            if let shifted = shift(oldBlock, past: safeOldRange, delta: deltaUTF16) {
+                shiftedOldFencedBlocks.insert(shifted)
+                if !newFencedBlocks.contains(shifted),
+                   let clipped = clip(shifted.fullRange, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            } else if let remapped = remapRange(oldBlock.fullRange, past: safeOldRange, delta: deltaUTF16),
+                      let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+            {
+                extraDirtyRanges.append(clipped)
+            }
+        }
+        for newBlock in newPlan.fencedCodeBlocks where !shiftedOldFencedBlocks.contains(newBlock) {
+            if let clipped = clip(newBlock.fullRange, to: newPlan.viewportUTF16Range) {
+                extraDirtyRanges.append(clipped)
+            }
+        }
+
+        let oldBlockSemanticSpans = oldPlan.semanticSpans.filter { Self.isBlockStructuralSemanticSpan($0.kind) }
+        let newBlockSemanticSpans = newPlan.semanticSpans.filter { Self.isBlockStructuralSemanticSpan($0.kind) }
+        let newBlockSemanticSet = Set(newBlockSemanticSpans)
+        var shiftedOldBlockSemantics: Set<SemanticSpan> = []
+        shiftedOldBlockSemantics.reserveCapacity(oldBlockSemanticSpans.count)
+        for oldSpan in oldBlockSemanticSpans {
+            if let shiftedRange = shift(oldSpan.range, past: safeOldRange, delta: deltaUTF16) {
+                let shiftedSpan = SemanticSpan(range: shiftedRange, kind: oldSpan.kind)
+                shiftedOldBlockSemantics.insert(shiftedSpan)
+                if !newBlockSemanticSet.contains(shiftedSpan),
+                   let clipped = clip(shiftedRange, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            } else if let remapped = remapRange(oldSpan.range, past: safeOldRange, delta: deltaUTF16),
+                      let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+            {
+                extraDirtyRanges.append(clipped)
+            }
+        }
+        for newSpan in newBlockSemanticSpans where !shiftedOldBlockSemantics.contains(newSpan) {
+            if let clipped = clip(newSpan.range, to: newPlan.viewportUTF16Range) {
+                extraDirtyRanges.append(clipped)
+            }
+        }
+
         return coalescedParagraphNSRanges(for: extraDirtyRanges)
     }
 
@@ -613,6 +662,98 @@ public final class EditorDocumentState {
             return UTF16Range(lowerBound: low, upperBound: high)
         }
         return nil
+    }
+
+    private func shift(
+        _ block: FencedCodeBlockDescriptor,
+        past editRange: UTF16Range,
+        delta: Int
+    ) -> FencedCodeBlockDescriptor? {
+        guard let fullRange = shift(block.fullRange, past: editRange, delta: delta),
+              let openingDelimiterRange = shift(block.openingDelimiterRange, past: editRange, delta: delta)
+        else {
+            return nil
+        }
+
+        let infoStringRange: UTF16Range?
+        if let oldInfo = block.infoStringRange {
+            guard let shiftedInfo = shift(oldInfo, past: editRange, delta: delta) else {
+                return nil
+            }
+            infoStringRange = shiftedInfo
+        } else {
+            infoStringRange = nil
+        }
+
+        let contentRange: UTF16Range?
+        if let oldContent = block.contentRange {
+            guard let shiftedContent = shift(oldContent, past: editRange, delta: delta) else {
+                return nil
+            }
+            contentRange = shiftedContent
+        } else {
+            contentRange = nil
+        }
+
+        let closingDelimiterRange: UTF16Range?
+        if let oldClose = block.closingDelimiterRange {
+            guard let shiftedClose = shift(oldClose, past: editRange, delta: delta) else {
+                return nil
+            }
+            closingDelimiterRange = shiftedClose
+        } else {
+            closingDelimiterRange = nil
+        }
+
+        return FencedCodeBlockDescriptor(
+            chromeStyle: block.chromeStyle,
+            fullRange: fullRange,
+            openingDelimiterRange: openingDelimiterRange,
+            infoStringRange: infoStringRange,
+            language: block.language,
+            contentRange: contentRange,
+            closingDelimiterRange: closingDelimiterRange
+        )
+    }
+
+    private func remapRange(_ range: UTF16Range, past editRange: UTF16Range, delta: Int) -> UTF16Range? {
+        let newEditUpper = max(editRange.lowerBound.rawValue, editRange.upperBound.rawValue + delta)
+        let mappedLower: Int
+        if range.lowerBound <= editRange.lowerBound {
+            mappedLower = range.lowerBound.rawValue
+        } else if range.lowerBound >= editRange.upperBound {
+            mappedLower = range.lowerBound.rawValue + delta
+        } else {
+            mappedLower = editRange.lowerBound.rawValue
+        }
+
+        let mappedUpper: Int
+        if range.upperBound <= editRange.lowerBound {
+            mappedUpper = range.upperBound.rawValue
+        } else if range.upperBound >= editRange.upperBound {
+            mappedUpper = range.upperBound.rawValue + delta
+        } else {
+            mappedUpper = newEditUpper
+        }
+
+        let safeLower = max(0, mappedLower)
+        let safeUpper = max(safeLower, mappedUpper)
+        guard let low = UTF16CodeUnitOffset(exact: safeLower),
+              let high = UTF16CodeUnitOffset(exact: safeUpper)
+        else {
+            return nil
+        }
+        return UTF16Range(lowerBound: low, upperBound: high)
+    }
+
+    private static func isBlockStructuralSemanticSpan(_ kind: SemanticSpanKind) -> Bool {
+        switch kind {
+        case .heading, .headingUnderline, .blockquote:
+            return true
+        case .emphasis, .strongEmphasis, .strikethrough, .codeSpan, .link, .image,
+             .fencedCodeBlock, .fencedCodeDelimiter, .fencedCodeContent:
+            return false
+        }
     }
 
     private func clip(_ range: UTF16Range, to bounds: UTF16Range) -> UTF16Range? {

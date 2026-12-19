@@ -1267,4 +1267,196 @@ final class EditorTests: XCTestCase {
             assertZeroTextKit1Fallbacks(controller, context: "mode=\(mode) after Setext and inline typing")
         }
     }
+
+    func testFencedCodeBlockDeletionInfoEditAndSetextReversion() throws {
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(size: NSSize(width: 1080, height: 720), chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let textView = controller.textView
+
+            controller.loadDocument(text: "", stabilize: true)
+            hosted.refreshLayout()
+
+            textView.insertText("```", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            textView.insertText("\n", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "```\n")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 4, length: 0))
+
+            let eofOpenFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(eofOpenFrag.decoration.fencedCodeChrome, .styledCard(position: .single, language: nil))
+            } else {
+                XCTAssertNil(eofOpenFrag.decoration.fencedCodeChrome)
+                XCTAssertEqual(eofOpenFrag.decoration.hangingMarker?.kind, .fencedCodeOpening(infoString: nil))
+            }
+
+            var expectedLoc = 4
+            for ch in ["p", "u", "b"] {
+                textView.insertText(ch, replacementRange: textView.selectedRange())
+                hosted.refreshLayout()
+                expectedLoc += 1
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: expectedLoc, length: 0),
+                    "mode=\(mode): caret jumped typing '\(ch)' after EOF fence newline"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "```\npub")
+
+            let grownOpen = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let grownBody = try XCTUnwrap(layoutFragment(atUTF16Offset: 4, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(grownOpen.decoration.fencedCodeChrome, .styledCard(position: .first, language: nil))
+                XCTAssertEqual(grownBody.decoration.fencedCodeChrome, .styledCard(position: .last, language: nil))
+            } else {
+                XCTAssertNil(grownOpen.decoration.fencedCodeChrome)
+                XCTAssertEqual(grownBody.decoration.fencedCodeChrome, .hangingContent(position: .single, language: nil))
+            }
+
+            for step in 1...3 {
+                textView.deleteBackward(nil)
+                hosted.refreshLayout()
+                expectedLoc -= 1
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: expectedLoc, length: 0),
+                    "mode=\(mode): caret jumped on deleteBackward step \(step)"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "```\n")
+            let revertedOpen = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(revertedOpen.decoration.fencedCodeChrome, .styledCard(position: .single, language: nil))
+            } else {
+                XCTAssertNil(revertedOpen.decoration.fencedCodeChrome)
+            }
+
+            controller.loadDocument(text: "```csharp\n\n```", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 10, length: 0))
+            hosted.refreshLayout()
+
+            let stmt = Array("public int x = 1;").map(String.init)
+            var stmtOffset = 10
+            for ch in stmt {
+                textView.insertText(ch, replacementRange: textView.selectedRange())
+                hosted.refreshLayout()
+                stmtOffset += ch.utf16.count
+                XCTAssertEqual(
+                    textView.selectedRange(),
+                    NSRange(location: stmtOffset, length: 0),
+                    "mode=\(mode): caret jumped typing '\(ch)' inside code block without trailing newline"
+                )
+            }
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\npublic int x = 1;\n```")
+            let s0 = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let s1 = try XCTUnwrap(layoutFragment(atUTF16Offset: 10, in: controller))
+            let s2 = try XCTUnwrap(layoutFragment(atUTF16Offset: 28, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(s0.decoration.fencedCodeChrome, .styledCard(position: .first, language: "csharp"))
+                XCTAssertEqual(s1.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+                XCTAssertEqual(s2.decoration.fencedCodeChrome, .styledCard(position: .last, language: "csharp"))
+            } else {
+                XCTAssertNil(s0.decoration.fencedCodeChrome)
+                XCTAssertEqual(s1.decoration.fencedCodeChrome, .hangingContent(position: .single, language: "csharp"))
+                XCTAssertNil(s2.decoration.fencedCodeChrome)
+            }
+
+            controller.loadDocument(text: "```csharp\na\nb\n```", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 17, length: 0))
+            hosted.refreshLayout()
+
+            textView.deleteBackward(nil)
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\na\nb\n``")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 16, length: 0))
+            let brokenLine1 = try XCTUnwrap(layoutFragment(atUTF16Offset: 10, in: controller))
+            let brokenLine2 = try XCTUnwrap(layoutFragment(atUTF16Offset: 12, in: controller))
+            let brokenLine3 = try XCTUnwrap(layoutFragment(atUTF16Offset: 14, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(brokenLine1.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+                XCTAssertEqual(brokenLine2.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+                XCTAssertEqual(brokenLine3.decoration.fencedCodeChrome, .styledCard(position: .last, language: "csharp"))
+            } else {
+                XCTAssertEqual(brokenLine1.decoration.fencedCodeChrome, .hangingContent(position: .first, language: "csharp"))
+                XCTAssertEqual(brokenLine2.decoration.fencedCodeChrome, .hangingContent(position: .middle, language: "csharp"))
+                XCTAssertEqual(brokenLine3.decoration.fencedCodeChrome, .hangingContent(position: .last, language: "csharp"))
+                XCTAssertNil(brokenLine3.decoration.hangingMarker)
+            }
+
+            controller.loadDocument(text: "```csharp\na\nb\n```", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 14, length: 0))
+            hosted.refreshLayout()
+            textView.deleteBackward(nil)
+            hosted.refreshLayout()
+            textView.deleteBackward(nil)
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\na\n```")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 12, length: 0))
+            let remainingBody = try XCTUnwrap(layoutFragment(atUTF16Offset: 10, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(remainingBody.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+            } else {
+                XCTAssertEqual(remainingBody.decoration.fencedCodeChrome, .hangingContent(position: .single, language: "csharp"))
+            }
+
+            controller.setSelection(NSRange(location: 0, length: 3))
+            hosted.refreshLayout()
+            textView.deleteBackward(nil)
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "csharp\na\n```")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 0, length: 0))
+            let unboxedLine0 = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let unboxedLine1 = try XCTUnwrap(layoutFragment(atUTF16Offset: 7, in: controller))
+            XCTAssertNil(unboxedLine0.decoration.fencedCodeChrome)
+            XCTAssertNil(unboxedLine0.decoration.hangingMarker)
+            XCTAssertNil(unboxedLine1.decoration.fencedCodeChrome)
+
+            controller.loadDocument(text: "```cs\nhi\n```", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 5, length: 0))
+            hosted.refreshLayout()
+            textView.insertText("harp", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "```csharp\nhi\n```")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 9, length: 0))
+            let updatedBody = try XCTUnwrap(layoutFragment(atUTF16Offset: 10, in: controller))
+            if mode == .technicalIDE {
+                XCTAssertEqual(updatedBody.decoration.fencedCodeChrome, .styledCard(position: .middle, language: "csharp"))
+            } else {
+                XCTAssertEqual(updatedBody.decoration.fencedCodeChrome, .hangingContent(position: .single, language: "csharp"))
+            }
+
+            let theme = GalleyEditorTheme.theme(for: mode)
+            controller.loadDocument(text: "Title\n\n", stabilize: true)
+            hosted.refreshLayout()
+            controller.setSelection(NSRange(location: 6, length: 0))
+            hosted.refreshLayout()
+            textView.insertText("=", replacementRange: textView.selectedRange())
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "Title\n=\n")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 7, length: 0))
+            let headingFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let headingParagraph = try XCTUnwrap(headingFrag.textElement as? NSTextParagraph)
+            let headingFont = headingParagraph.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            XCTAssertEqual(headingFont, theme.headingFont(level: 1, traits: []))
+
+            textView.deleteBackward(nil)
+            hosted.refreshLayout()
+            XCTAssertEqual(textView.galleyTextStorage.string, "Title\n\n")
+            XCTAssertEqual(textView.selectedRange(), NSRange(location: 6, length: 0))
+            let bodyFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: 0, in: controller))
+            let bodyParagraph = try XCTUnwrap(bodyFrag.textElement as? NSTextParagraph)
+            let bodyFont = bodyParagraph.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            XCTAssertEqual(bodyFont, theme.bodyFont)
+
+            assertZeroTextKit1Fallbacks(controller, context: "mode=\(mode) after deletion/info-edit/Setext reversion")
+        }
+    }
 }
