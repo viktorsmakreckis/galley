@@ -1,7 +1,91 @@
 import AppKit
+import Darwin
+import Dispatch
 import GalleyCore
+import os
 import OSLog
 import QuartzCore
+
+public enum GalleyEditorIOError: Error, Sendable, Equatable {
+    case noDocumentURL
+    case watcherError(String)
+}
+
+private final class EditorWatcherLifecycleBox: Sendable {
+    private struct State: Sendable {
+        var watcher: WorktreeFSEventsWatcher?
+        var generation: UInt64 = 0
+        var isDeallocated = false
+        var trackedURL: URL?
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    func currentWatcher() -> WorktreeFSEventsWatcher? {
+        lock.withLock { $0.watcher }
+    }
+
+    func setTrackedURL(_ url: URL?) -> URL? {
+        lock.withLock { state in
+            let previous = state.trackedURL
+            state.trackedURL = url
+            return previous
+        }
+    }
+
+    func beginNewGeneration() -> UInt64 {
+        let (oldWatcher, generation) = lock.withLock { state -> (WorktreeFSEventsWatcher?, UInt64) in
+            state.generation &+= 1
+            let old = state.watcher
+            state.watcher = nil
+            return (old, state.generation)
+        }
+        oldWatcher?.stop()
+        return generation
+    }
+
+    func installIfCurrent(_ watcher: WorktreeFSEventsWatcher, generation: UInt64) -> Bool {
+        let outcome = lock.withLock { state -> (installed: Bool, displaced: WorktreeFSEventsWatcher?) in
+            guard !state.isDeallocated, state.generation == generation else {
+                return (false, nil)
+            }
+            let previous = state.watcher
+            state.watcher = watcher
+            return (true, previous)
+        }
+        outcome.displaced?.stop()
+        if !outcome.installed {
+            watcher.stop()
+        }
+        return outcome.installed
+    }
+
+    func isCurrent(generation: UInt64) -> Bool {
+        lock.withLock { !$0.isDeallocated && $0.generation == generation }
+    }
+
+    func stopCurrent() {
+        let old = lock.withLock { state -> WorktreeFSEventsWatcher? in
+            state.generation &+= 1
+            let previous = state.watcher
+            state.watcher = nil
+            return previous
+        }
+        old?.stop()
+    }
+
+    func shutdownForDeinit() -> (watcher: WorktreeFSEventsWatcher?, trackedURL: URL?) {
+        lock.withLock { state in
+            state.isDeallocated = true
+            state.generation &+= 1
+            let previousWatcher = state.watcher
+            state.watcher = nil
+            let previousURL = state.trackedURL
+            state.trackedURL = nil
+            return (previousWatcher, previousURL)
+        }
+    }
+}
 
 @MainActor
 public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTextViewDelegate {
@@ -11,8 +95,35 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public let contentStorageDelegate: GalleyContentStorageDelegate
     public let layoutManagerDelegate: GalleyLayoutManagerDelegate
     public let atomicNavigator: GalleyAtomicNavigator
+    public let documentIO: CoordinatedDocumentIO
+
+    public var conflictBannerView: ConflictBannerView {
+        editorScrollView.conflictBannerView
+    }
 
     public private(set) var syncPhase: EditorSyncPhase = .idle
+    public private(set) var currentFileURL: URL?
+    public private(set) var bufferSyncState: BufferSyncState?
+    public private(set) var conflictBannerState: ConflictBannerState = .hidden
+    public private(set) var activeDiffSheet: ConflictDiffSheetController?
+
+    public var onSyncStateChange: ((BufferSyncState?) -> Void)?
+    public var onSaveError: ((Error) -> Void)?
+    public var onReloadError: ((Error) -> Void)?
+
+    private let editorScrollView: GalleyEditorScrollView
+    private let autoWatchOpenedFiles: Bool
+    private let editorUndoManager = UndoManager()
+    private let watcherBox = EditorWatcherLifecycleBox()
+    private let watcherStartupQueue = DispatchQueue(
+        label: "com.galley.editor.watcher-startup",
+        qos: .userInitiated
+    )
+
+    private var undoCleanTracker = UndoCleanTracker()
+    private var editRevision: UInt64 = 0
+    private var documentLoadGeneration: UInt64 = 0
+    private var openRequestGeneration: UInt64 = 0
 
     private var isUpdatingSelectionProgrammatically = false
     private var isPruningOffscreenFragments = false
@@ -20,18 +131,20 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
     private var lastEditToFrameMilliseconds: Double = 0
-    nonisolated(unsafe) private var boundsObserverToken: NSObjectProtocol?
+    nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
 
     public init(
         frame: NSRect = NSRect(x: 0, y: 0, width: 1080, height: 720),
-        chromeMode: EditorChromeMode = .monospaceWriter
+        chromeMode: EditorChromeMode = .monospaceWriter,
+        documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
+        autoWatchOpenedFiles: Bool = true
     ) {
         let state = EditorDocumentState(chromeMode: chromeMode)
         let contentDelegate = GalleyContentStorageDelegate(documentState: state)
         let layoutDelegate = GalleyLayoutManagerDelegate(documentState: state)
         let navigator = GalleyAtomicNavigator()
 
-        let scroll = NSScrollView(frame: frame)
+        let scroll = GalleyEditorScrollView(frame: frame)
         let theme = GalleyEditorTheme.theme(for: chromeMode)
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
@@ -54,6 +167,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         self.contentStorageDelegate = contentDelegate
         self.layoutManagerDelegate = layoutDelegate
         self.atomicNavigator = navigator
+        self.documentIO = documentIO
+        self.autoWatchOpenedFiles = autoWatchOpenedFiles
+        self.editorScrollView = scroll
         self.scrollView = scroll
         self.textView = editorView
 
@@ -62,6 +178,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         scroll.documentView = editorView
         editorView.delegate = self
         editorView.galleyTextStorage.delegate = self
+
+        scroll.conflictBannerView.onAction = { [weak self] action in
+            self?.handleBannerAction(action)
+        }
+        scroll.shouldAllowTextMutatingCommand = { [weak self] in
+            guard let self else {
+                return false
+            }
+            return !self.textView.hasMarkedText() && self.currentFileURL != nil
+        }
+        scroll.onSaveDocument = { [weak self] in
+            self?.saveDocumentAction(nil)
+        }
 
         editorView.onAtomicSelectionChange = { [weak self] destination in
             self?.setSelection(destination)
@@ -77,7 +206,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
 
         scroll.contentView.postsBoundsChangedNotifications = true
-        boundsObserverToken = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        let boundsToken = center.addObserver(
             forName: NSView.boundsDidChangeNotification,
             object: scroll.contentView,
             queue: nil
@@ -86,18 +216,452 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleViewportBoundsDidChange()
             }
         }
+        let openGroupToken = center.addObserver(
+            forName: .NSUndoManagerDidOpenUndoGroup,
+            object: editorUndoManager,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleUndoGroupOpened()
+            }
+        }
+        let undoToken = center.addObserver(
+            forName: .NSUndoManagerDidUndoChange,
+            object: editorUndoManager,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleUndoPerformed()
+            }
+        }
+        let redoToken = center.addObserver(
+            forName: .NSUndoManagerDidRedoChange,
+            object: editorUndoManager,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleRedoPerformed()
+            }
+        }
+        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken]
     }
 
     deinit {
-        if let token = boundsObserverToken {
+        for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
+        let (watcher, trackedURL) = watcherBox.shutdownForDeinit()
+        watcher?.stop()
+        if let trackedURL {
+            documentIO.unregisterBuffer(url: trackedURL)
+        }
+    }
+
+    public func undoManager(for view: NSTextView) -> UndoManager? {
+        editorUndoManager
     }
 
     public func loadDocument(
         text: String,
         metadata: DocumentMetadata = DocumentMetadata(),
         stabilize: Bool = true
+    ) {
+        openRequestGeneration &+= 1
+        documentLoadGeneration &+= 1
+        editRevision &+= 1
+
+        stopWatching()
+        if let previousURL = watcherBox.setTrackedURL(nil) {
+            documentIO.unregisterBuffer(url: previousURL)
+        }
+
+        currentFileURL = nil
+        bufferSyncState = nil
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        undoCleanTracker.resetToClean()
+
+        replaceEditorContents(text: text, metadata: metadata, stabilize: stabilize)
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(nil)
+    }
+
+    public func loadFile(at url: URL) throws {
+        let snapshot = try Self.readSingleFD(url: url)
+
+        openRequestGeneration &+= 1
+        documentLoadGeneration &+= 1
+        editRevision &+= 1
+
+        stopWatching()
+        if let previousURL = watcherBox.setTrackedURL(url),
+           CanonicalFilePath(url: previousURL) != snapshot.canonicalPath
+        {
+            documentIO.unregisterBuffer(url: previousURL)
+        }
+
+        let cleanState: BufferSyncState = .clean(
+            inode: snapshot.identity.inode,
+            sha256: snapshot.identity.sha256
+        )
+        documentIO.registerBuffer(url: url, state: cleanState)
+
+        currentFileURL = url
+        bufferSyncState = cleanState
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        undoCleanTracker.resetToClean()
+
+        replaceEditorContents(
+            text: snapshot.text,
+            metadata: snapshot.metadata,
+            stabilize: true
+        )
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(cleanState)
+
+        if autoWatchOpenedFiles {
+            let watchRoot = url.deletingLastPathComponent()
+            startWatchingInBackground(rootURL: watchRoot, fileURL: url)
+        }
+    }
+
+    public func openFile(at url: URL, watchRootURL: URL? = nil) async throws {
+        openRequestGeneration &+= 1
+        let capturedOpenGeneration = openRequestGeneration
+
+        let snapshot = try await documentIO.load(url: url, track: true)
+        guard openRequestGeneration == capturedOpenGeneration else {
+            if currentFileURL.map(CanonicalFilePath.init(url:)) != snapshot.canonicalPath {
+                documentIO.unregisterBuffer(url: url)
+            }
+            return
+        }
+
+        documentLoadGeneration &+= 1
+        editRevision &+= 1
+
+        stopWatching()
+        if let previousURL = watcherBox.setTrackedURL(url),
+           CanonicalFilePath(url: previousURL) != snapshot.canonicalPath
+        {
+            documentIO.unregisterBuffer(url: previousURL)
+        }
+
+        let cleanState: BufferSyncState = .clean(
+            inode: snapshot.identity.inode,
+            sha256: snapshot.identity.sha256
+        )
+        currentFileURL = url
+        bufferSyncState = cleanState
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        undoCleanTracker.resetToClean()
+
+        replaceEditorContents(
+            text: snapshot.text,
+            metadata: snapshot.metadata,
+            stabilize: true
+        )
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(cleanState)
+
+        let resolvedWatchRoot = watchRootURL ?? (autoWatchOpenedFiles ? url.deletingLastPathComponent() : nil)
+        if let resolvedWatchRoot {
+            try await startWatching(rootURL: resolvedWatchRoot, fileURL: url)
+        }
+    }
+
+    public func stopWatching() {
+        watcherBox.stopCurrent()
+    }
+
+    @discardableResult
+    public func saveDocument() async throws -> AtomicWriteResult {
+        guard let fileURL = currentFileURL else {
+            throw GalleyEditorIOError.noDocumentURL
+        }
+
+        textView.breakUndoCoalescing()
+
+        let textToSave = textView.galleyTextStorage.string
+        let metadataToSave = documentState.metadata
+        let capturedEditRevision = editRevision
+        let capturedLoadGeneration = documentLoadGeneration
+        let capturedCanonicalPath = CanonicalFilePath(url: fileURL)
+
+        let result = try await documentIO.save(
+            text: textToSave,
+            metadata: metadataToSave,
+            to: fileURL
+        )
+
+        guard documentLoadGeneration == capturedLoadGeneration,
+              currentFileURL.map(CanonicalFilePath.init(url:)) == capturedCanonicalPath
+        else {
+            return result
+        }
+
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+
+        if editRevision == capturedEditRevision {
+            let cleanState: BufferSyncState = .clean(
+                inode: result.identity.inode,
+                sha256: result.identity.sha256
+            )
+            bufferSyncState = cleanState
+            undoCleanTracker.resetToClean()
+            updateWindowDirtyAppearance()
+            onSyncStateChange?(cleanState)
+        } else {
+            let dirtyState = documentIO.markBufferEdited(url: fileURL)
+                ?? .dirty(baseInode: result.identity.inode, baseSHA256: result.identity.sha256)
+            bufferSyncState = dirtyState
+            undoCleanTracker.invalidateCleanPoint()
+            updateWindowDirtyAppearance()
+            onSyncStateChange?(dirtyState)
+        }
+
+        return result
+    }
+
+    @objc public func saveDocumentAction(_ sender: Any?) {
+        guard !textView.hasMarkedText(), currentFileURL != nil else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            do {
+                _ = try await self.saveDocument()
+            } catch {
+                self.onSaveError?(error)
+            }
+        }
+    }
+
+    public func handleWatcherEvent(_ event: WorktreeWatcherEvent) {
+        switch event {
+        case .worktreeUpdated:
+            return
+        case .documentMissing:
+            return
+        case .watcherError(let message):
+            onReloadError?(GalleyEditorIOError.watcherError(message))
+            return
+        case .documentReloaded(let url, let outcome, let reportedState):
+            guard let activeURL = currentFileURL,
+                  CanonicalFilePath(url: activeURL) == CanonicalFilePath(url: url)
+            else {
+                return
+            }
+
+            switch outcome {
+            case .echoIgnored:
+                return
+
+            case .autoReloaded(let snapshot):
+                if let currentState = bufferSyncState, currentState.isDirty {
+                    let conflictState: BufferSyncState = .conflict(
+                        baseInode: currentState.baseInode,
+                        diskInode: snapshot.identity.inode,
+                        diskSHA256: snapshot.identity.sha256
+                    )
+                    if documentIO.syncState(for: activeURL) != conflictState {
+                        documentIO.registerBuffer(url: activeURL, state: conflictState)
+                    }
+                    enterConflictState(
+                        conflictState,
+                        fileURL: activeURL,
+                        diskInode: snapshot.identity.inode,
+                        diskSHA256: snapshot.identity.sha256,
+                        diskText: snapshot.text
+                    )
+                } else {
+                    applyCleanAutoReload(snapshot)
+                }
+
+            case .conflictDetected(let diskInode, let diskSHA256, let diskText):
+                let resolvedState: BufferSyncState
+                if case .conflict = reportedState {
+                    resolvedState = reportedState
+                } else {
+                    let baseInode = bufferSyncState?.baseInode ?? diskInode
+                    resolvedState = .conflict(
+                        baseInode: baseInode,
+                        diskInode: diskInode,
+                        diskSHA256: diskSHA256
+                    )
+                }
+                if documentIO.syncState(for: activeURL) != resolvedState {
+                    documentIO.registerBuffer(url: activeURL, state: resolvedState)
+                }
+                enterConflictState(
+                    resolvedState,
+                    fileURL: activeURL,
+                    diskInode: diskInode,
+                    diskSHA256: diskSHA256,
+                    diskText: diskText
+                )
+            }
+        }
+    }
+
+    public func applyCleanAutoReload(_ snapshot: DocumentSnapshot) {
+        let savedScrollY = scrollView.contentView.bounds.origin.y
+        let savedSelection = textView.selectedRange()
+
+        completeEditToFrameInterval()
+        pendingPostEditDirtyRanges.removeAll()
+        editRevision &+= 1
+
+        syncPhase = .replacingDocument
+        documentState.replaceDocument(
+            text: snapshot.text,
+            metadata: snapshot.metadata,
+            stabilize: true
+        )
+        layoutManagerDelegate.resetTrackedFragments()
+
+        let storage = textView.galleyTextStorage
+        storage.beginEditing()
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: snapshot.text)
+        storage.endEditing()
+
+        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
+        textView.applyTheme(theme)
+        editorUndoManager.removeAllActions()
+        textView.clearSelectionAnchor()
+        undoCleanTracker.resetToClean()
+
+        let clampedSelection = Self.clampedSafeUTF16Selection(
+            savedSelection,
+            in: storage.string as NSString
+        )
+        isUpdatingSelectionProgrammatically = true
+        textView.setSelectedRange(clampedSelection)
+        isUpdatingSelectionProgrammatically = false
+        _ = documentState.updateSelection(UTF16Range(nsRange: clampedSelection))
+
+        syncPhase = .idle
+
+        restoreScrollYAfterFullReplacement(savedScrollY)
+
+        let cleanState: BufferSyncState = .clean(
+            inode: snapshot.identity.inode,
+            sha256: snapshot.identity.sha256
+        )
+        currentFileURL = snapshot.url
+        bufferSyncState = cleanState
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(cleanState)
+    }
+
+    @discardableResult
+    public func reloadFromDisk() async throws -> DocumentSnapshot {
+        guard let fileURL = currentFileURL else {
+            throw GalleyEditorIOError.noDocumentURL
+        }
+        let capturedLoadGeneration = documentLoadGeneration
+        let capturedCanonicalPath = CanonicalFilePath(url: fileURL)
+
+        let snapshot = try await documentIO.reloadFromDisk(url: fileURL)
+        guard documentLoadGeneration == capturedLoadGeneration,
+              currentFileURL.map(CanonicalFilePath.init(url:)) == capturedCanonicalPath
+        else {
+            return snapshot
+        }
+
+        applyCleanAutoReload(snapshot)
+        return snapshot
+    }
+
+    public func keepMyEdits() {
+        guard let fileURL = currentFileURL else {
+            return
+        }
+
+        let updatedState: BufferSyncState
+        if let transition = documentIO.keepMyEdits(url: fileURL) {
+            updatedState = transition.state
+        } else if case .conflict(_, let diskInode, let diskSHA256) = bufferSyncState {
+            updatedState = .dirty(baseInode: diskInode, baseSHA256: diskSHA256)
+            documentIO.registerBuffer(url: fileURL, state: updatedState)
+        } else if let existing = bufferSyncState {
+            updatedState = existing
+        } else {
+            return
+        }
+
+        bufferSyncState = updatedState
+        undoCleanTracker.invalidateCleanPoint()
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(updatedState)
+    }
+
+    public func presentConflictDiffSheet() {
+        guard case .visible(let details) = conflictBannerState else {
+            return
+        }
+        let fileName = details.fileURL.lastPathComponent
+        let memoryText = textView.galleyTextStorage.string
+
+        if let existing = activeDiffSheet {
+            existing.update(fileName: fileName, diskText: details.diskText, memoryText: memoryText)
+            return
+        }
+
+        let sheet = ConflictDiffSheetController(
+            fileName: fileName,
+            diskText: details.diskText,
+            memoryText: memoryText
+        )
+        activeDiffSheet = sheet
+
+        let actionHandler: (ConflictBannerAction) -> Void = { [weak self] action in
+            self?.handleBannerAction(action)
+        }
+        let dismissHandler: () -> Void = { [weak self, weak sheet] in
+            guard let self else {
+                return
+            }
+            if self.activeDiffSheet === sheet {
+                self.activeDiffSheet = nil
+            }
+            if let window = self.scrollView.window, window.firstResponder !== self.textView {
+                window.makeFirstResponder(self.textView)
+            }
+        }
+
+        if let window = scrollView.window {
+            sheet.present(on: window, onAction: actionHandler, onDismiss: dismissHandler)
+        } else {
+            sheet.configureHandlers(onAction: actionHandler, onDismiss: dismissHandler)
+        }
+    }
+
+    public func dismissConflictDiffSheet() {
+        guard let sheet = activeDiffSheet else {
+            return
+        }
+        activeDiffSheet = nil
+        sheet.dismiss()
+    }
+
+    internal func flushOwnedWatcherForTesting() {
+        watcherBox.currentWatcher()?.flushSync()
+    }
+
+    private func replaceEditorContents(
+        text: String,
+        metadata: DocumentMetadata,
+        stabilize: Bool
     ) {
         completeEditToFrameInterval()
         pendingPostEditDirtyRanges.removeAll()
@@ -115,7 +679,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
         textView.applyTheme(theme)
-        textView.undoManager?.removeAllActions()
+        editorUndoManager.removeAllActions()
         textView.clearSelectionAnchor()
 
         isUpdatingSelectionProgrammatically = true
@@ -127,12 +691,390 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         layoutVisibleViewport()
     }
 
-    public func loadFile(at url: URL) throws {
-        let data = try Data(contentsOf: url)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let permissions = (attributes?[.posixPermissions] as? NSNumber).map { UInt16($0.uint16Value & 0o7777) }
+    private func startWatchingInBackground(rootURL: URL, fileURL: URL) {
+        let generation = watcherBox.beginNewGeneration()
+        let io = documentIO
+        let box = watcherBox
+        let startupQueue = watcherStartupQueue
+
+        startupQueue.async { [weak self] in
+            guard box.isCurrent(generation: generation) else {
+                return
+            }
+            do {
+                let watcher = try WorktreeFSEventsWatcher(
+                    rootURL: rootURL,
+                    documentIO: io,
+                    deliveryQueue: .main
+                ) { [weak self] event in
+                    MainActor.assumeIsolated {
+                        self?.handleWatcherEvent(event)
+                    }
+                }
+                guard box.isCurrent(generation: generation) else {
+                    return
+                }
+                try watcher.start()
+                guard box.installIfCurrent(watcher, generation: generation) else {
+                    return
+                }
+                Task { [weak self] in
+                    guard box.isCurrent(generation: generation) else {
+                        return
+                    }
+                    if let evaluated = try? await io.evaluateExternalChange(at: fileURL),
+                       evaluated.outcome != .echoIgnored
+                    {
+                        await MainActor.run { [weak self] in
+                            guard let self, box.isCurrent(generation: generation) else {
+                                return
+                            }
+                            self.handleWatcherEvent(
+                                .documentReloaded(
+                                    url: fileURL,
+                                    outcome: evaluated.outcome,
+                                    state: evaluated.state
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, box.isCurrent(generation: generation) else {
+                        return
+                    }
+                    self.onReloadError?(error)
+                }
+            }
+        }
+    }
+
+    private func startWatching(rootURL: URL, fileURL: URL) async throws {
+        let generation = watcherBox.beginNewGeneration()
+        let io = documentIO
+        let box = watcherBox
+        let startupQueue = watcherStartupQueue
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            startupQueue.async { [weak self] in
+                guard box.isCurrent(generation: generation) else {
+                    continuation.resume(returning: ())
+                    return
+                }
+                do {
+                    let watcher = try WorktreeFSEventsWatcher(
+                        rootURL: rootURL,
+                        documentIO: io,
+                        deliveryQueue: .main
+                    ) { [weak self] event in
+                        MainActor.assumeIsolated {
+                            self?.handleWatcherEvent(event)
+                        }
+                    }
+                    guard box.isCurrent(generation: generation) else {
+                        continuation.resume(returning: ())
+                        return
+                    }
+                    try watcher.start()
+                    _ = box.installIfCurrent(watcher, generation: generation)
+                    continuation.resume(returning: ())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        guard box.isCurrent(generation: generation) else {
+            return
+        }
+        if let evaluated = try? await io.evaluateExternalChange(at: fileURL),
+           evaluated.outcome != .echoIgnored,
+           box.isCurrent(generation: generation)
+        {
+            handleWatcherEvent(
+                .documentReloaded(
+                    url: fileURL,
+                    outcome: evaluated.outcome,
+                    state: evaluated.state
+                )
+            )
+        }
+    }
+
+    private func enterConflictState(
+        _ state: BufferSyncState,
+        fileURL: URL,
+        diskInode: UInt64,
+        diskSHA256: Data,
+        diskText: String
+    ) {
+        bufferSyncState = state
+        undoCleanTracker.invalidateCleanPoint()
+
+        let details = DiskConflictDetails(
+            fileURL: fileURL,
+            diskInode: diskInode,
+            diskSHA256: diskSHA256,
+            diskText: diskText
+        )
+        setConflictBannerState(.visible(details))
+
+        if let diffSheet = activeDiffSheet {
+            diffSheet.update(
+                fileName: fileURL.lastPathComponent,
+                diskText: diskText,
+                memoryText: textView.galleyTextStorage.string
+            )
+        }
+
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(state)
+    }
+
+    private func setConflictBannerState(_ newState: ConflictBannerState) {
+        let wasVisible = conflictBannerState.isVisible
+        conflictBannerState = newState
+        editorScrollView.conflictBannerView.apply(state: newState)
+        if wasVisible != newState.isVisible {
+            let savedScrollY = scrollView.contentView.bounds.origin.y
+            editorScrollView.tile()
+            if newState.isVisible {
+                editorScrollView.conflictBannerView.layoutSubtreeIfNeeded()
+            }
+            let maxScrollY = max(0, textView.frame.height - scrollView.contentView.bounds.height)
+            restoreScrollY(min(max(0, savedScrollY), maxScrollY))
+        }
+    }
+
+    private func handleBannerAction(_ action: ConflictBannerAction) {
+        switch action {
+        case .reloadFromDisk:
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    return
+                }
+                do {
+                    _ = try await self.reloadFromDisk()
+                } catch {
+                    self.onReloadError?(error)
+                }
+            }
+        case .keepMyEdits:
+            keepMyEdits()
+        case .viewDiff:
+            presentConflictDiffSheet()
+        }
+    }
+
+    private func markCurrentBufferDirtyIfClean(url: URL) {
+        guard case .clean = bufferSyncState else {
+            return
+        }
+        let updated = documentIO.markBufferEdited(url: url)
+        if let updated {
+            bufferSyncState = updated
+        } else if case .clean(let inode, let sha256) = bufferSyncState {
+            bufferSyncState = .dirty(baseInode: inode, baseSHA256: sha256)
+        }
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(bufferSyncState)
+    }
+
+    private func handleUndoGroupOpened() {
+        guard syncPhase != .replacingDocument,
+              editorUndoManager.groupingLevel == 1,
+              !editorUndoManager.isUndoing,
+              !editorUndoManager.isRedoing
+        else {
+            return
+        }
+        undoCleanTracker.recordEditGroup()
+    }
+
+    private func handleUndoPerformed() {
+        let returnedToClean = undoCleanTracker.recordUndo()
+        applyUndoCleanTransition(returnedToClean: returnedToClean)
+    }
+
+    private func handleRedoPerformed() {
+        let returnedToClean = undoCleanTracker.recordRedo()
+        applyUndoCleanTransition(returnedToClean: returnedToClean)
+    }
+
+    private func applyUndoCleanTransition(returnedToClean: Bool) {
+        guard let fileURL = currentFileURL, let currentState = bufferSyncState else {
+            return
+        }
+        switch currentState {
+        case .conflict:
+            return
+        case .dirty:
+            if returnedToClean {
+                let updated = documentIO.markBufferRevertedToBase(url: fileURL) ?? currentState
+                bufferSyncState = updated
+                updateWindowDirtyAppearance()
+                onSyncStateChange?(updated)
+            }
+        case .clean:
+            if !returnedToClean {
+                let updated = documentIO.markBufferEdited(url: fileURL) ?? currentState
+                bufferSyncState = updated
+                updateWindowDirtyAppearance()
+                onSyncStateChange?(updated)
+            }
+        }
+    }
+
+    private func updateWindowDirtyAppearance() {
+        guard let window = scrollView.window else {
+            return
+        }
+        let isDirty = bufferSyncState?.isDirty ?? false
+        window.isDocumentEdited = isDirty
+
+        guard let fileName = currentFileURL?.lastPathComponent, !fileName.isEmpty else {
+            return
+        }
+        let editedTitle = "\(fileName) — Edited"
+        if window.title == fileName || window.title == editedTitle {
+            window.title = isDirty ? editedTitle : fileName
+        }
+    }
+
+    private func restoreScrollYAfterFullReplacement(_ savedScrollY: CGFloat) {
+        let layoutManager = textView.galleyTextLayoutManager
+        let clipView = scrollView.contentView
+
+        if savedScrollY <= 0.5 {
+            clipView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(clipView)
+            layoutVisibleViewport()
+            return
+        }
+
+        let origin = textView.textContainerOrigin
+        let viewportHeight = max(clipView.bounds.height, 100)
+        let containerWidth = max(textView.galleyTextContainer.size.width, 100)
+        let targetContainerRect = CGRect(
+            x: 0,
+            y: max(0, savedScrollY - origin.y),
+            width: containerWidth,
+            height: viewportHeight
+        )
+        layoutManager.ensureLayout(for: targetContainerRect)
+
+        let usageHeight = layoutManager.usageBoundsForTextContainer.maxY + textView.textContainerInset.height * 2
+        let targetDocHeight = max(scrollView.contentSize.height, usageHeight)
+        if abs(textView.frame.height - targetDocHeight) > 0.5 {
+            textView.setFrameSize(NSSize(width: textView.frame.width, height: targetDocHeight))
+        }
+
+        let initialMaxScrollY = max(0, textView.frame.height - clipView.bounds.height)
+        let clampedScrollY = min(max(0, savedScrollY), initialMaxScrollY)
+        restoreScrollY(clampedScrollY)
+        layoutVisibleViewport()
+
+        let finalMaxScrollY = max(0, textView.frame.height - clipView.bounds.height)
+        let finalScrollY = min(max(0, savedScrollY), finalMaxScrollY)
+        if abs(clipView.bounds.origin.y - finalScrollY) > 0.0001 {
+            restoreScrollY(finalScrollY)
+            layoutVisibleViewport()
+        }
+    }
+
+    internal static func clampedSafeUTF16Selection(_ range: NSRange, in text: NSString) -> NSRange {
+        let length = text.length
+        guard length > 0 else {
+            return NSRange(location: 0, length: 0)
+        }
+        var start = min(max(0, range.location), length)
+        var end = min(max(start, range.location + max(0, range.length)), length)
+
+        if start > 0 && start < length {
+            let unit = text.character(at: start)
+            if unit >= 0xDC00 && unit <= 0xDFFF {
+                start -= 1
+            }
+        }
+        if end < start {
+            end = start
+        }
+        if end > 0 && end < length {
+            let unit = text.character(at: end)
+            if unit >= 0xDC00 && unit <= 0xDFFF {
+                end -= 1
+            }
+        }
+        if end < start {
+            end = start
+        }
+        return NSRange(location: start, length: end - start)
+    }
+
+    private static func readSingleFD(url: URL) throws -> DocumentSnapshot {
+        guard url.isFileURL, !url.hasDirectoryPath else {
+            throw CoordinatedDocumentIOError.invalidFileURL(url)
+        }
+        let readPath = url.path(percentEncoded: false)
+        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC)
+        if fd < 0 {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR {
+                throw CoordinatedDocumentIOError.fileNotFound(path: readPath)
+            }
+            throw CoordinatedDocumentIOError.posixError(operation: "open", code: code, path: readPath)
+        }
+        defer {
+            _ = Darwin.close(fd)
+        }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw CoordinatedDocumentIOError.posixError(operation: "fstat", code: errno, path: readPath)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw CoordinatedDocumentIOError.notRegularFile(path: readPath)
+        }
+
+        var bytes: [UInt8] = []
+        if st.st_size > 0 && st.st_size <= 256 * 1024 * 1024 {
+            bytes.reserveCapacity(Int(st.st_size))
+        }
+
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let bytesRead = chunk.withUnsafeMutableBytes { rawBuffer in
+                Darwin.read(fd, rawBuffer.baseAddress, rawBuffer.count)
+            }
+            if bytesRead > 0 {
+                bytes.append(contentsOf: chunk[0..<bytesRead])
+            } else if bytesRead == 0 {
+                break
+            } else {
+                let code = errno
+                if code == EINTR {
+                    continue
+                }
+                throw CoordinatedDocumentIOError.posixError(operation: "read", code: code, path: readPath)
+            }
+        }
+
+        let data = Data(bytes)
+        let permissions = UInt16(st.st_mode & 0o7777)
+        let identity = FileIdentity(
+            inode: UInt64(st.st_ino),
+            sha256: FileIdentity.sha256(of: data)
+        )
         let decoded = FileCodec.decode(data, posixPermissions: permissions)
-        loadDocument(text: decoded.text, metadata: decoded.metadata, stabilize: true)
+
+        return DocumentSnapshot(
+            url: url,
+            canonicalPath: CanonicalFilePath(path: readPath),
+            text: decoded.text,
+            metadata: decoded.metadata,
+            identity: identity
+        )
     }
 
     public func setChromeMode(_ mode: EditorChromeMode) {
@@ -415,6 +1357,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
               syncPhase != .refreshingAttributes
         else {
             return
+        }
+
+        editRevision &+= 1
+        if let fileURL = currentFileURL,
+           case .clean = bufferSyncState,
+           !editorUndoManager.isUndoing,
+           !editorUndoManager.isRedoing
+        {
+            markCurrentBufferDirtyIfClean(url: fileURL)
         }
 
         completeEditToFrameInterval()
