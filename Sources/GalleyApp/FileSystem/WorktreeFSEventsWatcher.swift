@@ -1,0 +1,477 @@
+import CoreServices
+import Dispatch
+import Foundation
+import GalleyCore
+import os
+
+private final class FSEventsCallbackBox: Sendable {
+    private let handler: OSAllocatedUnfairLock<(@Sendable ([String], [String], Bool) -> Void)?>
+
+    init(handler: @escaping @Sendable ([String], [String], Bool) -> Void) {
+        self.handler = OSAllocatedUnfairLock(initialState: handler)
+    }
+
+    func invalidate() {
+        handler.withLock { $0 = nil }
+    }
+
+    func deliver(paths: [String], directorySubtreePaths: [String], requiresFullRescan: Bool) {
+        let callback = handler.withLock { $0 }
+        callback?(paths, directorySubtreePaths, requiresFullRescan)
+    }
+}
+
+private func fsEventsStreamCallback(
+    _ streamRef: ConstFSEventStreamRef,
+    _ clientCallBackInfo: UnsafeMutableRawPointer?,
+    _ numEvents: Int,
+    _ eventPaths: UnsafeMutableRawPointer,
+    _ eventFlags: UnsafePointer<FSEventStreamEventFlags>,
+    _ eventIds: UnsafePointer<FSEventStreamEventId>
+) {
+    guard let clientCallBackInfo, numEvents > 0 else {
+        return
+    }
+
+    let box = Unmanaged<FSEventsCallbackBox>.fromOpaque(clientCallBackInfo).takeUnretainedValue()
+    let rawPaths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>?.self)
+    let rescanMask = FSEventStreamEventFlags(
+        kFSEventStreamEventFlagMustScanSubDirs
+            | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped
+            | kFSEventStreamEventFlagRootChanged
+    )
+    let isDirFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
+    let directorySubtreeChangeMask = FSEventStreamEventFlags(
+        kFSEventStreamEventFlagItemRenamed
+            | kFSEventStreamEventFlagItemRemoved
+    )
+
+    var paths: [String] = []
+    paths.reserveCapacity(numEvents)
+    var directorySubtreePaths: [String] = []
+    var requiresFullRescan = false
+
+    for index in 0..<numEvents {
+        let flags = eventFlags[index]
+        if (flags & rescanMask) != 0 {
+            requiresFullRescan = true
+        }
+        if let cPath = rawPaths[index] {
+            let path = String(cString: cPath)
+            paths.append(path)
+            if (flags & isDirFlag) != 0 && (flags & directorySubtreeChangeMask) != 0 {
+                directorySubtreePaths.append(path)
+            }
+        }
+    }
+
+    box.deliver(
+        paths: paths,
+        directorySubtreePaths: directorySubtreePaths,
+        requiresFullRescan: requiresFullRescan
+    )
+}
+
+public final class WorktreeFSEventsWatcher: Sendable {
+    private struct StreamHandle: @unchecked Sendable {
+        let ref: FSEventStreamRef
+    }
+
+    private enum LifecycleState: Sendable {
+        case stopped
+        case running(stream: StreamHandle, callbackBox: FSEventsCallbackBox, generation: UInt64)
+    }
+
+    private struct GenerationState: Sendable {
+        var nextGeneration: UInt64 = 0
+        var activeGeneration: UInt64?
+    }
+
+    private static let streamQueueKey = DispatchSpecificKey<UInt8>()
+    private static let workerQueueKey = DispatchSpecificKey<UInt8>()
+
+    public let rootPath: CanonicalFilePath
+
+    private let documentIO: CoordinatedDocumentIO
+    private let latency: CFTimeInterval
+    private let signposts: GalleySignposts
+    private let deliveryQueue: DispatchQueue?
+    private let onEvent: @Sendable (WorktreeWatcherEvent) -> Void
+
+    private let streamQueue: DispatchQueue
+    private let workerQueue: DispatchQueue
+    private let coalescer = FSEventBatchCoalescer()
+
+    private let streamControlLock = NSLock()
+    private let lifecycleLock = OSAllocatedUnfairLock(initialState: LifecycleState.stopped)
+    private let generationLock = OSAllocatedUnfairLock(initialState: GenerationState())
+    private let snapshotLock: OSAllocatedUnfairLock<WorktreeSnapshot>
+
+    public init(
+        rootURL: URL,
+        documentIO: CoordinatedDocumentIO,
+        latency: CFTimeInterval = 0.15,
+        signposts: GalleySignposts = .shared,
+        deliveryQueue: DispatchQueue? = nil,
+        onEvent: @escaping @Sendable (WorktreeWatcherEvent) -> Void
+    ) throws {
+        guard rootURL.isFileURL else {
+            throw WorktreeWatcherError.invalidRootURL(rootURL)
+        }
+
+        let initialSnapshot = try WorktreeWalker.walk(rootURL: rootURL)
+        self.rootPath = CanonicalFilePath(path: initialSnapshot.rootPath)
+        self.documentIO = documentIO
+        self.latency = latency
+        self.signposts = signposts
+        self.deliveryQueue = deliveryQueue
+        self.onEvent = onEvent
+
+        let streamQueue = DispatchQueue(label: "com.galley.filesystem.fsevents", qos: .userInitiated)
+        let workerQueue = DispatchQueue(label: "com.galley.filesystem.worktree", qos: .userInitiated)
+        streamQueue.setSpecific(key: Self.streamQueueKey, value: 1)
+        workerQueue.setSpecific(key: Self.workerQueueKey, value: 1)
+        self.streamQueue = streamQueue
+        self.workerQueue = workerQueue
+
+        self.snapshotLock = OSAllocatedUnfairLock(initialState: initialSnapshot)
+    }
+
+    deinit {
+        stop()
+    }
+
+    public var currentSnapshot: WorktreeSnapshot {
+        snapshotLock.withLock { $0 }
+    }
+
+    public var isRunning: Bool {
+        generationLock.withLock { $0.activeGeneration != nil }
+    }
+
+    /// Starts watching the workspace root idempotently.
+    public func start() throws {
+        streamControlLock.lock()
+        defer { streamControlLock.unlock() }
+
+        let alreadyRunning = lifecycleLock.withLock { state -> Bool in
+            if case .running = state {
+                return true
+            }
+            return false
+        }
+        guard !alreadyRunning else {
+            return
+        }
+
+        let generation = generationLock.withLock { state -> UInt64 in
+            state.nextGeneration &+= 1
+            return state.nextGeneration
+        }
+
+        let callbackBox = FSEventsCallbackBox { [weak self] paths, directorySubtreePaths, requiresFullRescan in
+            self?.handleFSEvents(
+                paths: paths,
+                directorySubtreePaths: directorySubtreePaths,
+                requiresFullRescan: requiresFullRescan,
+                generation: generation
+            )
+        }
+
+        let retainedBoxPtr = Unmanaged.passRetained(callbackBox).toOpaque()
+        defer {
+            Unmanaged<FSEventsCallbackBox>.fromOpaque(retainedBoxPtr).release()
+        }
+
+        var context = FSEventStreamContext(
+            version: 0,
+            info: retainedBoxPtr,
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<FSEventsCallbackBox>.fromOpaque(info).retain()
+                return UnsafeRawPointer(info)
+            },
+            release: { info in
+                guard let info else { return }
+                Unmanaged<FSEventsCallbackBox>.fromOpaque(info).release()
+            },
+            copyDescription: nil
+        )
+
+        let pathsToWatch = [rootPath.path] as CFArray
+        let flags = FSEventStreamCreateFlags(
+            kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents
+        )
+
+        guard let streamRef = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            fsEventsStreamCallback,
+            &context,
+            pathsToWatch,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            latency,
+            flags
+        ) else {
+            callbackBox.invalidate()
+            throw WorktreeWatcherError.streamCreationFailed(path: rootPath.path)
+        }
+
+        FSEventStreamSetDispatchQueue(streamRef, streamQueue)
+
+        let streamHandle = StreamHandle(ref: streamRef)
+        generationLock.withLock { $0.activeGeneration = generation }
+        lifecycleLock.withLock {
+            $0 = .running(
+                stream: streamHandle,
+                callbackBox: callbackBox,
+                generation: generation
+            )
+        }
+
+        guard FSEventStreamStart(streamRef) else {
+            lifecycleLock.withLock { $0 = .stopped }
+            generationLock.withLock { $0.activeGeneration = nil }
+            callbackBox.invalidate()
+            // FSEvents.h requires keeping the dispatch queue attached until FSEventStreamInvalidate.
+            FSEventStreamInvalidate(streamRef)
+            FSEventStreamRelease(streamRef)
+            throw WorktreeWatcherError.streamStartFailed(path: rootPath.path)
+        }
+    }
+
+    /// Stops and releases the active `FSEventStream` idempotently.
+    public func stop() {
+        streamControlLock.lock()
+        let running = lifecycleLock.withLock { state -> (StreamHandle, FSEventsCallbackBox)? in
+            guard case .running(let stream, let callbackBox, _) = state else {
+                return nil
+            }
+            state = .stopped
+            return (stream, callbackBox)
+        }
+        guard let (stream, callbackBox) = running else {
+            streamControlLock.unlock()
+            return
+        }
+
+        generationLock.withLock { $0.activeGeneration = nil }
+        callbackBox.invalidate()
+        coalescer.reset()
+
+        FSEventStreamStop(stream.ref)
+        FSEventStreamInvalidate(stream.ref)
+        FSEventStreamRelease(stream.ref)
+        streamControlLock.unlock()
+    }
+
+    /// Flushes buffered `fseventsd` events and waits for in-flight coalesced background work to drain.
+    public func flushSync() {
+        if DispatchQueue.getSpecific(key: Self.streamQueueKey) == nil {
+            streamControlLock.lock()
+            let activeStream = lifecycleLock.withLock { state -> StreamHandle? in
+                guard case .running(let stream, _, _) = state else {
+                    return nil
+                }
+                return stream
+            }
+            if let activeStream {
+                FSEventStreamFlushSync(activeStream.ref)
+            }
+            streamControlLock.unlock()
+            streamQueue.sync {}
+        }
+
+        if DispatchQueue.getSpecific(key: Self.workerQueueKey) == nil {
+            workerQueue.sync {}
+        }
+    }
+
+    private func isActive(generation: UInt64) -> Bool {
+        generationLock.withLock { $0.activeGeneration == generation }
+    }
+
+    private func handleFSEvents(
+        paths: [String],
+        directorySubtreePaths: [String],
+        requiresFullRescan: Bool,
+        generation: UInt64
+    ) {
+        guard isActive(generation: generation) else {
+            return
+        }
+        guard let initialBatch = coalescer.enqueue(
+            paths: paths,
+            directorySubtreePaths: directorySubtreePaths,
+            requiresFullRescan: requiresFullRescan
+        ) else {
+            return
+        }
+
+        workerQueue.async { [weak self] in
+            self?.drainLoop(initialBatch: initialBatch, generation: generation)
+        }
+    }
+
+    private func drainLoop(initialBatch: CoalescedFSEventBatch, generation: UInt64) {
+        var nextBatch: CoalescedFSEventBatch? = initialBatch
+        while let batch = nextBatch {
+            guard isActive(generation: generation) else {
+                return
+            }
+            processBatch(batch, generation: generation)
+            guard isActive(generation: generation) else {
+                return
+            }
+            nextBatch = coalescer.finishDrain()
+        }
+    }
+
+    private func processBatch(_ batch: CoalescedFSEventBatch, generation: UInt64) {
+        let signpostState = signposts.beginInterval(.worktreeReload)
+        defer { signposts.endInterval(.worktreeReload, signpostState) }
+
+        let previousSnapshot = snapshotLock.withLock { $0 }
+        do {
+            let updatedSnapshot: WorktreeSnapshot
+            if batch.requiresFullRescan {
+                updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path)
+            } else {
+                updatedSnapshot = try previousSnapshot.applying(changedPaths: batch.paths)
+            }
+
+            guard isActive(generation: generation) else {
+                return
+            }
+
+            if updatedSnapshot != previousSnapshot {
+                snapshotLock.withLock { $0 = updatedSnapshot }
+                emit(
+                    .worktreeUpdated(snapshot: updatedSnapshot, changedPaths: batch.paths),
+                    generation: generation
+                )
+            }
+        } catch {
+            emit(.watcherError("Worktree update failed: \(error)"), generation: generation)
+        }
+
+        let affectedBuffers = resolveAffectedBuffers(for: batch)
+        for buffer in affectedBuffers {
+            guard isActive(generation: generation) else {
+                return
+            }
+            do {
+                if let result = try documentIO.evaluateExternalChangeSync(for: buffer.canonicalPath) {
+                    emit(
+                        .documentReloaded(
+                            url: result.url,
+                            outcome: result.outcome,
+                            state: result.state
+                        ),
+                        generation: generation
+                    )
+                }
+            } catch CoordinatedDocumentIOError.fileNotFound {
+                emit(.documentMissing(url: buffer.url), generation: generation)
+            } catch {
+                emit(
+                    .watcherError(
+                        "Document reload failed for \(buffer.url.path(percentEncoded: false)): \(error)"
+                    ),
+                    generation: generation
+                )
+            }
+        }
+    }
+
+    private func resolveAffectedBuffers(
+        for batch: CoalescedFSEventBatch
+    ) -> [(canonicalPath: CanonicalFilePath, url: URL)] {
+        let workspaceBuffers = documentIO.trackedBuffers().filter {
+            $0.canonicalPath.isEqualOrDescendant(of: rootPath)
+        }
+        guard !workspaceBuffers.isEmpty else {
+            return []
+        }
+        if batch.requiresFullRescan {
+            return workspaceBuffers
+        }
+
+        let changedPaths = normalizeWorkspacePaths(batch.paths)
+        let directorySubtreePaths = normalizeWorkspacePaths(batch.directorySubtreePaths)
+
+        guard !changedPaths.isEmpty || !directorySubtreePaths.isEmpty else {
+            return []
+        }
+
+        return workspaceBuffers.filter { buffer in
+            isBufferPathAffected(
+                buffer.canonicalPath.path,
+                changedPaths: changedPaths,
+                directorySubtreePaths: directorySubtreePaths
+            )
+        }
+    }
+
+    private func normalizeWorkspacePaths(_ rawPaths: [String]) -> Set<String> {
+        let rootPrefix = rootPath.path == "/" ? "/" : rootPath.path + "/"
+        var normalizedPaths = Set<String>()
+        normalizedPaths.reserveCapacity(rawPaths.count)
+
+        for rawPath in rawPaths {
+            if rawPath == rootPath.path || rawPath.hasPrefix(rootPrefix) {
+                normalizedPaths.insert(rawPath)
+            } else {
+                let normalized = CanonicalFilePath(path: rawPath).path
+                if normalized == rootPath.path || normalized.hasPrefix(rootPrefix) {
+                    normalizedPaths.insert(normalized)
+                }
+            }
+        }
+
+        return normalizedPaths
+    }
+
+    private func isBufferPathAffected(
+        _ bufferPath: String,
+        changedPaths: Set<String>,
+        directorySubtreePaths: Set<String>
+    ) -> Bool {
+        if changedPaths.contains(bufferPath) {
+            return true
+        }
+        guard !directorySubtreePaths.isEmpty else {
+            return false
+        }
+
+        var current = bufferPath
+        while current.utf8.count > rootPath.path.utf8.count,
+              let slash = current.lastIndex(of: "/") {
+            let parent = slash == current.startIndex ? "/" : String(current[..<slash])
+            if directorySubtreePaths.contains(parent) {
+                return true
+            }
+            if parent == rootPath.path {
+                break
+            }
+            current = parent
+        }
+        return false
+    }
+
+    private func emit(_ event: WorktreeWatcherEvent, generation: UInt64) {
+        guard isActive(generation: generation) else {
+            return
+        }
+        if let deliveryQueue {
+            deliveryQueue.async { [weak self] in
+                guard let self, self.isActive(generation: generation) else {
+                    return
+                }
+                self.onEvent(event)
+            }
+        } else {
+            onEvent(event)
+        }
+    }
+}
