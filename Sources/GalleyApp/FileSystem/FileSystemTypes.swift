@@ -1,0 +1,160 @@
+import Darwin
+import Foundation
+import GalleyCore
+
+/// Canonicalized absolute filesystem path matching `FSEvents` resolved paths (e.g., `/private/var/...`).
+public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConvertible {
+    public let path: String
+
+    public var url: URL {
+        URL(fileURLWithPath: path, isDirectory: false)
+    }
+
+    public var description: String {
+        path
+    }
+
+    public init(url: URL) {
+        self.path = Self.normalize(path: url.path(percentEncoded: false))
+    }
+
+    public init(path: String) {
+        self.path = Self.normalize(path: path)
+    }
+
+    public func isEqualOrDescendant(of directory: CanonicalFilePath) -> Bool {
+        guard !path.isEmpty, !directory.path.isEmpty else {
+            return false
+        }
+        if directory.path == "/" {
+            return path.utf8.first == 0x2F
+        }
+        if path == directory.path {
+            return true
+        }
+        let pathUTF8 = path.utf8
+        let dirUTF8 = directory.path.utf8
+        guard pathUTF8.count > dirUTF8.count,
+              pathUTF8.starts(with: dirUTF8) else {
+            return false
+        }
+        let slashIndex = pathUTF8.index(pathUTF8.startIndex, offsetBy: dirUTF8.count)
+        return pathUTF8[slashIndex] == 0x2F
+    }
+
+    private static func normalize(path rawPath: String) -> String {
+        guard !rawPath.isEmpty else {
+            return ""
+        }
+
+        let cleaned = stripTrailingSlashes(rawPath)
+        if let resolved = resolveRealpath(cleaned) {
+            return resolved
+        }
+
+        let standardized = stripTrailingSlashes(URL(fileURLWithPath: cleaned).standardizedFileURL.path(percentEncoded: false))
+        if let resolved = resolveRealpath(standardized) {
+            return resolved
+        }
+
+        var missingComponents: [String] = []
+        var ancestor = standardized
+        while ancestor != "/" && !ancestor.isEmpty {
+            let parent: String
+            let leaf: String
+            if let slash = ancestor.lastIndex(of: "/") {
+                let afterSlash = ancestor.index(after: slash)
+                leaf = String(ancestor[afterSlash...])
+                parent = slash == ancestor.startIndex ? "/" : String(ancestor[..<slash])
+            } else {
+                break
+            }
+
+            if !leaf.isEmpty {
+                missingComponents.append(leaf)
+            }
+            ancestor = parent
+
+            if let resolvedAncestor = resolveRealpath(ancestor) {
+                var result = resolvedAncestor
+                for component in missingComponents.reversed() {
+                    if result == "/" {
+                        result += component
+                    } else {
+                        result += "/" + component
+                    }
+                }
+                return result
+            }
+        }
+
+        return standardized
+    }
+
+    private static func resolveRealpath(_ path: String) -> String? {
+        guard let resolved = Darwin.realpath(path, nil) else {
+            return nil
+        }
+        defer { Darwin.free(resolved) }
+        return stripTrailingSlashes(String(cString: resolved))
+    }
+
+    private static func stripTrailingSlashes(_ path: String) -> String {
+        var result = path
+        while result.utf8.count > 1 && result.utf8.last == 0x2F {
+            result.removeLast()
+        }
+        return result
+    }
+}
+
+public struct DocumentSnapshot: Sendable, Equatable, Hashable {
+    public let url: URL
+    public let canonicalPath: CanonicalFilePath
+    public let text: String
+    public let metadata: DocumentMetadata
+    public let identity: FileIdentity
+
+    public init(
+        url: URL,
+        canonicalPath: CanonicalFilePath,
+        text: String,
+        metadata: DocumentMetadata,
+        identity: FileIdentity
+    ) {
+        self.url = url
+        self.canonicalPath = canonicalPath
+        self.text = text
+        self.metadata = metadata
+        self.identity = identity
+    }
+}
+
+public enum DocumentReloadOutcome: Sendable, Equatable {
+    case echoIgnored
+    case autoReloaded(DocumentSnapshot)
+    case conflictDetected(diskInode: UInt64, diskSHA256: Data, diskText: String)
+}
+
+public enum WorktreeWatcherEvent: Sendable, Equatable {
+    case worktreeUpdated(snapshot: WorktreeSnapshot, changedPaths: [String])
+    case documentReloaded(url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)
+    case documentMissing(url: URL)
+    case watcherError(String)
+}
+
+public enum CoordinatedDocumentIOError: Error, Sendable, Equatable {
+    case invalidFileURL(URL)
+    case coordinationFailed(path: String, message: String)
+    case fileNotFound(path: String)
+    case notRegularFile(path: String)
+    case posixError(operation: String, code: Int32, path: String)
+    case codecError(FileCodecError)
+    case atomicWriteError(AtomicFileWriterError)
+}
+
+public enum WorktreeWatcherError: Error, Sendable, Equatable {
+    case invalidRootURL(URL)
+    case streamCreationFailed(path: String)
+    case streamStartFailed(path: String)
+}
