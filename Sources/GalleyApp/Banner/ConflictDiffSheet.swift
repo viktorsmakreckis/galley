@@ -186,6 +186,67 @@ public final class ConflictDiffRowCellView: NSTableCellView {
 }
 
 @MainActor
+private final class DiffLegendBadgeView: NSView {
+    private let label: NSTextField
+    private let horizontalPadding: CGFloat
+    private let badgeHeight: CGFloat
+
+    init(
+        text: String,
+        background: NSColor,
+        foreground: NSColor,
+        horizontalPadding: CGFloat = 9,
+        height: CGFloat = 22
+    ) {
+        self.horizontalPadding = horizontalPadding
+        self.badgeHeight = height
+
+        let field = NSTextField(labelWithString: text)
+        field.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        field.textColor = foreground
+        field.alignment = .center
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byClipping
+        self.label = field
+
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.backgroundColor = background.cgColor
+        layer?.cornerRadius = 5
+        layer?.masksToBounds = true
+        addSubview(field)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    var preferredSize: NSSize {
+        let measured = label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        return NSSize(width: ceil(measured.width) + horizontalPadding * 2, height: badgeHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        let measured = label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        let textW = ceil(measured.width)
+        let textH = ceil(measured.height)
+        label.frame = NSRect(
+            x: floor((bounds.width - textW) / 2),
+            y: floor((bounds.height - textH) / 2),
+            width: textW,
+            height: textH
+        )
+    }
+}
+
+@MainActor
 private final class ConflictDiffSheetRootView: NSView {
     var onLayout: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -226,8 +287,8 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
     private let rootView: ConflictDiffSheetRootView
     private let headerView: FlippedBannerContainerView
     private let headerDivider: NSView
-    private let diskLegendBadge: NSTextField
-    private let memoryLegendBadge: NSTextField
+    private let diskLegendBadge: DiffLegendBadgeView
+    private let memoryLegendBadge: DiffLegendBadgeView
     private let tableScrollView: NSScrollView
     private let diffColumn: NSTableColumn
     private let footerView: FlippedBannerContainerView
@@ -298,13 +359,13 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
         summaryField.identifier = NSUserInterfaceItemIdentifier("galley.conflictDiffSheet.summary")
         summaryField.setAccessibilityIdentifier("galley.conflictDiffSheet.summary")
 
-        let diskLegend = Self.makeLegendBadge(
-            text: " - Disk ",
+        let diskLegend = DiffLegendBadgeView(
+            text: "- Disk",
             background: BannerPalette.diffRemovedBackground,
             foreground: BannerPalette.diffRemovedText
         )
-        let memoryLegend = Self.makeLegendBadge(
-            text: " + Unsaved Buffer ",
+        let memoryLegend = DiffLegendBadgeView(
+            text: "+ Unsaved Buffer",
             background: BannerPalette.diffAddedBackground,
             foreground: BannerPalette.diffAddedText
         )
@@ -563,22 +624,21 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
         }
 
         let paddingX: CGFloat = 16
-        let memoryLegendSize = memoryLegendBadge.intrinsicContentSize
-        let diskLegendSize = diskLegendBadge.intrinsicContentSize
-        let badgeHeight: CGFloat = 20
-        let badgeY = floor((headerHeight - badgeHeight) / 2)
+        let memoryLegendSize = memoryLegendBadge.preferredSize
+        let diskLegendSize = diskLegendBadge.preferredSize
+        let badgeY = floor((headerHeight - memoryLegendSize.height) / 2)
 
         memoryLegendBadge.frame = NSRect(
-            x: max(paddingX, bounds.width - paddingX - ceil(memoryLegendSize.width) - 8),
+            x: max(paddingX, bounds.width - paddingX - memoryLegendSize.width),
             y: badgeY,
-            width: ceil(memoryLegendSize.width) + 8,
-            height: badgeHeight
+            width: memoryLegendSize.width,
+            height: memoryLegendSize.height
         )
         diskLegendBadge.frame = NSRect(
-            x: max(paddingX, memoryLegendBadge.frame.minX - 8 - ceil(diskLegendSize.width) - 8),
+            x: max(paddingX, memoryLegendBadge.frame.minX - 8 - diskLegendSize.width),
             y: badgeY,
-            width: ceil(diskLegendSize.width) + 8,
-            height: badgeHeight
+            width: diskLegendSize.width,
+            height: diskLegendSize.height
         )
 
         let textMaxWidth = max(120, diskLegendBadge.frame.minX - paddingX - 12)
@@ -615,22 +675,6 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
             width: keepSize.width,
             height: buttonHeight
         )
-    }
-
-    private static func makeLegendBadge(
-        text: String,
-        background: NSColor,
-        foreground: NSColor
-    ) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        label.textColor = foreground
-        label.alignment = .center
-        label.wantsLayer = true
-        label.layer?.backgroundColor = background.cgColor
-        label.layer?.cornerRadius = 4
-        label.layer?.masksToBounds = true
-        return label
     }
 
     private static func backgroundColor(for row: ConflictDiffRow) -> NSColor {

@@ -199,7 +199,7 @@ internal final class FlippedBannerContainerView: NSView {
 
 @MainActor
 public final class ConflictBannerView: NSView {
-    public static let preferredHeight: CGFloat = 74
+    public static let preferredHeight: CGFloat = 98
 
     public let titleLabel: NSTextField
     public let subtitleLabel: NSTextField
@@ -371,21 +371,20 @@ public final class ConflictBannerView: NSView {
     public override func layout() {
         super.layout()
 
-        let horizontalInset: CGFloat = 12
-        let verticalInset: CGFloat = 6
-        let cardWidth = max(0, bounds.width - horizontalInset * 2)
-        let cardHeight = max(0, bounds.height - verticalInset * 2)
-        cardView.frame = NSRect(x: horizontalInset, y: verticalInset, width: cardWidth, height: cardHeight)
+        let outerInset: CGFloat = 12
+        let cardWidth = max(0, bounds.width - outerInset * 2)
+        let cardHeight = max(0, bounds.height - outerInset * 2)
+        cardView.frame = NSRect(x: outerInset, y: outerInset, width: cardWidth, height: cardHeight)
 
-        let innerX: CGFloat = 12
-        let innerRight = max(innerX, cardWidth - 12)
-        let innerWidth = max(0, innerRight - innerX)
+        let innerInset: CGFloat = 12
+        let innerRight = max(innerInset, cardWidth - innerInset)
+        let innerWidth = max(0, innerRight - innerInset)
 
-        let topRowY: CGFloat = 8
-        let topRowHeight: CGFloat = 17
+        let topRowY = innerInset
+        let topRowHeight: CGFloat = 16
         let iconSize: CGFloat = 14
         iconView.frame = NSRect(
-            x: innerX,
+            x: innerInset,
             y: topRowY + floor((topRowHeight - iconSize) / 2),
             width: iconSize,
             height: iconSize
@@ -415,15 +414,15 @@ public final class ConflictBannerView: NSView {
             height: topRowHeight - 1
         )
 
-        let buttonHeight: CGFloat = 25
-        let buttonY = max(topRowY + topRowHeight + 6, cardHeight - 7 - buttonHeight)
+        let buttonHeight: CGFloat = 26
+        let buttonY = max(topRowY + topRowHeight + 8, cardHeight - innerInset - buttonHeight)
         let buttonSpacing: CGFloat = 8
 
         let reloadSize = reloadActionButton.preferredSize(height: buttonHeight)
         let keepSize = keepActionButton.preferredSize(height: buttonHeight)
         let viewDiffSize = viewDiffActionButton.preferredSize(height: buttonHeight)
 
-        var cursorX = innerX
+        var cursorX = innerInset
         reloadActionButton.frame = NSRect(
             x: cursorX,
             y: buttonY,
