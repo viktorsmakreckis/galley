@@ -4,7 +4,7 @@ Locked specification ready for architecture and implementation.
 
 Galley is a native macOS live-preview plain-text Markdown editor built on AppKit and TextKit 2. It keeps raw Markdown untouched on disk while rendering clean live prose on screen, backed by incremental dual-grammar parsing, a `.gitignore`-aware Worktree engine, a sub-10 ms quick switcher, and native AppKit responder-chain keymaps.
 
-Every architecture decision below rests on throwaway empirical spikes verified on macOS 27.2.1 (Build 26B131, Apple M5, Swift 6.4 Release `-O`). The spike code is throwaway and stays out of this repository; the visual target screenshots live under [docs/evidence/](evidence/).
+Every architecture decision below rests on throwaway empirical spikes verified on macOS 27.2.1 (Build 26B131, Apple M5, Swift 6.4 Release `-O`). The spike code is throwaway and stays out of this repository; the visual target screenshots live under [docs/v1/evidence/](evidence/).
 
 ---
 
