@@ -107,20 +107,24 @@ internal final class SidebarContainerView: NSView {
     }
 
     func setShowsOutline(_ visible: Bool) {
+        guard showsOutline != visible || documentSymbolsView.isHidden == visible else {
+            return
+        }
         showsOutline = visible
         documentSymbolsView.isHidden = !visible
-        layoutSubtreeIfNeeded()
-        layout()
+        needsLayout = true
     }
 
     override func layout() {
         super.layout()
+        guard !isHidden else {
+            return
+        }
         let width = bounds.width
         let height = bounds.height
 
         if !showsOutline {
             worktreeSidebarView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-            documentSymbolsView.frame = .zero
             return
         }
 
@@ -135,7 +139,7 @@ internal final class SidebarContainerView: NSView {
 
 @MainActor
 internal final class EditorStageView: NSView {
-    static let monospaceColumnMaxWidth: CGFloat = 860
+    static let monospaceColumnMaxWidth: CGFloat = 900
 
     let editorScrollView: NSScrollView
     let lineNumberGutterView: LineNumberGutterView
@@ -412,7 +416,6 @@ internal final class ChromeRootView: NSView {
                 height: splitHeight
             )
         } else {
-            sidebarContainerView.frame = NSRect(x: 0, y: 0, width: 0, height: splitHeight)
             editorStageView.frame = NSRect(x: 0, y: 0, width: width, height: splitHeight)
         }
 
@@ -422,7 +425,7 @@ internal final class ChromeRootView: NSView {
 
 @MainActor
 public final class MainWindowController: NSWindowController, NSSplitViewDelegate, NSUserInterfaceValidations {
-    public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1360, height: 840)
+    public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
     private static let synchronousMetadataByteThreshold = 64_000
     private static let metadataDebounceInterval: TimeInterval = 0.25
 
@@ -915,7 +918,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 height: height
             )
         } else {
-            chromeRootView.sidebarContainerView.frame = NSRect(x: 0, y: 0, width: 0, height: height)
             chromeRootView.editorStageView.frame = NSRect(x: 0, y: 0, width: width, height: height)
         }
     }

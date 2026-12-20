@@ -521,21 +521,18 @@ final class ChromeTests: XCTestCase {
         XCTAssertFalse(controller.documentSymbolsView.isHidden)
         XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
 
-        // Toggle outline off & on in Technical IDE mode.
         controller.toggleOutline(nil)
         XCTAssertTrue(controller.documentSymbolsView.isHidden)
         XCTAssertFalse(controller.worktreeSidebarView.isHidden)
         controller.toggleOutline(nil)
         XCTAssertFalse(controller.documentSymbolsView.isHidden)
 
-        // Jump via sidebar outline.
         let fourthSymbol = controller.symbols[3]
         XCTAssertTrue(controller.documentSymbolsView.activateSymbol(at: 3))
         XCTAssertEqual(controller.cursorCoordinates.line, fourthSymbol.line.oneBased)
         XCTAssertEqual(controller.activeSymbolIndex, 3)
         XCTAssertTrue(controller.window?.firstResponder === controller.editorController.textView)
 
-        // Switch to Monospace Writer and toggle floating translucent outline popover.
         controller.toggleViewMode(nil)
         XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
         XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
@@ -549,7 +546,6 @@ final class ChromeTests: XCTestCase {
         XCTAssertTrue(controller.floatingOutlinePopoverView.footerDisplayText.contains("LF"))
         XCTAssertEqual(controller.floatingOutlinePopoverView.subviews.first?.isFlipped, true)
 
-        // Jump via floating outline popover.
         let lastIndex = controller.symbols.count - 1
         let lastSymbol = controller.symbols[lastIndex]
         XCTAssertTrue(controller.floatingOutlinePopoverView.activateSymbol(at: lastIndex))
@@ -557,7 +553,6 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(controller.activeSymbolIndex, lastIndex)
         XCTAssertTrue(controller.window?.firstResponder === controller.editorController.textView)
 
-        // Escape dismisses floating outline popover.
         controller.floatingOutlinePopoverView.cancelOperation(nil)
         XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
     }

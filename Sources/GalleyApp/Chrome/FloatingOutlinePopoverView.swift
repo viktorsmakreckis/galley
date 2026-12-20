@@ -175,9 +175,9 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
     private static let listVerticalPadding: CGFloat = 8
     private static let cornerRadius: CGFloat = 12
 
-    public static let preferredWidth: CGFloat = 264
-    public static let rightInset: CGFloat = 24
-    public static let topInset: CGFloat = 64
+    public static let preferredWidth: CGFloat = 268
+    public static let rightInset: CGFloat = 20
+    public static let topInset: CGFloat = 60
 
     public var onSelectSymbol: ((DocumentSymbol) -> Void)?
     public var onDismiss: (() -> Void)?

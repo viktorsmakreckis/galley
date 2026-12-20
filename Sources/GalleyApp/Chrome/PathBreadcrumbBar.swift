@@ -294,7 +294,6 @@ public final class PathBreadcrumbBar: NSView {
         modeBadgeButton.applyMode(model.chromeMode)
 
         needsLayout = true
-        layoutSubtreeIfNeeded()
     }
 
     public override func layout() {

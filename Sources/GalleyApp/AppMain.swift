@@ -220,7 +220,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(controller.editorController.textView)
-        if !configuration.smokeExit {
+        if !configuration.smokeExit || configuration.screenshotPath != nil {
             NSApplication.shared.activate()
         }
         window.layoutIfNeeded()
@@ -456,11 +456,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
 
         var sidebarNavOK = true
         if case .workspace = target, let snapshot = controller.worktreeSnapshot {
+            let originalFileURL = controller.activeFileURL
             if let secondFile = snapshot.relativePaths.first(where: { $0 != controller.activeRelativePath }) {
                 let activated = controller.worktreeSidebarView.activateItem(atRelativePath: secondFile)
                 sidebarNavOK = activated && controller.activeRelativePath == secondFile
-                if let firstFile = StartupTarget.selectInitialFile(in: snapshot) {
-                    try? controller.openFile(at: firstFile)
+                if let restoreURL = originalFileURL ?? StartupTarget.selectInitialFile(in: snapshot) {
+                    try? controller.openFile(at: restoreURL)
                 }
             }
         }
@@ -558,12 +559,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
 
         print(
             String(
-                format: "chrome_live_probe_summary mode=%@ startup_ok=%@ sidebar_ok=%@ outline_ok=%@ jump_ok=%@ scroll_delta=%.4f selection_ok=%@ dirty_ok=%@ undo_ok=%@ tk1=%d unsupported=%d ok=%@",
+                format: "chrome_live_probe_summary mode=%@ startup_ok=%@ sidebar_ok=%@ outline_ok=%@ jump_ok=%@ edit_line=%d scroll_y=%.2f scroll_delta=%.4f selection_ok=%@ dirty_ok=%@ undo_ok=%@ tk1=%d unsupported=%d ok=%@",
                 controller.layoutState.mode.rawValue,
                 startupModeOK ? "true" : "false",
                 sidebarNavOK ? "true" : "false",
                 (outlineToggledOK && outlineRestoredOK) ? "true" : "false",
                 symbolJumpOK ? "true" : "false",
+                desiredLine,
+                scrollBefore,
                 scrollDelta,
                 selectionPreservedOK ? "true" : "false",
                 dirtyPreservedOK ? "true" : "false",
