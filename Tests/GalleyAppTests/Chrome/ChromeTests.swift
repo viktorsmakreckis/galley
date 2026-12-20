@@ -272,6 +272,21 @@ final class ChromeModelTests: XCTestCase {
         XCTAssertEqual(popover.footerText, "3 headings · 21 lines · LF")
     }
 
+    func testWorktreeSidebarFilterExcludesBinariesAndKeepsEditableTextFiles() {
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: "README.md"))
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: ".gitignore"))
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: "notes.txt"))
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: "Package.swift"))
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: "Info.plist"))
+        XCTAssertTrue(WorktreeSidebarFilter.isDisplayableFile(name: "Makefile"))
+
+        XCTAssertFalse(WorktreeSidebarFilter.isDisplayableFile(name: "AppIcon.icns"))
+        XCTAssertFalse(WorktreeSidebarFilter.isDisplayableFile(name: "ui_chrome_ide.png"))
+        XCTAssertFalse(WorktreeSidebarFilter.isDisplayableFile(name: "archive.zip"))
+        XCTAssertFalse(WorktreeSidebarFilter.isDisplayableFile(name: ".DS_Store"))
+        XCTAssertFalse(WorktreeSidebarFilter.isDisplayableFile(name: "font.woff2"))
+    }
+
     func testLaunchConfigurationParsesChromeFlags() {
         let config = LaunchConfiguration.parse(arguments: [
             "GalleyApp",
@@ -486,6 +501,23 @@ final class ChromeTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try FileManager.default.createDirectory(
+            at: workspace.appendingPathComponent("Resources"),
+            withIntermediateDirectories: true
+        )
+        try Data([0x00, 0x01, 0x02]).write(to: workspace.appendingPathComponent("Resources/AppIcon.icns"))
+        try "<plist/>\n".write(
+            to: workspace.appendingPathComponent("Resources/Info.plist"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createDirectory(
+            at: workspace.appendingPathComponent("docs/evidence"),
+            withIntermediateDirectories: true
+        )
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(
+            to: workspace.appendingPathComponent("docs/evidence/preview.png")
+        )
 
         let controller = makeWindowController(initialMode: .monospaceWriter)
         try controller.openWorkspace(at: workspace)
@@ -495,6 +527,10 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(controller.activeRelativePath, "README.md")
         XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("README.md"))
         XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("docs/guide.md"))
+        XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("Resources/Info.plist"))
+        XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("Resources/AppIcon.icns"))
+        XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("docs/evidence/preview.png"))
+        XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("docs/evidence"))
         XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("ignored.md"))
         XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("build/out.md"))
 
@@ -709,5 +745,88 @@ final class ChromeTests: XCTestCase {
         try "# Backed\n".write(to: file, atomically: true, encoding: .utf8)
         try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
         XCTAssertTrue(controller.validateUserInterfaceItem(saveItem))
+    }
+
+    func testTrafficLightsAlignVerticallyWithTitlebarInBothModes() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("PLAN.md")
+        try "# Plan\n\nBody.\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openWorkspace(at: dir)
+        let window = try XCTUnwrap(controller.window)
+        window.layoutIfNeeded()
+
+        let ideClose = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let ideCloseInBar = controller.breadcrumbBar.convert(ideClose.bounds, from: ideClose)
+        XCTAssertEqual(
+            controller.breadcrumbBar.activeTitleFrame.midY,
+            ideCloseInBar.midY,
+            accuracy: 1.0
+        )
+        XCTAssertEqual(
+            controller.breadcrumbBar.modeBadgeButton.frame.midY,
+            ideCloseInBar.midY,
+            accuracy: 1.0
+        )
+
+        controller.toggleViewMode(nil)
+        window.layoutIfNeeded()
+
+        let monoClose = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let monoCloseInBar = controller.breadcrumbBar.convert(monoClose.bounds, from: monoClose)
+        XCTAssertEqual(
+            controller.breadcrumbBar.activeTitleFrame.midY,
+            monoCloseInBar.midY,
+            accuracy: 1.0
+        )
+        XCTAssertEqual(
+            controller.breadcrumbBar.modeBadgeButton.frame.midY,
+            monoCloseInBar.midY,
+            accuracy: 1.0
+        )
+    }
+
+    func testFloatingOutlineKeycapsHeightCapAndOverlapBehaviorAcrossWindowSizes() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("many_headings.md")
+        let content = makeLongMarkdownDocument(lineCount: 600)
+        try content.write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .monospaceWriter)
+        try controller.openStandaloneFile(at: file, chromeMode: .monospaceWriter)
+        let window = try XCTUnwrap(controller.window)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapCount, 3)
+        XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapLabels, ["⌘", "⇧", "\\"])
+
+        let widthBeforePopover = controller.editorController.scrollView.frame.width
+        controller.setOutlineVisible(true)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(
+            controller.editorController.scrollView.frame.width,
+            widthBeforePopover,
+            accuracy: 0.5
+        )
+        XCTAssertFalse(controller.chromeRootView.isFloatingPopoverOverlappingProse)
+        XCTAssertLessThanOrEqual(
+            controller.floatingOutlinePopoverView.frame.height,
+            window.contentLayoutRect.height * 0.50 + 20.0
+        )
+        XCTAssertTrue(controller.floatingOutlinePopoverView.activateSymbol(at: 2))
+        XCTAssertFalse(controller.floatingOutlinePopoverView.isHidden)
+
+        window.setContentSize(NSSize(width: 820, height: 600))
+        window.layoutIfNeeded()
+
+        XCTAssertTrue(controller.chromeRootView.isFloatingPopoverOverlappingProse)
+        XCTAssertLessThanOrEqual(
+            controller.floatingOutlinePopoverView.frame.height,
+            600.0 * 0.50
+        )
+        XCTAssertTrue(controller.floatingOutlinePopoverView.activateSymbol(at: 4))
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
     }
 }

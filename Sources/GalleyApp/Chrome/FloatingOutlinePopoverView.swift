@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import GalleyCore
 
 @MainActor
@@ -90,16 +91,26 @@ private final class PopoverSymbolCellView: NSTableCellView {
 }
 
 @MainActor
-private final class ShortcutKeycapView: NSView {
-    private let label: NSTextField
+internal final class ShortcutKeycapView: NSView {
+    static let height: CGFloat = 22
+    static let minimumWidth: CGFloat = 22
+    static let horizontalPadding: CGFloat = 5
 
-    init(text: String) {
-        let field = NSTextField(labelWithString: text)
-        field.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        field.textColor = ChromePalette.statusText
-        field.alignment = .center
-        field.lineBreakMode = .byClipping
-        self.label = field
+    let keyText: String
+    private let attributedText: NSAttributedString
+
+    init(key: String, useMonospace: Bool) {
+        self.keyText = key
+        let font = useMonospace
+            ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)
+            : NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        self.attributedText = NSAttributedString(
+            string: key,
+            attributes: [
+                .font: font,
+                .foregroundColor: ChromePalette.secondaryText
+            ]
+        )
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -107,7 +118,6 @@ private final class ShortcutKeycapView: NSView {
         layer?.borderColor = ChromePalette.keycapBorder.cgColor
         layer?.borderWidth = 1
         layer?.cornerRadius = 5
-        addSubview(field)
     }
 
     @available(*, unavailable)
@@ -120,20 +130,85 @@ private final class ShortcutKeycapView: NSView {
     }
 
     func preferredSize() -> NSSize {
-        label.sizeToFit()
-        return NSSize(width: ceil(label.frame.width) + 12, height: 20)
+        let line = CTLineCreateWithAttributedString(attributedText)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let width = max(Self.minimumWidth, ceil(glyphBounds.width) + Self.horizontalPadding * 2)
+        return NSSize(width: width, height: Self.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let context = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        let line = CTLineCreateWithAttributedString(attributedText)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard glyphBounds.width > 0 else {
+            return
+        }
+        let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
+        let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+        CTLineDraw(line, context)
+        context.restoreGState()
+    }
+}
+
+@MainActor
+internal final class ShortcutKeycapGroupView: NSView {
+    private static let keySpacing: CGFloat = 4
+    let keycapViews: [ShortcutKeycapView]
+
+    init(keys: [(text: String, monospace: Bool)]) {
+        let caps = keys.map { ShortcutKeycapView(key: $0.text, useMonospace: $0.monospace) }
+        self.keycapViews = caps
+        super.init(frame: .zero)
+        for cap in caps {
+            addSubview(cap)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(keys.map(\.text).joined(separator: " "))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    func preferredSize() -> NSSize {
+        guard !keycapViews.isEmpty else {
+            return .zero
+        }
+        var totalWidth: CGFloat = 0
+        for (index, cap) in keycapViews.enumerated() {
+            if index > 0 {
+                totalWidth += Self.keySpacing
+            }
+            totalWidth += cap.preferredSize().width
+        }
+        return NSSize(width: totalWidth, height: ShortcutKeycapView.height)
     }
 
     override func layout() {
         super.layout()
-        label.sizeToFit()
-        let h = ceil(label.frame.height)
-        label.frame = NSRect(
-            x: 0,
-            y: floor((bounds.height - h) * 0.5),
-            width: bounds.width,
-            height: h
-        )
+        var cursorX: CGFloat = 0
+        for cap in keycapViews {
+            let size = cap.preferredSize()
+            cap.frame = NSRect(
+                x: cursorX,
+                y: floor((bounds.height - size.height) * 0.5),
+                width: size.width,
+                height: size.height
+            )
+            cursorX += size.width + Self.keySpacing
+        }
     }
 }
 
@@ -169,24 +244,35 @@ private final class PopoverOutlineTableView: NSTableView {
 @MainActor
 public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDataSource, NSTableViewDelegate {
     private static let cellIdentifier = NSUserInterfaceItemIdentifier("FloatingOutlineCell")
-    private static let headerHeight: CGFloat = 38
+    private static let headerHeight: CGFloat = 40
     private static let footerHeight: CGFloat = 34
     private static let rowHeight: CGFloat = 28
     private static let listVerticalPadding: CGFloat = 8
     private static let cornerRadius: CGFloat = 12
 
     public static let preferredWidth: CGFloat = 268
+    public static let minimumWidth: CGFloat = 204
+    public static let maximumHeight: CGFloat = 400
+    public static let maxViewportHeightFraction: CGFloat = 0.48
     public static let rightInset: CGFloat = 20
-    public static let topInset: CGFloat = 60
+    public static let topInset: CGFloat = 58
 
     public var onSelectSymbol: ((DocumentSymbol) -> Void)?
     public var onDismiss: (() -> Void)?
     public private(set) var model: OutlinePopoverModel
     public let tableView: NSTableView
 
+    internal var shortcutKeycapCount: Int {
+        keycapGroupView.keycapViews.count
+    }
+
+    internal var shortcutKeycapLabels: [String] {
+        keycapGroupView.keycapViews.map(\.keyText)
+    }
+
     private let contentContainerView: NSView
     private let headerLabel: NSTextField
-    private let keycapView: ShortcutKeycapView
+    private let keycapGroupView: ShortcutKeycapGroupView
     private let topDividerView: NSView
     private let scrollView: NSScrollView
     private let outlineTableView: PopoverOutlineTableView
@@ -223,7 +309,11 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
             ]
         )
 
-        let keycap = ShortcutKeycapView(text: "⌘⇧\\")
+        let keycapGroup = ShortcutKeycapGroupView(keys: [
+            ("⌘", false),
+            ("⇧", false),
+            ("\\", true)
+        ])
 
         let topDivider = NSView(frame: .zero)
         topDivider.wantsLayer = true
@@ -268,7 +358,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
         self.contentContainerView = container
         self.headerLabel = header
-        self.keycapView = keycap
+        self.keycapGroupView = keycapGroup
         self.topDividerView = topDivider
         self.scrollView = scroll
         self.outlineTableView = table
@@ -307,7 +397,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
         }
 
         container.addSubview(header)
-        container.addSubview(keycap)
+        container.addSubview(keycapGroup)
         container.addSubview(topDivider)
         container.addSubview(scroll)
         container.addSubview(empty)
@@ -329,6 +419,20 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
     public var footerDisplayText: String {
         footerLabel.stringValue
+    }
+
+    public static func resolvedWidth(forWindowWidth windowWidth: CGFloat) -> CGFloat {
+        let available = max(180, windowWidth - rightInset * 2)
+        if windowWidth >= 960 {
+            return min(preferredWidth, available)
+        }
+        return min(preferredWidth, max(minimumWidth, floor(windowWidth * 0.30)), available)
+    }
+
+    public static func maxAllowedHeight(forViewportHeight viewportHeight: CGFloat) -> CGFloat {
+        let proportional = floor(viewportHeight * maxViewportHeightFraction)
+        let bounded = min(maximumHeight, max(160, proportional))
+        return min(bounded, max(116, viewportHeight - topInset - 24))
     }
 
     public func preferredHeight(maxHeight: CGFloat) -> CGFloat {
@@ -413,21 +517,21 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
         let width = bounds.width
         let height = bounds.height
 
+        let keycapSize = keycapGroupView.preferredSize()
+        keycapGroupView.frame = NSRect(
+            x: width - 14 - keycapSize.width,
+            y: floor((Self.headerHeight - keycapSize.height) * 0.5),
+            width: keycapSize.width,
+            height: keycapSize.height
+        )
+
         headerLabel.sizeToFit()
         let headerTextHeight = ceil(headerLabel.frame.height)
         headerLabel.frame = NSRect(
             x: 14,
             y: floor((Self.headerHeight - headerTextHeight) * 0.5),
-            width: max(0, width - 80),
+            width: max(0, keycapGroupView.frame.minX - 22),
             height: headerTextHeight
-        )
-
-        let keycapSize = keycapView.preferredSize()
-        keycapView.frame = NSRect(
-            x: width - 14 - keycapSize.width,
-            y: floor((Self.headerHeight - keycapSize.height) * 0.5),
-            width: keycapSize.width,
-            height: keycapSize.height
         )
 
         topDividerView.frame = NSRect(x: 0, y: Self.headerHeight, width: width, height: 1)

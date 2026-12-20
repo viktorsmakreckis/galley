@@ -146,6 +146,7 @@ internal final class EditorStageView: NSView {
     weak var editorTextView: GalleyTextView?
 
     private var currentMode: EditorChromeMode = .monospaceWriter
+    private var floatingPopoverMinXInStage: CGFloat?
 
     init(
         frame frameRect: NSRect,
@@ -177,10 +178,31 @@ internal final class EditorStageView: NSView {
         true
     }
 
-    func applyVisibility(_ visibility: ChromeVisibility, mode: EditorChromeMode) {
+    func applyVisibility(
+        _ visibility: ChromeVisibility,
+        mode: EditorChromeMode,
+        floatingPopoverMinX: CGFloat? = nil
+    ) {
         currentMode = mode
+        floatingPopoverMinXInStage = visibility.showsFloatingOutlinePopover ? floatingPopoverMinX : nil
         lineNumberGutterView.isHidden = !visibility.showsLineNumberGutter
         layoutStageFrames()
+    }
+
+    func updateFloatingPopoverAvoidance(minXInStage: CGFloat?) {
+        guard floatingPopoverMinXInStage != minXInStage else {
+            return
+        }
+        floatingPopoverMinXInStage = minXInStage
+        layoutStageFrames()
+    }
+
+    var isProseOverlappedByFloatingPopover: Bool {
+        guard currentMode == .monospaceWriter, let popoverMinX = floatingPopoverMinXInStage else {
+            return false
+        }
+        let proseRightEdge = editorScrollView.frame.maxX - GalleyEditorTheme.monospaceWriter.leftGutterWidth
+        return popoverMinX < proseRightEdge + 8
     }
 
     func syncLineNumberGutterFrame() {
@@ -226,7 +248,15 @@ internal final class EditorStageView: NSView {
             scrollFrame = NSRect(x: 0, y: 0, width: width, height: height)
         case .monospaceWriter:
             let columnWidth = min(width, Self.monospaceColumnMaxWidth)
-            let columnX = floor((width - columnWidth) * 0.5)
+            let centeredX = floor((width - columnWidth) * 0.5)
+            let columnX: CGFloat
+            if let popoverMinX = floatingPopoverMinXInStage {
+                let rightInset = GalleyEditorTheme.monospaceWriter.leftGutterWidth
+                let maxScrollXWithoutOverlap = popoverMinX - 16 - (columnWidth - rightInset)
+                columnX = max(0, min(centeredX, floor(maxScrollXWithoutOverlap)))
+            } else {
+                columnX = centeredX
+            }
             scrollFrame = NSRect(x: columnX, y: 0, width: columnWidth, height: height)
         }
 
@@ -319,18 +349,25 @@ internal final class ChromeRootView: NSView {
         floatingOutlinePopoverView.isHidden = !visibility.showsFloatingOutlinePopover
 
         layoutChromeFrames()
-        editorStageView.applyVisibility(visibility, mode: state.mode)
+        let popoverMinX = floatingOutlinePopoverView.isHidden ? nil : floatingOutlinePopoverView.frame.minX
+        editorStageView.applyVisibility(
+            visibility,
+            mode: state.mode,
+            floatingPopoverMinX: popoverMinX
+        )
+    }
+
+    var isFloatingPopoverOverlappingProse: Bool {
+        !floatingOutlinePopoverView.isHidden && editorStageView.isProseOverlappedByFloatingPopover
     }
 
     func updateFloatingOutlineFrame() {
         guard !floatingOutlinePopoverView.isHidden else {
+            editorStageView.updateFloatingPopoverAvoidance(minXInStage: nil)
             return
         }
-        let width = min(
-            FloatingOutlinePopoverView.preferredWidth,
-            max(180, bounds.width - FloatingOutlinePopoverView.rightInset * 2)
-        )
-        let maxHeight = max(120, bounds.height - FloatingOutlinePopoverView.topInset - 28)
+        let width = FloatingOutlinePopoverView.resolvedWidth(forWindowWidth: bounds.width)
+        let maxHeight = FloatingOutlinePopoverView.maxAllowedHeight(forViewportHeight: bounds.height)
         let height = floatingOutlinePopoverView.preferredHeight(maxHeight: maxHeight)
         let x = max(16, bounds.width - FloatingOutlinePopoverView.rightInset - width)
         let targetFrame = NSRect(
@@ -342,6 +379,7 @@ internal final class ChromeRootView: NSView {
         if floatingOutlinePopoverView.frame != targetFrame {
             floatingOutlinePopoverView.frame = targetFrame
         }
+        editorStageView.updateFloatingPopoverAvoidance(minXInStage: targetFrame.minX)
     }
 
     func syncLineNumberGutter() {
@@ -495,6 +533,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private var appliedPopoverSymbolsGeneration: UInt64 = 0
     private var pendingMetadataWorkItem: DispatchWorkItem?
     nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var outsideClickMonitor: Any?
 
     public init(
         contentRect: NSRect = MainWindowController.defaultWindowRect,
@@ -512,10 +551,18 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         window.backgroundColor = ChromePalette.canvasBackground
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 640, height: 420)
         window.title = "Galley"
+
+        let titlebarToolbar = NSToolbar(identifier: NSToolbar.Identifier("GalleyUnifiedTitlebar"))
+        titlebarToolbar.allowsUserCustomization = false
+        titlebarToolbar.autosavesConfiguration = false
+        titlebarToolbar.displayMode = .iconOnly
+        window.toolbar = titlebarToolbar
+        window.toolbarStyle = .unifiedCompact
 
         let initialState = ChromeLayoutState(mode: initialMode)
         let editor = GalleyEditorController(
@@ -552,6 +599,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     deinit {
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
+        }
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
         }
         watcherBox.shutdownForDeinit()?.stop()
     }
@@ -750,6 +800,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         syncChromeModels(refreshDirtyWindow: true)
         syncVisibleOutlineViewsIfNeeded()
+        syncOutsideClickMonitorForPopover()
         chromeRootView.syncLineNumberGutter()
 
         if let window {
@@ -791,6 +842,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         chromeRootView.applyLayout(state: layoutState)
         isUpdatingSplitViewProgrammatically = false
         syncVisibleOutlineViewsIfNeeded()
+        syncOutsideClickMonitorForPopover()
         CATransaction.commit()
     }
 
@@ -1057,7 +1109,14 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
 
         floatingOutlinePopoverView.onSelectSymbol = { [weak self] symbol in
-            self?.jumpToSymbol(symbol)
+            guard let self else {
+                return
+            }
+            let shouldDismiss = self.chromeRootView.isFloatingPopoverOverlappingProse
+            self.jumpToSymbol(symbol)
+            if shouldDismiss {
+                self.setOutlineVisible(false)
+            }
         }
 
         floatingOutlinePopoverView.onDismiss = { [weak self] in
@@ -1394,6 +1453,34 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return nil
         }
         return String(filePath.dropFirst(prefix.count))
+    }
+
+    private func syncOutsideClickMonitorForPopover() {
+        let shouldMonitor = layoutState.visibility.showsFloatingOutlinePopover
+        if shouldMonitor, outsideClickMonitor == nil {
+            outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.handlePotentialOutsidePopoverClick(event)
+                }
+                return event
+            }
+        } else if !shouldMonitor, let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideClickMonitor = nil
+        }
+    }
+
+    private func handlePotentialOutsidePopoverClick(_ event: NSEvent) {
+        guard let window,
+              event.window === window,
+              chromeRootView.isFloatingPopoverOverlappingProse
+        else {
+            return
+        }
+        let pointInRoot = chromeRootView.convert(event.locationInWindow, from: nil)
+        if !chromeRootView.floatingOutlinePopoverView.frame.contains(pointInRoot) {
+            setOutlineVisible(false)
+        }
     }
 
     private func focusEditor() {

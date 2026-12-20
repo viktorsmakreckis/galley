@@ -298,7 +298,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
         var lookup: [String: OutlineNodeItem] = [:]
         if let snapshot {
-            rootItems = snapshot.root.children.map { buildItem(from: $0, into: &lookup) }
+            rootItems = snapshot.root.children.compactMap { buildItem(from: $0, into: &lookup) }
         } else {
             rootItems = []
         }
@@ -495,9 +495,20 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
     private func buildItem(
         from node: WorktreeNode,
         into lookup: inout [String: OutlineNodeItem]
-    ) -> OutlineNodeItem {
-        let childItems = node.children.map { buildItem(from: $0, into: &lookup) }
-        let item = OutlineNodeItem(node: node, children: childItems)
+    ) -> OutlineNodeItem? {
+        if node.isDirectory {
+            let childItems = node.children.compactMap { buildItem(from: $0, into: &lookup) }
+            guard !childItems.isEmpty else {
+                return nil
+            }
+            let item = OutlineNodeItem(node: node, children: childItems)
+            lookup[node.relativePath] = item
+            return item
+        }
+        guard WorktreeSidebarFilter.isDisplayableFile(name: node.name) else {
+            return nil
+        }
+        let item = OutlineNodeItem(node: node, children: [])
         lookup[node.relativePath] = item
         return item
     }

@@ -1,5 +1,41 @@
 import AppKit
+import CoreText
 import GalleyCore
+
+@MainActor
+private enum CenteredPillTextRenderer {
+    static func drawCentered(
+        _ attributed: NSAttributedString,
+        in rect: NSRect,
+        context: CGContext,
+        isFlipped: Bool
+    ) {
+        let line = CTLineCreateWithAttributedString(attributed)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard glyphBounds.width > 0 else {
+            return
+        }
+        let drawX = rect.minX + (rect.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
+        let baselineY: CGFloat
+        if isFlipped {
+            baselineY = rect.minY + (rect.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
+        } else {
+            baselineY = rect.minY + (rect.height - glyphBounds.height) * 0.5 - glyphBounds.origin.y
+        }
+
+        context.saveGState()
+        context.textMatrix = isFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity
+        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+        CTLineDraw(line, context)
+        context.restoreGState()
+    }
+
+    static func measuredWidth(of attributed: NSAttributedString) -> CGFloat {
+        let line = CTLineCreateWithAttributedString(attributed)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        return ceil(glyphBounds.width)
+    }
+}
 
 @MainActor
 private final class WindowDraggableLabel: NSTextField {
@@ -14,15 +50,16 @@ private final class WindowDraggableLabel: NSTextField {
 
 @MainActor
 private final class StaticPillBadgeView: NSView {
-    private let label: NSTextField
+    private let attributedText: NSAttributedString
 
     init(title: String) {
-        let textField = NSTextField(labelWithString: title)
-        textField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        textField.textColor = ChromePalette.enginePillText
-        textField.alignment = .center
-        textField.lineBreakMode = .byClipping
-        self.label = textField
+        self.attributedText = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: ChromePalette.enginePillText
+            ]
+        )
 
         super.init(frame: .zero)
 
@@ -31,7 +68,6 @@ private final class StaticPillBadgeView: NSView {
         layer?.borderColor = ChromePalette.enginePillBorder.cgColor
         layer?.borderWidth = 1
         layer?.cornerRadius = 11
-        addSubview(textField)
     }
 
     @available(*, unavailable)
@@ -52,19 +88,20 @@ private final class StaticPillBadgeView: NSView {
     }
 
     func preferredSize() -> NSSize {
-        label.sizeToFit()
-        return NSSize(width: ceil(label.frame.width) + 22, height: 22)
+        let textWidth = CenteredPillTextRenderer.measuredWidth(of: attributedText)
+        return NSSize(width: textWidth + 20, height: 22)
     }
 
-    override func layout() {
-        super.layout()
-        label.sizeToFit()
-        let labelHeight = ceil(label.frame.height)
-        label.frame = NSRect(
-            x: 0,
-            y: floor((bounds.height - labelHeight) * 0.5),
-            width: bounds.width,
-            height: labelHeight
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let context = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        CenteredPillTextRenderer.drawCentered(
+            attributedText,
+            in: bounds,
+            context: context,
+            isFlipped: isFlipped
         )
     }
 }
@@ -73,6 +110,7 @@ private final class StaticPillBadgeView: NSView {
 public final class ChromeModePillButton: NSButton {
     private var currentMode: EditorChromeMode = .technicalIDE
     private var isPressed = false
+    private var renderedAttributedTitle = NSAttributedString(string: "")
 
     public init(target: AnyObject?, action: Selector?) {
         super.init(frame: .zero)
@@ -91,6 +129,10 @@ public final class ChromeModePillButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    public override var isFlipped: Bool {
+        true
     }
 
     public override var acceptsFirstResponder: Bool {
@@ -118,20 +160,28 @@ public final class ChromeModePillButton: NSButton {
     }
 
     public func preferredSize() -> NSSize {
-        let measured = ceil(attributedTitle.size().width)
+        let measured = CenteredPillTextRenderer.measuredWidth(of: renderedAttributedTitle)
         switch currentMode {
         case .technicalIDE:
-            return NSSize(width: measured + 22, height: 22)
+            return NSSize(width: measured + 20, height: 22)
         case .monospaceWriter:
-            return NSSize(width: measured + 10, height: 22)
+            return NSSize(width: measured + 8, height: 22)
         }
     }
 
-    private func updateAppearance() {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        paragraph.lineBreakMode = .byClipping
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        CenteredPillTextRenderer.drawCentered(
+            renderedAttributedTitle,
+            in: bounds,
+            context: context,
+            isFlipped: isFlipped
+        )
+    }
 
+    private func updateAppearance() {
         switch currentMode {
         case .technicalIDE:
             title = "Technical IDE"
@@ -139,12 +189,11 @@ public final class ChromeModePillButton: NSButton {
             layer?.borderWidth = 1
             layer?.borderColor = ChromePalette.modePillBorder.cgColor
             layer?.cornerRadius = 11
-            attributedTitle = NSAttributedString(
+            renderedAttributedTitle = NSAttributedString(
                 string: "Technical IDE",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                    .foregroundColor: ChromePalette.modePillText,
-                    .paragraphStyle: paragraph
+                    .foregroundColor: ChromePalette.modePillText
                 ]
             )
         case .monospaceWriter:
@@ -153,23 +202,23 @@ public final class ChromeModePillButton: NSButton {
             layer?.borderWidth = 0
             layer?.borderColor = nil
             layer?.cornerRadius = 6
-            attributedTitle = NSAttributedString(
+            renderedAttributedTitle = NSAttributedString(
                 string: "Monospace Writer",
                 attributes: [
                     .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-                    .foregroundColor: isPressed ? ChromePalette.secondaryText : ChromePalette.mutedText,
-                    .paragraphStyle: paragraph
+                    .foregroundColor: isPressed ? ChromePalette.secondaryText : ChromePalette.mutedText
                 ]
             )
         }
+        needsDisplay = true
     }
 }
 
 @MainActor
 public final class PathBreadcrumbBar: NSView {
-    public static let ideHeight: CGFloat = 42
-    public static let monoHeight: CGFloat = 38
-    public static let trafficLightInset: CGFloat = 78
+    public static let ideHeight: CGFloat = 41
+    public static let monoHeight: CGFloat = 40
+    public static let trafficLightInset: CGFloat = 88
 
     public var onToggleMode: (() -> Void)?
     public private(set) var model: BreadcrumbModel
@@ -271,6 +320,27 @@ public final class PathBreadcrumbBar: NSView {
         modeBadgeButton.title
     }
 
+    public var resolvedTitlebarCenterY: CGFloat {
+        let fallbackCenterY = (bounds.height - (model.chromeMode == .technicalIDE ? 1 : 0)) * 0.5
+        guard let window, let closeButton = window.standardWindowButton(.closeButton) else {
+            return fallbackCenterY
+        }
+        let closeRect = convert(closeButton.bounds, from: closeButton)
+        guard closeRect.height > 0, closeRect.midY >= 4, closeRect.midY <= bounds.height - 4 else {
+            return fallbackCenterY
+        }
+        return closeRect.midY
+    }
+
+    internal var activeTitleFrame: NSRect {
+        model.chromeMode == .technicalIDE ? idePathLabel.frame : monoTitleLabel.frame
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
     public func apply(model: BreadcrumbModel) {
         guard self.model != model else {
             return
@@ -302,6 +372,8 @@ public final class PathBreadcrumbBar: NSView {
         let width = bounds.width
         let height = bounds.height
         let isIDE = model.chromeMode == .technicalIDE
+        let centerY = resolvedTitlebarCenterY
+        let leftSafeInset = resolvedTrafficLightClearance()
 
         bottomDividerView.frame = NSRect(x: 0, y: max(0, height - 1), width: width, height: 1)
 
@@ -313,7 +385,7 @@ public final class PathBreadcrumbBar: NSView {
             rightCursor -= engineSize.width
             engineBadgeView.frame = NSRect(
                 x: rightCursor,
-                y: floor((height - engineSize.height) * 0.5),
+                y: round(centerY - engineSize.height * 0.5),
                 width: engineSize.width,
                 height: engineSize.height
             )
@@ -324,7 +396,7 @@ public final class PathBreadcrumbBar: NSView {
         rightCursor -= modeSize.width
         modeBadgeButton.frame = NSRect(
             x: rightCursor,
-            y: floor((height - modeSize.height) * 0.5),
+            y: round(centerY - modeSize.height * 0.5),
             width: modeSize.width,
             height: modeSize.height
         )
@@ -337,25 +409,24 @@ public final class PathBreadcrumbBar: NSView {
 
         if isIDE {
             idePathLabel.sizeToFit()
-            let availableWidth = max(40, rightCursor - 12 - Self.trafficLightInset - dirtyFootprint)
+            let availableWidth = max(40, rightCursor - 12 - leftSafeInset - dirtyFootprint)
             let pathWidth = min(ceil(idePathLabel.frame.width), availableWidth)
             let pathHeight = ceil(idePathLabel.frame.height)
-            let pathY = floor((height - pathHeight) * 0.5)
             idePathLabel.frame = NSRect(
-                x: Self.trafficLightInset,
-                y: pathY,
+                x: leftSafeInset,
+                y: round(centerY - pathHeight * 0.5),
                 width: pathWidth,
                 height: pathHeight
             )
             dirtyIndicatorLabel.frame = NSRect(
                 x: idePathLabel.frame.maxX + dirtyGap,
-                y: floor((height - dirtyHeight) * 0.5),
+                y: round(centerY - dirtyHeight * 0.5),
                 width: dirtyWidth,
                 height: dirtyHeight
             )
         } else {
             monoTitleLabel.sizeToFit()
-            let leftSafe = Self.trafficLightInset + 8
+            let leftSafe = leftSafeInset + 4
             let rightSafe = rightCursor - 12
             let maxCenterWidth = max(40, rightSafe - leftSafe - dirtyFootprint)
             let titleWidth = min(ceil(monoTitleLabel.frame.width), maxCenterWidth)
@@ -365,17 +436,28 @@ public final class PathBreadcrumbBar: NSView {
             let clampedX = min(max(leftSafe, centeredX), max(leftSafe, rightSafe - groupWidth))
             monoTitleLabel.frame = NSRect(
                 x: clampedX,
-                y: floor((height - titleHeight) * 0.5),
+                y: round(centerY - titleHeight * 0.5),
                 width: titleWidth,
                 height: titleHeight
             )
             dirtyIndicatorLabel.frame = NSRect(
                 x: monoTitleLabel.frame.maxX + dirtyGap,
-                y: floor((height - dirtyHeight) * 0.5),
+                y: round(centerY - dirtyHeight * 0.5),
                 width: dirtyWidth,
                 height: dirtyHeight
             )
         }
+    }
+
+    private func resolvedTrafficLightClearance() -> CGFloat {
+        guard let window, let zoomButton = window.standardWindowButton(.zoomButton) else {
+            return Self.trafficLightInset
+        }
+        let zoomRect = convert(zoomButton.bounds, from: zoomButton)
+        guard zoomRect.width > 0 else {
+            return Self.trafficLightInset
+        }
+        return max(Self.trafficLightInset, ceil(zoomRect.maxX) + 16)
     }
 
     @objc private func handleToggleModeClick(_ sender: Any?) {

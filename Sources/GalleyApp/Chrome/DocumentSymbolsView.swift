@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import GalleyCore
 
 @MainActor
@@ -23,19 +24,20 @@ private final class SymbolPillRowView: NSTableRowView {
 
 @MainActor
 private final class HeadingLevelBadgeView: NSView {
-    private let label = NSTextField(labelWithString: "H1")
+    private static let badgeFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
+    private var attributedText = NSAttributedString(
+        string: "H1",
+        attributes: [
+            .font: badgeFont,
+            .foregroundColor: ChromePalette.headingBadgeText
+        ]
+    )
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = ChromePalette.headingBadgeFill.cgColor
         layer?.cornerRadius = 4
-
-        label.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
-        label.textColor = ChromePalette.headingBadgeText
-        label.alignment = .center
-        label.lineBreakMode = .byClipping
-        addSubview(label)
     }
 
     @available(*, unavailable)
@@ -49,20 +51,33 @@ private final class HeadingLevelBadgeView: NSView {
 
     func setLevel(_ level: Int) {
         let clamped = min(max(level, 1), 6)
-        label.stringValue = "H\(clamped)"
-        needsLayout = true
+        attributedText = NSAttributedString(
+            string: "H\(clamped)",
+            attributes: [
+                .font: Self.badgeFont,
+                .foregroundColor: ChromePalette.headingBadgeText
+            ]
+        )
+        needsDisplay = true
     }
 
-    override func layout() {
-        super.layout()
-        label.sizeToFit()
-        let h = ceil(label.frame.height)
-        label.frame = NSRect(
-            x: 0,
-            y: floor((bounds.height - h) * 0.5),
-            width: bounds.width,
-            height: h
-        )
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let context = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+        let line = CTLineCreateWithAttributedString(attributedText)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard glyphBounds.width > 0 else {
+            return
+        }
+        let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
+        let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+        CTLineDraw(line, context)
+        context.restoreGState()
     }
 }
 

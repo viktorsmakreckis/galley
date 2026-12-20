@@ -2,6 +2,37 @@ import Darwin
 import Foundation
 import GalleyCore
 
+public enum WorktreeSidebarFilter {
+    private static let nonTextExtensions: Set<String> = [
+        "icns", "ico", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif",
+        "pdf", "eps", "psd", "ai", "sketch", "fig",
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "iso",
+        "o", "a", "so", "dylib", "dll", "exe", "bin", "dat", "class", "jar", "pyc", "pyo", "wasm",
+        "car", "nib", "storyboardc", "xcassets", "xcuserstate",
+        "ttf", "otf", "woff", "woff2", "eot",
+        "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus",
+        "mp4", "mov", "m4v", "avi", "mkv", "webm",
+        "sqlite", "sqlite3", "db", "realm", "parquet", "avro", "pb"
+    ]
+
+    private static let hiddenExactNames: Set<String> = [
+        ".ds_store",
+        "thumbs.db"
+    ]
+
+    public static func isDisplayableFile(name: String) -> Bool {
+        let lower = name.lowercased()
+        if hiddenExactNames.contains(lower) {
+            return false
+        }
+        guard let dot = lower.lastIndex(of: "."), dot != lower.startIndex else {
+            return true
+        }
+        let ext = String(lower[lower.index(after: dot)...])
+        return !nonTextExtensions.contains(ext)
+    }
+}
+
 public enum StartupTarget: Sendable, Equatable {
     case workspace(directoryURL: URL, initialFileURL: URL?)
     case standaloneFile(fileURL: URL)
@@ -80,6 +111,13 @@ public enum StartupTarget: Sendable, Equatable {
             return lower.hasSuffix(".md") || lower.hasSuffix(".markdown")
         }) {
             return rootURL.appendingPathComponent(firstMarkdown)
+        }
+
+        if let firstDisplayable = snapshot.relativePaths.first(where: { relPath in
+            let fileName = (relPath as NSString).lastPathComponent
+            return WorktreeSidebarFilter.isDisplayableFile(name: fileName)
+        }) {
+            return rootURL.appendingPathComponent(firstDisplayable)
         }
 
         return rootURL.appendingPathComponent(snapshot.relativePaths[0])
