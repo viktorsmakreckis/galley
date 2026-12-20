@@ -7,32 +7,41 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let smokeExit: Bool
     public let printLaunchMilliseconds: Bool
     public let openFilePath: String?
+    public let initialFilePath: String?
     public let chromeMode: EditorChromeMode?
     public let caretOffset: Int?
     public let selectText: String?
     public let screenshotPath: String?
     public let liveProbe: Bool
+    public let chromeLiveProbe: Bool
+    public let showOutline: Bool
     public let holdSeconds: Double?
 
     public init(
         smokeExit: Bool = false,
         printLaunchMilliseconds: Bool = false,
         openFilePath: String? = nil,
+        initialFilePath: String? = nil,
         chromeMode: EditorChromeMode? = nil,
         caretOffset: Int? = nil,
         selectText: String? = nil,
         screenshotPath: String? = nil,
         liveProbe: Bool = false,
+        chromeLiveProbe: Bool = false,
+        showOutline: Bool = false,
         holdSeconds: Double? = nil
     ) {
         self.smokeExit = smokeExit
         self.printLaunchMilliseconds = printLaunchMilliseconds
         self.openFilePath = openFilePath
+        self.initialFilePath = initialFilePath
         self.chromeMode = chromeMode
         self.caretOffset = caretOffset
         self.selectText = selectText
         self.screenshotPath = screenshotPath
         self.liveProbe = liveProbe
+        self.chromeLiveProbe = chromeLiveProbe
+        self.showOutline = showOutline
         self.holdSeconds = holdSeconds
     }
 
@@ -40,11 +49,14 @@ public struct LaunchConfiguration: Sendable, Equatable {
         var smokeExit = false
         var printLaunchMilliseconds = false
         var openFilePath: String?
+        var initialFilePath: String?
         var chromeMode: EditorChromeMode?
         var caretOffset: Int?
         var selectText: String?
         var screenshotPath: String?
         var liveProbe = false
+        var chromeLiveProbe = false
+        var showOutline = false
         var holdSeconds: Double?
 
         var index = 0
@@ -62,10 +74,19 @@ public struct LaunchConfiguration: Sendable, Equatable {
                 printLaunchMilliseconds = true
             case "--live-probe":
                 liveProbe = true
+            case "--chrome-live-probe":
+                chromeLiveProbe = true
+            case "--show-outline":
+                showOutline = true
             case "--open":
                 if index + 1 < arguments.count {
                     index += 1
                     openFilePath = arguments[index]
+                }
+            case "--open-file":
+                if index + 1 < arguments.count {
+                    index += 1
+                    initialFilePath = arguments[index]
                 }
             case "--mode":
                 if index + 1 < arguments.count {
@@ -116,11 +137,14 @@ public struct LaunchConfiguration: Sendable, Equatable {
             smokeExit: smokeExit,
             printLaunchMilliseconds: printLaunchMilliseconds,
             openFilePath: openFilePath,
+            initialFilePath: initialFilePath,
             chromeMode: chromeMode,
             caretOffset: caretOffset,
             selectText: selectText,
             screenshotPath: screenshotPath,
             liveProbe: liveProbe,
+            chromeLiveProbe: chromeLiveProbe,
+            showOutline: showOutline,
             holdSeconds: holdSeconds
         )
     }
@@ -130,8 +154,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
 final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
     private let configuration: LaunchConfiguration
     private let launchStart: ContinuousClock.Instant
-    private var mainWindow: NSWindow?
-    private var editorController: GalleyEditorController?
+    private var windowController: MainWindowController?
     private var pendingOpenURL: URL?
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
@@ -143,65 +166,65 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         guard let url = urls.first(where: { $0.isFileURL }) else {
             return
         }
-        if let controller = editorController, let window = mainWindow {
-            openDocument(at: url, in: controller, window: window)
+        if let windowController {
+            openURLFromFinderOrPanel(url, in: windowController)
         } else {
             pendingOpenURL = url
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let resolvedMode = configuration.chromeMode ?? EditorChromeMode.defaultMode(isDirectory: false)
-        let theme = GalleyEditorTheme.theme(for: resolvedMode)
+        installMainMenu()
 
-        installMinimalMainMenu()
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
+        let startupPath = configuration.openFilePath ?? pendingOpenURL?.path(percentEncoded: false)
+        pendingOpenURL = nil
+        let target = StartupTarget.resolve(
+            path: startupPath,
+            explicitInitialFile: configuration.initialFilePath
         )
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = theme.canvasColor
-        window.title = "Galley"
+        let resolvedMode = configuration.chromeMode ?? target.defaultChromeMode
+
+        let controller = MainWindowController(
+            contentRect: MainWindowController.defaultWindowRect,
+            initialMode: resolvedMode,
+            autoWatchFiles: !configuration.smokeExit
+        )
+        controller.onError = { [weak controller] error in
+            guard let window = controller?.window else {
+                return
+            }
+            let alert = NSAlert(error: error)
+            alert.beginSheetModal(for: window)
+        }
+        windowController = controller
+
+        guard let window = controller.window else {
+            exit(1)
+        }
         window.center()
 
-        let controller = GalleyEditorController(
-            frame: window.contentLayoutRect,
-            chromeMode: resolvedMode
-        )
-        window.contentView = controller.scrollView
-        editorController = controller
-        mainWindow = window
-
-        let initialURL = configuration.openFilePath.map { URL(fileURLWithPath: $0) } ?? pendingOpenURL
-        pendingOpenURL = nil
-
-        if let fileURL = initialURL {
+        if !configuration.smokeExit || startupPath != nil || configuration.initialFilePath != nil {
             do {
-                try controller.loadFile(at: fileURL)
-                window.title = fileURL.lastPathComponent
+                try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
             } catch {
-                fputs("error: failed to load \(fileURL.path): \(error)\n", stderr)
+                fputs("error: failed to open startup target: \(error)\n", stderr)
                 fflush(stderr)
                 exit(1)
             }
-        } else if !configuration.smokeExit {
-            controller.loadDocument(
-                text: "# Untitled\n\nStart typing Markdown (**bold**, *italic*, `code`, [link](https://example.com)) or press Cmd+O to open a file.\n",
-                stabilize: true
-            )
-            controller.setSelection(NSRange(location: 0, length: 0))
         }
 
+        if configuration.showOutline {
+            controller.setOutlineVisible(true)
+        }
+
+        controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(controller.textView)
-        if !configuration.smokeExit {
+        window.makeFirstResponder(controller.editorController.textView)
+        if !configuration.smokeExit || configuration.screenshotPath != nil {
             NSApplication.shared.activate()
         }
         window.layoutIfNeeded()
-        controller.layoutVisibleViewport()
+        controller.editorController.layoutVisibleViewport()
         window.displayIfNeeded()
 
         let elapsed = launchStart.duration(to: ContinuousClock.now)
@@ -215,22 +238,25 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         var probeFailed = false
-        if let controller = editorController {
-            if configuration.liveProbe {
-                probeFailed = !runLiveProbe(on: controller, window: window)
-            }
+        if configuration.liveProbe {
+            probeFailed = !runEditorLiveProbe(on: controller.editorController, window: window)
+        }
+        if configuration.chromeLiveProbe {
+            let chromeOK = runChromeLiveProbe(on: controller, target: target)
+            probeFailed = probeFailed || !chromeOK
+        }
 
-            applyRequestedSelection(on: controller)
-            window.layoutIfNeeded()
-            controller.layoutVisibleViewport()
-            window.displayIfNeeded()
+        applyRequestedSelection(on: controller)
+        window.layoutIfNeeded()
+        controller.editorController.layoutVisibleViewport()
+        window.displayIfNeeded()
 
-            if let screenshotPath = configuration.screenshotPath {
-                if !saveScreenshot(of: controller.scrollView, window: window, to: screenshotPath) {
-                    fputs("error: failed to save screenshot to \(screenshotPath)\n", stderr)
-                    fflush(stderr)
-                    exit(1)
-                }
+        if let screenshotPath = configuration.screenshotPath {
+            let targetView = window.contentView?.superview ?? window.contentView
+            if let targetView, !saveScreenshot(of: targetView, window: window, to: screenshotPath) {
+                fputs("error: failed to save screenshot to \(screenshotPath)\n", stderr)
+                fflush(stderr)
+                exit(1)
             }
         }
 
@@ -251,7 +277,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 NSApplication.shared.terminate(nil)
             }
-        } else if configuration.openFilePath != nil {
+        } else if configuration.openFilePath != nil || configuration.initialFilePath != nil {
             print("ready pid=\(getpid())")
             fflush(stdout)
         }
@@ -261,8 +287,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
-    @objc private func openDocumentPanel(_ sender: Any?) {
-        guard let controller = editorController, let window = mainWindow else {
+    @objc private func openFilePanel(_ sender: Any?) {
+        guard let controller = windowController, let window = controller.window else {
             return
         }
         let panel = NSOpenPanel()
@@ -274,37 +300,45 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             Task { @MainActor in
-                self?.openDocument(at: url, in: controller, window: window)
+                self?.openURLFromFinderOrPanel(url, in: controller)
             }
         }
     }
 
-    @objc private func toggleViewMode(_ sender: Any?) {
-        guard let controller = editorController else {
+    @objc private func openFolderPanel(_ sender: Any?) {
+        guard let controller = windowController, let window = controller.window else {
             return
         }
-        controller.setChromeMode(controller.documentState.chromeMode.toggled)
-    }
-
-    private func openDocument(
-        at url: URL,
-        in controller: GalleyEditorController,
-        window: NSWindow
-    ) {
-        do {
-            try controller.loadFile(at: url)
-            window.title = url.lastPathComponent
-            window.layoutIfNeeded()
-            controller.layoutVisibleViewport()
-            window.displayIfNeeded()
-            window.makeFirstResponder(controller.textView)
-        } catch {
-            let alert = NSAlert(error: error)
-            alert.beginSheetModal(for: window)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else {
+                return
+            }
+            Task { @MainActor in
+                self?.openURLFromFinderOrPanel(url, in: controller)
+            }
         }
     }
 
-    private func installMinimalMainMenu() {
+    private func openURLFromFinderOrPanel(_ url: URL, in controller: MainWindowController) {
+        let target = StartupTarget.resolve(path: url.path(percentEncoded: false))
+        do {
+            try controller.openStartupTarget(target)
+            controller.window?.layoutIfNeeded()
+            controller.editorController.layoutVisibleViewport()
+            controller.window?.displayIfNeeded()
+        } catch {
+            if let window = controller.window {
+                let alert = NSAlert(error: error)
+                alert.beginSheetModal(for: window)
+            }
+        }
+    }
+
+    private func installMainMenu() {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
@@ -319,13 +353,33 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
 
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        let openItem = NSMenuItem(
-            title: "Open…",
-            action: #selector(openDocumentPanel(_:)),
+
+        let openFileItem = NSMenuItem(
+            title: "Open File…",
+            action: #selector(openFilePanel(_:)),
             keyEquivalent: "o"
         )
-        openItem.target = self
-        fileMenu.addItem(openItem)
+        openFileItem.target = self
+        fileMenu.addItem(openFileItem)
+
+        let openFolderItem = NSMenuItem(
+            title: "Open Folder…",
+            action: #selector(openFolderPanel(_:)),
+            keyEquivalent: "O"
+        )
+        openFolderItem.keyEquivalentModifierMask = [.command, .shift]
+        openFolderItem.target = self
+        fileMenu.addItem(openFolderItem)
+
+        fileMenu.addItem(.separator())
+
+        let saveItem = NSMenuItem(
+            title: "Save",
+            action: #selector(MainWindowController.saveDocument(_:)),
+            keyEquivalent: "s"
+        )
+        fileMenu.addItem(saveItem)
+
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -345,26 +399,36 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        let toggleItem = NSMenuItem(
+
+        let toggleModeItem = NSMenuItem(
             title: "Toggle View Mode",
-            action: #selector(toggleViewMode(_:)),
+            action: #selector(MainWindowController.toggleViewMode(_:)),
             keyEquivalent: "M"
         )
-        toggleItem.keyEquivalentModifierMask = [.command, .shift]
-        toggleItem.target = self
-        viewMenu.addItem(toggleItem)
+        toggleModeItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(toggleModeItem)
+
+        let toggleOutlineItem = NSMenuItem(
+            title: "Toggle Outline",
+            action: #selector(MainWindowController.toggleOutline(_:)),
+            keyEquivalent: "\\"
+        )
+        toggleOutlineItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(toggleOutlineItem)
+
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
         NSApplication.shared.mainMenu = mainMenu
     }
 
-    private func applyRequestedSelection(on controller: GalleyEditorController) {
-        let backing = controller.textView.galleyTextStorage.string as NSString
+    private func applyRequestedSelection(on controller: MainWindowController) {
+        let editor = controller.editorController
+        let backing = editor.textView.galleyTextStorage.string as NSString
         if let caretOffset = configuration.caretOffset {
             let clamped = min(max(0, caretOffset), backing.length)
-            controller.setSelection(NSRange(location: clamped, length: 0))
-            controller.textView.scrollRangeToVisible(NSRange(location: clamped, length: 0))
+            editor.setSelection(NSRange(location: clamped, length: 0))
+            editor.textView.scrollRangeToVisible(NSRange(location: clamped, length: 0))
             return
         }
 
@@ -373,13 +437,150 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
             if match.location != NSNotFound {
                 let midpoint = match.location + match.length / 2
                 let caret = NSRange(location: midpoint, length: 0)
-                controller.setSelection(caret)
-                controller.textView.scrollRangeToVisible(match)
+                editor.setSelection(caret)
+                editor.textView.scrollRangeToVisible(match)
             }
         }
     }
 
-    private func runLiveProbe(on controller: GalleyEditorController, window: NSWindow) -> Bool {
+    private func runChromeLiveProbe(
+        on controller: MainWindowController,
+        target: StartupTarget
+    ) -> Bool {
+        guard let window = controller.window else {
+            return false
+        }
+
+        let expectedInitialMode = configuration.chromeMode ?? target.defaultChromeMode
+        let startupModeOK = controller.layoutState.mode == expectedInitialMode
+
+        var sidebarNavOK = true
+        if case .workspace = target, let snapshot = controller.worktreeSnapshot {
+            let originalFileURL = controller.activeFileURL
+            if let secondFile = snapshot.relativePaths.first(where: { $0 != controller.activeRelativePath }) {
+                let activated = controller.worktreeSidebarView.activateItem(atRelativePath: secondFile)
+                sidebarNavOK = activated && controller.activeRelativePath == secondFile
+                if let restoreURL = originalFileURL ?? StartupTarget.selectInitialFile(in: snapshot) {
+                    try? controller.openFile(at: restoreURL)
+                }
+            }
+        }
+
+        let outlineBefore = controller.layoutState.isOutlineVisibleForCurrentMode
+        controller.toggleOutline(nil)
+        let outlineToggledOK = controller.layoutState.isOutlineVisibleForCurrentMode != outlineBefore
+        controller.toggleOutline(nil)
+        let outlineRestoredOK = controller.layoutState.isOutlineVisibleForCurrentMode == outlineBefore
+
+        var symbolJumpOK = true
+        if let targetSymbol = controller.symbols.last, controller.symbols.count > 1 {
+            controller.jumpToSymbol(targetSymbol)
+            symbolJumpOK = controller.cursorCoordinates.line == targetSymbol.line.oneBased
+        }
+
+        let editor = controller.editorController
+        let textView = editor.textView
+        let bridge = editor.documentState.engine.bridge
+        let desiredLine = min(200, max(1, bridge.lineCount))
+        if let lineIdx = DocumentLineIndex(oneBased: desiredLine),
+           let lineUTF16 = bridge.lineUTF16Range(for: lineIdx)
+        {
+            let targetLoc = lineUTF16.lowerBound.rawValue
+            editor.setSelection(NSRange(location: targetLoc, length: 0))
+            textView.scrollRangeToVisible(NSRange(location: targetLoc, length: 0))
+            window.layoutIfNeeded()
+            editor.layoutVisibleViewport()
+            window.displayIfNeeded()
+        }
+
+        let originalText = textView.galleyTextStorage.string
+        let editOffset = textView.selectedRange().location
+        let insertedToken = "[galley-probe]"
+        textView.insertText(insertedToken, replacementRange: NSRange(location: editOffset, length: 0))
+        window.layoutIfNeeded()
+        editor.layoutVisibleViewport()
+        window.displayIfNeeded()
+
+        let dirtyBeforeToggle = controller.isDocumentDirty
+            && controller.breadcrumbBar.isDirtyIndicatorVisible
+            && window.isDocumentEdited
+            && !controller.statusStripView.model.formattedDirtyIndicator.isEmpty
+
+        let scrollBefore = editor.scrollView.contentView.bounds.origin.y
+        let selectionBefore = textView.selectedRange()
+
+        controller.toggleViewMode(nil)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        let scrollAfterFirst = editor.scrollView.contentView.bounds.origin.y
+        let selectionAfterFirst = textView.selectedRange()
+        let dirtyAfterFirst = controller.isDocumentDirty
+            && controller.breadcrumbBar.isDirtyIndicatorVisible
+            && window.isDocumentEdited
+
+        controller.toggleViewMode(nil)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        let scrollAfterSecond = editor.scrollView.contentView.bounds.origin.y
+        let selectionAfterSecond = textView.selectedRange()
+        let dirtyAfterSecond = controller.isDocumentDirty
+            && controller.breadcrumbBar.isDirtyIndicatorVisible
+            && window.isDocumentEdited
+
+        let scrollDelta = max(
+            abs(scrollAfterFirst - scrollBefore),
+            abs(scrollAfterSecond - scrollBefore)
+        )
+        let scrollPreservedOK = scrollDelta <= 0.001
+        let selectionPreservedOK = selectionAfterFirst == selectionBefore
+            && selectionAfterSecond == selectionBefore
+        let dirtyPreservedOK = dirtyBeforeToggle && dirtyAfterFirst && dirtyAfterSecond
+
+        editor.undoManager(for: textView)?.undo()
+        window.layoutIfNeeded()
+        editor.layoutVisibleViewport()
+        let undoRestoredTextOK = textView.galleyTextStorage.string == originalText
+
+        let diagnostics = editor.diagnosticsSnapshot()
+        let tk2CleanOK = diagnostics.willSwitchToNSLayoutManagerCount == 0
+            && diagnostics.unsupportedAttributeAddedCount == 0
+            && textView.hasEmptyRenderingAttributes()
+
+        let allOK = startupModeOK
+            && sidebarNavOK
+            && outlineToggledOK
+            && outlineRestoredOK
+            && symbolJumpOK
+            && scrollPreservedOK
+            && selectionPreservedOK
+            && dirtyPreservedOK
+            && undoRestoredTextOK
+            && tk2CleanOK
+
+        print(
+            String(
+                format: "chrome_live_probe_summary mode=%@ startup_ok=%@ sidebar_ok=%@ outline_ok=%@ jump_ok=%@ edit_line=%d scroll_y=%.2f scroll_delta=%.4f selection_ok=%@ dirty_ok=%@ undo_ok=%@ tk1=%d unsupported=%d ok=%@",
+                controller.layoutState.mode.rawValue,
+                startupModeOK ? "true" : "false",
+                sidebarNavOK ? "true" : "false",
+                (outlineToggledOK && outlineRestoredOK) ? "true" : "false",
+                symbolJumpOK ? "true" : "false",
+                desiredLine,
+                scrollBefore,
+                scrollDelta,
+                selectionPreservedOK ? "true" : "false",
+                dirtyPreservedOK ? "true" : "false",
+                undoRestoredTextOK ? "true" : "false",
+                diagnostics.willSwitchToNSLayoutManagerCount,
+                diagnostics.unsupportedAttributeAddedCount,
+                allOK ? "true" : "false"
+            )
+        )
+        fflush(stdout)
+        return allOK
+    }
+
+    private func runEditorLiveProbe(on controller: GalleyEditorController, window: NSWindow) -> Bool {
         let initialUTF8 = Array(controller.textView.galleyTextStorage.string.utf8)
 
         controller.setSelection(NSRange(location: 0, length: 0))
