@@ -35,6 +35,15 @@ jobs:
       - name: Run unit tests
         run: swift test
 
+      - name: Verify OraclesTests with zero skips
+        run: |
+          OUTPUT="$(swift test --filter OraclesTests 2>&1)"
+          printf '%s\n' "$OUTPUT"
+          if printf '%s\n' "$OUTPUT" | grep -qE "Test Case '.*' skipped"; then
+            echo "OraclesTests must not skip any tests" >&2
+            exit 1
+          fi
+
       - name: Verify GalleyCore has no AppKit dependency
         run: |
           if grep -rnE '^\s*import\s+(AppKit|Cocoa)\b' Sources/GalleyCore; then
@@ -63,3 +72,44 @@ jobs:
           ./scripts/build-app.sh release
           codesign --verify --strict .build/release/Galley.app
           ./.build/release/Galley.app/Contents/MacOS/GalleyApp --smoke-exit --print-launch-ms
+
+  tsan-gate:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate offline test corpus
+        run: python3 scripts/generate-corpus.py
+
+      - name: Run Thread Sanitizer gate
+        run: swift test --scratch-path .build/tsan --sanitize=thread --filter "FileSystemTests|WorktreeTests"
+
+  asan-gate:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate offline test corpus
+        run: python3 scripts/generate-corpus.py
+
+      - name: Run Address Sanitizer gate
+        run: swift test --scratch-path .build/asan --sanitize=address --filter "FileSystemTests|WorktreeTests"
+
+  oracle-gate:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run six-oracle acceptance suite (headless CI)
+        run: ./scripts/verify-oracles.sh --headless-ci
+
+      - name: Upload oracle report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-report
+          path: .build/oracle-report.json
+          if-no-files-found: error
