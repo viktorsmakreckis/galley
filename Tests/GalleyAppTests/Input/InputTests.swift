@@ -1,0 +1,916 @@
+import AppKit
+import Foundation
+import GalleyCore
+import XCTest
+@testable import GalleyApp
+
+@MainActor
+private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
+    var invokedSelectors: [String] = []
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        true
+    }
+
+    @objc func openQuickSwitcher(_ sender: Any?) { invokedSelectors.append("openQuickSwitcher:") }
+    @objc func openCommandPalette(_ sender: Any?) { invokedSelectors.append("openCommandPalette:") }
+    @objc func saveDocument(_ sender: Any?) { invokedSelectors.append("saveDocument:") }
+    @objc func copyMarkdown(_ sender: Any?) { invokedSelectors.append("copyMarkdown:") }
+    @objc func copyRenderedRichText(_ sender: Any?) { invokedSelectors.append("copyRenderedRichText:") }
+    @objc func copyPathAndHeadingReference(_ sender: Any?) { invokedSelectors.append("copyPathAndHeadingReference:") }
+    @objc func toggleOutline(_ sender: Any?) { invokedSelectors.append("toggleOutline:") }
+    @objc func toggleViewMode(_ sender: Any?) { invokedSelectors.append("toggleViewMode:") }
+    @objc func selectWorkspace1(_ sender: Any?) { invokedSelectors.append("selectWorkspace1:") }
+    @objc func selectWorkspace2(_ sender: Any?) { invokedSelectors.append("selectWorkspace2:") }
+    @objc func selectWorkspace3(_ sender: Any?) { invokedSelectors.append("selectWorkspace3:") }
+    @objc func selectWorkspace4(_ sender: Any?) { invokedSelectors.append("selectWorkspace4:") }
+    @objc func selectWorkspace5(_ sender: Any?) { invokedSelectors.append("selectWorkspace5:") }
+    @objc func selectWorkspace6(_ sender: Any?) { invokedSelectors.append("selectWorkspace6:") }
+    @objc func selectWorkspace7(_ sender: Any?) { invokedSelectors.append("selectWorkspace7:") }
+    @objc func selectWorkspace8(_ sender: Any?) { invokedSelectors.append("selectWorkspace8:") }
+    @objc func selectWorkspace9(_ sender: Any?) { invokedSelectors.append("selectWorkspace9:") }
+    @objc func previousWorkspace(_ sender: Any?) { invokedSelectors.append("previousWorkspace:") }
+    @objc func nextWorkspace(_ sender: Any?) { invokedSelectors.append("nextWorkspace:") }
+    @objc func reloadFromDisk(_ sender: Any?) { invokedSelectors.append("reloadFromDisk:") }
+    @objc func keepMyEdits(_ sender: Any?) { invokedSelectors.append("keepMyEdits:") }
+    @objc func viewConflictDiff(_ sender: Any?) { invokedSelectors.append("viewConflictDiff:") }
+    @objc func openFolder(_ sender: Any?) { invokedSelectors.append("openFolder:") }
+    @objc func openFile(_ sender: Any?) { invokedSelectors.append("openFile:") }
+    @objc func closeWorkspace(_ sender: Any?) { invokedSelectors.append("closeWorkspace:") }
+}
+
+@MainActor
+private final class TestPaletteFocusSource: GalleyPaletteFocusSource {
+    var isPaletteActive: Bool
+    weak var paletteWindow: NSWindow?
+
+    init(isPaletteActive: Bool, paletteWindow: NSWindow? = nil) {
+        self.isPaletteActive = isPaletteActive
+        self.paletteWindow = paletteWindow
+    }
+}
+
+@MainActor
+final class InputTests: XCTestCase {
+    private func makeTempDirectory(prefix: String = "galley-input-tests") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    private func makeIsolatedPasteboard() -> NSPasteboard {
+        let pb = NSPasteboard.withUniqueName()
+        addTeardownBlock {
+            Task { @MainActor in
+                pb.releaseGlobally()
+            }
+        }
+        return pb
+    }
+
+    private func makeWindowAndCoordinator(
+        builtMenu: BuiltMainMenu = MainMenuBuilder.build(registry: .default),
+        initialMode: EditorChromeMode = .technicalIDE
+    ) throws -> (controller: MainWindowController, coordinator: GalleyInputCoordinator) {
+        _ = NSApplication.shared
+        let tempDir = try makeTempDirectory(prefix: "galley-input-session")
+        let sessionStore = SessionStore(fileURL: tempDir.appendingPathComponent("session.json"))
+        let controller = MainWindowController(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+            initialMode: initialMode,
+            autoWatchFiles: false,
+            sessionStore: sessionStore
+        )
+        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMenu)
+        coordinator.attach(to: controller, installEventMonitor: false)
+        controller.window?.orderBack(nil)
+
+        addTeardownBlock {
+            Task { @MainActor in
+                coordinator.detach()
+                controller.shutdownWorkspaces()
+                controller.window?.orderOut(nil)
+                controller.close()
+            }
+        }
+        return (controller, coordinator)
+    }
+
+    private func makeKeyEvent(
+        characters: String,
+        charactersIgnoringModifiers: String? = nil,
+        modifiers: NSEvent.ModifierFlags,
+        keyCode: UInt16 = 0,
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: charactersIgnoringModifiers ?? characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    private func assertRichAttributedString(
+        _ attributed: NSAttributedString,
+        expectedLinkURL: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let fullText = attributed.string as NSString
+        let boldRange = fullText.range(of: "bold text")
+        let italicRange = fullText.range(of: "italic text")
+        let linkRange = fullText.range(of: "Galley")
+
+        XCTAssertNotEqual(boldRange.location, NSNotFound, "Missing bold prose in '\(attributed.string)'", file: file, line: line)
+        XCTAssertNotEqual(italicRange.location, NSNotFound, "Missing italic prose in '\(attributed.string)'", file: file, line: line)
+        XCTAssertNotEqual(linkRange.location, NSNotFound, "Missing link prose in '\(attributed.string)'", file: file, line: line)
+
+        let boldFont = attributed.attribute(.font, at: boldRange.location, effectiveRange: nil) as? NSFont
+        let italicFont = attributed.attribute(.font, at: italicRange.location, effectiveRange: nil) as? NSFont
+
+        XCTAssertTrue(
+            boldFont.map { NSFontManager.shared.traits(of: $0).contains(.boldFontMask) } ?? false,
+            "Expected bold font trait on 'bold text'",
+            file: file,
+            line: line
+        )
+        XCTAssertTrue(
+            italicFont.map { NSFontManager.shared.traits(of: $0).contains(.italicFontMask) } ?? false,
+            "Expected italic font trait on 'italic text'",
+            file: file,
+            line: line
+        )
+
+        let rawLink = attributed.attribute(.link, at: linkRange.location, effectiveRange: nil)
+        let resolvedLink: String?
+        if let url = rawLink as? URL {
+            resolvedLink = url.absoluteString
+        } else if let str = rawLink as? String {
+            resolvedLink = str
+        } else {
+            resolvedLink = nil
+        }
+        XCTAssertEqual(resolvedLink, expectedLinkURL, file: file, line: line)
+    }
+
+    func testAll15Spike6InternationalDeadKeyAndCJKIMECasesPassWithZeroStolenKeys() throws {
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .monospaceWriter)
+        _ = controller.openScratchDocument(text: "", title: "IME", chromeMode: .monospaceWriter)
+
+        let window = try XCTUnwrap(controller.window)
+        let textView = controller.editorController.textView
+        let pasteboard = makeIsolatedPasteboard()
+        textView.pasteboard = pasteboard
+        window.makeFirstResponder(textView)
+
+        let internationalCases: [(label: String, chars: String, ign: String, mods: NSEvent.ModifierFlags, keyCode: UInt16)] = [
+            ("UK Opt+3 (#)", "#", "3", [.option], 20),
+            ("DE Opt+5 ([)", "[", "5", [.option], 23),
+            ("DE Opt+6 (])", "]", "6", [.option], 22),
+            ("DE Opt+7 (|)", "|", "7", [.option], 26),
+            ("DE Opt+Shift+7 (\\)", "\\", "7", [.option, .shift], 26),
+            ("DE Opt+8 ({)", "{", "8", [.option], 28),
+            ("DE Opt+9 (})", "}", "9", [.option], 25)
+        ]
+        XCTAssertEqual(internationalCases.count, 7)
+
+        for entry in internationalCases {
+            controller.editorController.loadDocument(text: "", stabilize: true)
+            window.makeFirstResponder(textView)
+            let event = try makeKeyEvent(
+                characters: entry.chars,
+                charactersIgnoringModifiers: entry.ign,
+                modifiers: entry.mods,
+                keyCode: entry.keyCode,
+                windowNumber: window.windowNumber
+            )
+
+            guard case .passThroughToTextInputContext = coordinator.router.route(event: event) else {
+                XCTFail("Expected passThroughToTextInputContext for \(entry.label)")
+                continue
+            }
+            XCTAssertNil(KeyEventTranslator.keyChord(from: event), entry.label)
+            XCTAssertFalse(coordinator.dispatchKeyEvent(event), "Coordinator stole \(entry.label)")
+            XCTAssertFalse(textView.performKeyEquivalent(with: event), "TextView stole \(entry.label)")
+            XCTAssertNotNil(coordinator.handleLocalKeyDownEvent(event), "Local monitor stole \(entry.label)")
+
+            let handled = textView.inputContext?.handleEvent(event) ?? false
+            XCTAssertTrue(handled, "NSTextInputContext did not handle \(entry.label)")
+            XCTAssertEqual(textView.galleyTextStorage.string, entry.chars, "Wrong character for \(entry.label)")
+        }
+
+        let deadKeyCases: [(label: String, deadKey: String, mark: String, vowel: String, expected: String)] = [
+            ("Opt+e then e -> é", "e", "´", "e", "é"),
+            ("Opt+u then u -> ü", "u", "¨", "u", "ü"),
+            ("Opt+i then o -> ô", "i", "ˆ", "o", "ô"),
+            ("Opt+n then n -> ñ", "n", "˜", "n", "ñ"),
+            ("Opt+` then a -> à", "`", "`", "a", "à")
+        ]
+        XCTAssertEqual(deadKeyCases.count, 5)
+
+        for entry in deadKeyCases {
+            controller.editorController.loadDocument(text: "", stabilize: true)
+            window.makeFirstResponder(textView)
+
+            let deadEvent = try makeKeyEvent(
+                characters: "",
+                charactersIgnoringModifiers: entry.deadKey,
+                modifiers: [.option],
+                windowNumber: window.windowNumber
+            )
+            let vowelEvent = try makeKeyEvent(
+                characters: entry.vowel,
+                charactersIgnoringModifiers: entry.vowel,
+                modifiers: [],
+                windowNumber: window.windowNumber
+            )
+
+            guard case .passThroughToTextInputContext = coordinator.router.route(event: deadEvent),
+                  case .passThroughToTextInputContext = coordinator.router.route(event: vowelEvent)
+            else {
+                XCTFail("Dead-key sequence \(entry.label) must pass through untouched")
+                continue
+            }
+            XCTAssertFalse(coordinator.dispatchKeyEvent(deadEvent), entry.label)
+            XCTAssertFalse(textView.performKeyEquivalent(with: deadEvent), entry.label)
+            XCTAssertFalse(coordinator.dispatchKeyEvent(vowelEvent), entry.label)
+            XCTAssertFalse(textView.performKeyEquivalent(with: vowelEvent), entry.label)
+
+            textView.setMarkedText(
+                entry.mark,
+                selectedRange: NSRange(location: entry.mark.utf16.count, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            XCTAssertTrue(textView.hasMarkedText(), entry.label)
+
+            textView.insertText(entry.expected, replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertFalse(textView.hasMarkedText(), entry.label)
+            XCTAssertEqual(textView.galleyTextStorage.string, entry.expected, entry.label)
+            XCTAssertTrue(textView.hasEmptyRenderingAttributes(), "Leaked rendering attributes after \(entry.label)")
+        }
+
+        let tempDir = try makeTempDirectory(prefix: "galley-ime-file")
+        let backedURL = tempDir.appendingPathComponent("ime.md")
+        try Data("Base **bold** ".utf8).write(to: backedURL)
+        _ = try controller.openStandaloneFile(at: backedURL, chromeMode: .monospaceWriter)
+        let imeFileTextView = controller.editorController.textView
+        imeFileTextView.pasteboard = pasteboard
+        window.makeFirstResponder(imeFileTextView)
+        controller.editorController.setSelection(NSRange(location: 0, length: 4))
+
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyRenderedRichText))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.saveDocument))
+
+        var atomicNavCallbacks = 0
+        let originalAtomicCallback = imeFileTextView.onAtomicSelectionChange
+        imeFileTextView.onAtomicSelectionChange = { range in
+            atomicNavCallbacks += 1
+            originalAtomicCallback?(range)
+        }
+
+        let endOffset = imeFileTextView.galleyTextStorage.length
+        imeFileTextView.setSelectedRange(NSRange(location: endOffset, length: 0))
+        imeFileTextView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(imeFileTextView.hasMarkedText())
+
+        let cjkEscape = try makeKeyEvent(
+            characters: "\u{001B}",
+            modifiers: [],
+            keyCode: 53,
+            windowNumber: window.windowNumber
+        )
+        let cjkReturn = try makeKeyEvent(
+            characters: "\r",
+            modifiers: [],
+            keyCode: 36,
+            windowNumber: window.windowNumber
+        )
+        let cjkArrows: [NSEvent] = try [
+            ("\u{F702}", UInt16(123)),
+            ("\u{F703}", UInt16(124)),
+            ("\u{F700}", UInt16(126)),
+            ("\u{F701}", UInt16(125))
+        ].map { char, keyCode in
+            try makeKeyEvent(
+                characters: char,
+                modifiers: [.numericPad, .function],
+                keyCode: keyCode,
+                windowNumber: window.windowNumber
+            )
+        }
+
+        for event in [cjkEscape, cjkReturn] + cjkArrows {
+            guard case .passThroughToTextInputContext = coordinator.router.route(event: event) else {
+                XCTFail("Active IME navigation/commit key must pass through to NSTextInputContext")
+                continue
+            }
+            XCTAssertFalse(coordinator.dispatchKeyEvent(event))
+            XCTAssertFalse(imeFileTextView.performKeyEquivalent(with: event))
+            XCTAssertNotNil(coordinator.handleLocalKeyDownEvent(event))
+        }
+
+        imeFileTextView.moveLeft(nil)
+        imeFileTextView.moveRight(nil)
+        XCTAssertEqual(atomicNavCallbacks, 0, "Arrows during active CJK IME must bypass GalleyAtomicNavigator")
+        imeFileTextView.onAtomicSelectionChange = originalAtomicCallback
+
+        GalleyPasteboardWriter.writeMarkdown("SENTINEL", to: pasteboard)
+        XCTAssertEqual(imeFileTextView.performCopyMarkdown(), .blockedByMarkedText)
+        XCTAssertEqual(imeFileTextView.performCopyRenderedRichText(), .blockedByMarkedText)
+        XCTAssertEqual(imeFileTextView.performCopyPathAndHeadingReference(), .blockedByMarkedText)
+        XCTAssertEqual(pasteboard.string(forType: .string), "SENTINEL")
+
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyRenderedRichText))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.saveDocument))
+
+        let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        XCTAssertFalse(imeFileTextView.validateUserInterfaceItem(cutItem))
+        XCTAssertFalse(imeFileTextView.validateUserInterfaceItem(pasteItem))
+
+        imeFileTextView.cut(nil)
+        imeFileTextView.paste(nil)
+        XCTAssertEqual(pasteboard.string(forType: .string), "SENTINEL")
+
+        imeFileTextView.insertText("漢字", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(imeFileTextView.hasMarkedText())
+        XCTAssertEqual(imeFileTextView.galleyTextStorage.string, "Base **bold** 漢字")
+        XCTAssertTrue(imeFileTextView.hasEmptyRenderingAttributes())
+
+        controller.editorController.setSelection(NSRange(location: 0, length: 4))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyRenderedRichText))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.saveDocument))
+
+        imeFileTextView.setMarkedText(
+            "仮",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(imeFileTextView.hasMarkedText())
+        imeFileTextView.unmarkText()
+        XCTAssertFalse(imeFileTextView.hasMarkedText())
+        XCTAssertTrue(imeFileTextView.hasEmptyRenderingAttributes())
+        XCTAssertEqual(textView.willSwitchToNSLayoutManagerCount, 0)
+        XCTAssertEqual(textView.unsupportedAttributeAddedCount, 0)
+        XCTAssertEqual(imeFileTextView.willSwitchToNSLayoutManagerCount, 0)
+        XCTAssertEqual(imeFileTextView.unsupportedAttributeAddedCount, 0)
+    }
+
+    func testMainMenuBuilderGeneratesAll6MenusAndAll25CommandItems() {
+        let built = MainMenuBuilder.build(registry: .default)
+        let titles = built.mainMenu.items.compactMap { $0.submenu?.title }
+        XCTAssertEqual(titles, ["Galley", "File", "Edit", "View", "Navigate", "Workspace"])
+        XCTAssertEqual(built.itemsByCommandId.count, CommandId.allCases.count)
+
+        for descriptor in CommandRegistry.default.allDescriptors {
+            let item = built.menuItem(for: descriptor.id)
+            XCTAssertNotNil(item, "Missing menu item for \(descriptor.id)")
+            XCTAssertEqual(item?.title, descriptor.title)
+            XCTAssertEqual(item?.action, Selector(descriptor.selectorName))
+            XCTAssertNil(item?.target, "Command items must dispatch through the responder chain (target == nil)")
+
+            if let chord = descriptor.effectiveChord {
+                XCTAssertEqual(item?.keyEquivalent, chord.menuKeyEquivalent)
+                XCTAssertEqual(
+                    item?.keyEquivalentModifierMask.intersection(KeyEventTranslator.relevantModifiers),
+                    chord.menuModifierMask
+                )
+            } else {
+                XCTAssertEqual(item?.keyEquivalent, "")
+                XCTAssertEqual(item?.keyEquivalentModifierMask, [])
+            }
+        }
+    }
+
+    func testRealNSMenuPerformKeyEquivalentMatchesAllTrickyAndRemappedChords() throws {
+        let tempDir = try makeTempDirectory(prefix: "galley-menu-equiv")
+        let keymapURL = tempDir.appendingPathComponent("keymap.json")
+        let json = """
+        {
+          "reloadFromDisk": "Cmd+Return",
+          "keepMyEdits": "Cmd+Delete",
+          "viewConflictDiff": "Cmd+F5"
+        }
+        """
+        try Data(json.utf8).write(to: keymapURL)
+
+        let built = MainMenuBuilder.loadAndBuild(keymapURL: keymapURL)
+        XCTAssertTrue(built.diagnostics.isEmpty)
+
+        let spy = SpyMenuTarget()
+        for item in built.itemsByCommandId.values {
+            item.target = spy
+        }
+
+        let router = OptionCInputRouter(activeRegistry: built.registry)
+        let cases: [(command: CommandId, chars: String, ign: String, mods: NSEvent.ModifierFlags, keyCode: UInt16)] = [
+            (.copyMarkdown, "c", "c", [.command], 8),
+            (.copyRenderedRichText, "C", "C", [.command, .shift], 8),
+            (.copyPathAndHeadingReference, "Ç", "C", [.command, .shift, .option], 8),
+            (.previousWorkspace, "{", "{", [.command, .shift], 33),
+            (.nextWorkspace, "}", "}", [.command, .shift], 30),
+            (.toggleOutline, "|", "|", [.command, .shift], 42),
+            (.toggleViewMode, "M", "M", [.command, .shift], 46),
+            (.selectWorkspace1, "1", "1", [.command], 18),
+            (.selectWorkspace9, "9", "9", [.command], 25),
+            (.openQuickSwitcher, "t", "t", [.command], 17),
+            (.openCommandPalette, "P", "P", [.command, .shift], 35),
+            (.saveDocument, "s", "s", [.command], 1),
+            (.openFile, "o", "o", [.command], 31),
+            (.openFolder, "O", "O", [.command, .shift], 31),
+            (.closeWorkspace, "w", "w", [.command], 13),
+            (.reloadFromDisk, "\r", "\r", [.command], 36),
+            (.keepMyEdits, "\u{007F}", "\u{007F}", [.command], 51),
+            (.viewConflictDiff, "\u{F708}", "\u{F708}", [.command], 96)
+        ]
+
+        for entry in cases {
+            spy.invokedSelectors.removeAll()
+            let event = try makeKeyEvent(
+                characters: entry.chars,
+                charactersIgnoringModifiers: entry.ign,
+                modifiers: entry.mods,
+                keyCode: entry.keyCode
+            )
+            guard case .dispatchMenuCommand(let descriptor, let normalizedEvent) = router.route(event: event) else {
+                XCTFail("Expected dispatchMenuCommand for \(entry.command)")
+                continue
+            }
+            XCTAssertEqual(descriptor.id, entry.command)
+            let matched = built.mainMenu.performKeyEquivalent(with: normalizedEvent)
+            XCTAssertTrue(matched, "NSMenu.performKeyEquivalent failed to match \(entry.command)")
+            XCTAssertEqual(
+                spy.invokedSelectors,
+                [descriptor.selectorName],
+                "Expected exact selector \(descriptor.selectorName) for \(entry.command)"
+            )
+        }
+    }
+
+    func testKeymapOverridesSwapsUnbindsSupersededBlockingAndMalformedFallback() throws {
+        let tempDir = try makeTempDirectory(prefix: "galley-keymap-override")
+
+        let overrideURL = tempDir.appendingPathComponent("keymap.json")
+        let overrideJSON = """
+        {
+          "toggleViewMode": "Cmd+Shift+K",
+          "openQuickSwitcher": "Cmd+Shift+P",
+          "openCommandPalette": "Cmd+T",
+          "closeWorkspace": null,
+          "saveDocument": null,
+          "copyMarkdown": "Opt+3",
+          "toggleOutline": "Opt+Shift+7"
+        }
+        """
+        try Data(overrideJSON.utf8).write(to: overrideURL)
+
+        let built = MainMenuBuilder.loadAndBuild(keymapURL: overrideURL)
+        guard case .loadedFile(let processed, let applied) = built.loadSource else {
+            XCTFail("Expected loadedFile, got \(built.loadSource)")
+            return
+        }
+        XCTAssertEqual(processed, 7)
+        XCTAssertEqual(applied, 5)
+        XCTAssertEqual(built.diagnostics.count, 2)
+        XCTAssertEqual(built.menuItem(for: .toggleViewMode)?.keyEquivalent, "K")
+        XCTAssertEqual(built.menuItem(for: .openQuickSwitcher)?.keyEquivalent, "P")
+        XCTAssertEqual(built.menuItem(for: .openCommandPalette)?.keyEquivalent, "t")
+        XCTAssertEqual(built.menuItem(for: .closeWorkspace)?.keyEquivalent, "")
+        XCTAssertEqual(built.menuItem(for: .saveDocument)?.keyEquivalent, "")
+
+        let (controller, coordinator) = try makeWindowAndCoordinator(
+            builtMenu: built,
+            initialMode: .technicalIDE
+        )
+        _ = controller.openScratchDocument(text: "# Test\n", title: "Test", chromeMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+
+        var switcherCount = 0
+        var paletteCount = 0
+        coordinator.onOpenQuickSwitcher = { switcherCount += 1 }
+        coordinator.onOpenCommandPalette = { paletteCount += 1 }
+
+        let cmdT = try makeKeyEvent(characters: "t", modifiers: [.command], keyCode: 17, windowNumber: window.windowNumber)
+        let cmdShiftP = try makeKeyEvent(characters: "P", modifiers: [.command, .shift], keyCode: 35, windowNumber: window.windowNumber)
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdT))
+        XCTAssertEqual(paletteCount, 1)
+        XCTAssertEqual(switcherCount, 0)
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftP))
+        XCTAssertEqual(switcherCount, 1)
+
+        XCTAssertEqual(controller.layoutState.mode, .technicalIDE)
+        let remappedToggle = try makeKeyEvent(characters: "K", modifiers: [.command, .shift], keyCode: 40, windowNumber: window.windowNumber)
+        XCTAssertTrue(coordinator.dispatchKeyEvent(remappedToggle))
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+
+        let repeatedRemappedToggle = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .shift],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "K",
+                charactersIgnoringModifiers: "K",
+                isARepeat: true,
+                keyCode: 40
+            )
+        )
+        XCTAssertTrue(coordinator.dispatchKeyEvent(repeatedRemappedToggle))
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+
+        let staleToggle = try makeKeyEvent(characters: "M", modifiers: [.command, .shift], keyCode: 46, windowNumber: window.windowNumber)
+        guard case .consumeSupersededDefaultChord(.toggleViewMode) = coordinator.router.route(event: staleToggle) else {
+            XCTFail("Expected consumeSupersededDefaultChord(.toggleViewMode) for stale Cmd+Shift+M")
+            return
+        }
+        XCTAssertNil(coordinator.handleLocalKeyDownEvent(staleToggle))
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+
+        let staleClose = try makeKeyEvent(characters: "w", modifiers: [.command], keyCode: 13, windowNumber: window.windowNumber)
+        let staleSave = try makeKeyEvent(characters: "s", modifiers: [.command], keyCode: 1, windowNumber: window.windowNumber)
+        guard case .consumeSupersededDefaultChord(.closeWorkspace) = coordinator.router.route(event: staleClose),
+              case .consumeSupersededDefaultChord(.saveDocument) = coordinator.router.route(event: staleSave)
+        else {
+            XCTFail("Expected unbound default chords to be consumed")
+            return
+        }
+        XCTAssertNil(coordinator.handleLocalKeyDownEvent(staleClose))
+        XCTAssertEqual(controller.workspaces.count, 1)
+
+        for (ch, mods) in [("q", NSEvent.ModifierFlags.command), ("z", .command), ("Z", [.command, .shift]), ("x", .command), ("v", .command), ("a", .command)] {
+            let ev = try makeKeyEvent(characters: ch, modifiers: mods, windowNumber: window.windowNumber)
+            guard case .passThroughToAppKit = coordinator.router.route(event: ev) else {
+                XCTFail("Expected passThroughToAppKit for Cmd+\(ch)")
+                continue
+            }
+            XCTAssertFalse(coordinator.dispatchKeyEvent(ev))
+        }
+
+        let brokenURL = tempDir.appendingPathComponent("broken.json")
+        try Data("{not valid json".utf8).write(to: brokenURL)
+        let brokenBuilt = MainMenuBuilder.loadAndBuild(keymapURL: brokenURL)
+        XCTAssertEqual(brokenBuilt.loadSource, .fallbackToDefaults)
+        XCTAssertEqual(brokenBuilt.registry, .default)
+        XCTAssertEqual(brokenBuilt.diagnostics.count, 1)
+        XCTAssertEqual(brokenBuilt.diagnostics.first?.severity, .error)
+        XCTAssertTrue(MainMenuBuilder.formatDiagnostic(brokenBuilt.diagnostics[0]).contains("malformed keymap.json"))
+    }
+
+    func testValidationParityAcrossAllFourFocusStatesWorkspaceCountsConflictAndSelection() throws {
+        let tempDir = try makeTempDirectory(prefix: "galley-validation-parity")
+        let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let fileURL = repoDir.appendingPathComponent("notes.md")
+        try Data("# Heading\n\nSome **bold** text.\n".utf8).write(to: fileURL)
+
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertEqual(coordinator.currentFocusContext(), .emptyWorkspace)
+        let emptyEnabled = Set(CommandId.allCases.filter { coordinator.validateCommandViaResponderChain($0) })
+        XCTAssertEqual(emptyEnabled, [.openFile, .openFolder, .openCommandPalette])
+        XCTAssertEqual(
+            emptyEnabled,
+            Set(CommandRegistry.default.enabledCommands(in: .emptyWorkspace).map(\.id))
+        )
+
+        _ = try controller.openWorkspace(at: repoDir, initialFileURL: fileURL)
+        let textView = controller.editorController.textView
+        window.makeFirstResponder(textView)
+        XCTAssertEqual(coordinator.currentFocusContext(), .editor)
+
+        controller.editorController.setSelection(NSRange(location: 0, length: 0))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyRenderedRichText))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.saveDocument))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.toggleOutline))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.toggleViewMode))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.selectWorkspace1))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.selectWorkspace2))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.previousWorkspace))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.nextWorkspace))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.reloadFromDisk))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.keepMyEdits))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.viewConflictDiff))
+
+        controller.editorController.setSelection(NSRange(location: 0, length: 9))
+        let editorState = coordinator.currentRuntimeState()
+        for cmd in CommandId.allCases {
+            XCTAssertEqual(
+                coordinator.validateCommandViaResponderChain(cmd),
+                coordinator.registry.isEnabled(cmd, in: editorState),
+                "Editor parity mismatch for \(cmd)"
+            )
+        }
+
+        textView.insertText(" dirty", replacementRange: NSRange(location: textView.galleyTextStorage.length, length: 0))
+        let diskText = "# Heading\n\nExternal disk version.\n"
+        let diskIdentity = FileIdentity(inode: 777_777, sha256: FileIdentity.sha256(of: Data(diskText.utf8)))
+        controller.editorController.handleWatcherEvent(
+            .documentReloaded(
+                url: fileURL,
+                outcome: .conflictDetected(
+                    diskInode: diskIdentity.inode,
+                    diskSHA256: diskIdentity.sha256,
+                    diskText: diskText
+                ),
+                state: .conflict(
+                    baseInode: 1,
+                    diskInode: diskIdentity.inode,
+                    diskSHA256: diskIdentity.sha256
+                )
+            )
+        )
+        XCTAssertTrue(controller.hasDocumentConflict)
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.reloadFromDisk))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.keepMyEdits))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.viewConflictDiff))
+
+        coordinator.viewConflictDiff(nil)
+        XCTAssertNotNil(controller.editorController.activeDiffSheet)
+        coordinator.keepMyEdits(nil)
+        XCTAssertNil(controller.editorController.activeDiffSheet)
+        XCTAssertFalse(controller.hasDocumentConflict)
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.keepMyEdits))
+
+        controller.setOutlineVisible(true)
+        window.makeFirstResponder(controller.documentSymbolsView.tableView)
+        XCTAssertEqual(coordinator.currentFocusContext(), .outline)
+        let outlineState = coordinator.currentRuntimeState()
+        for cmd in CommandId.allCases {
+            XCTAssertEqual(
+                coordinator.validateCommandViaResponderChain(cmd),
+                coordinator.registry.isEnabled(cmd, in: outlineState),
+                "Outline parity mismatch for \(cmd)"
+            )
+        }
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyRenderedRichText))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference))
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.saveDocument))
+
+        window.makeFirstResponder(controller.worktreeSidebarView.outlineView)
+        XCTAssertEqual(coordinator.currentFocusContext(), .outline)
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+
+        controller.setChromeMode(.monospaceWriter)
+        controller.setOutlineVisible(true)
+        window.makeFirstResponder(controller.floatingOutlinePopoverView.tableView)
+        XCTAssertEqual(coordinator.currentFocusContext(), .outline)
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+        controller.setOutlineVisible(false)
+        controller.setChromeMode(.technicalIDE)
+
+        let unrelatedWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        unrelatedWindow.isReleasedWhenClosed = false
+        defer {
+            unrelatedWindow.orderOut(nil)
+            unrelatedWindow.close()
+        }
+        let unrelatedEvent = try makeKeyEvent(
+            characters: "M",
+            modifiers: [.command, .shift],
+            keyCode: 46,
+            windowNumber: unrelatedWindow.windowNumber
+        )
+        XCTAssertNotNil(coordinator.handleLocalKeyDownEvent(unrelatedEvent))
+
+        window.makeFirstResponder(textView)
+        let panel = NSPanel(
+            contentRect: NSRect(x: 100, y: 100, width: 420, height: 220),
+            styleMask: [.titled, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        let gate = GalleyPaletteCommandGate(registry: coordinator.registry)
+        panel.delegate = gate
+        let paletteSource = TestPaletteFocusSource(isPaletteActive: true, paletteWindow: panel)
+        coordinator.paletteFocusSource = paletteSource
+        defer {
+            coordinator.paletteFocusSource = nil
+            panel.delegate = nil
+            panel.orderOut(nil)
+            panel.close()
+        }
+
+        XCTAssertEqual(coordinator.currentFocusContext(), .palette)
+        let paletteEnabled = Set(CommandId.allCases.filter { coordinator.validateCommandViaResponderChain($0) })
+        XCTAssertEqual(paletteEnabled, [.openFile, .openFolder])
+        XCTAssertEqual(
+            paletteEnabled,
+            Set(CommandRegistry.default.enabledCommands(in: .palette).map(\.id))
+        )
+
+        coordinator.paletteFocusSource = nil
+        coordinator.focusContextOverride = .palette
+        let overridePaletteEnabled = Set(CommandId.allCases.filter { coordinator.validateCommandViaResponderChain($0) })
+        XCTAssertEqual(overridePaletteEnabled, [.openFile, .openFolder])
+        coordinator.focusContextOverride = nil
+
+        for index in 2...9 {
+            _ = controller.openScratchDocument(text: "# Scratch \(index)\n", title: "S\(index)")
+            XCTAssertEqual(controller.workspaces.count, index)
+            XCTAssertTrue(coordinator.validateCommandViaResponderChain(.previousWorkspace))
+            XCTAssertTrue(coordinator.validateCommandViaResponderChain(.nextWorkspace))
+            for slot in 1...9 {
+                let cmd = try XCTUnwrap(CommandId.selectWorkspace(index: slot))
+                XCTAssertEqual(
+                    coordinator.validateCommandViaResponderChain(cmd),
+                    slot <= index,
+                    "selectWorkspace\(slot) with \(index) open workspaces"
+                )
+            }
+        }
+    }
+
+    func testAllThreePasteboardWritersAndWorkspaceContextSwitching() throws {
+        let tempDir = try makeTempDirectory(prefix: "galley-pasteboard")
+        let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
+        let docsDir = repoDir.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let richLine = "Intro with **bold text**, *italic text*, `code_span`, and [Galley](https://example.com/galley)."
+        let archMarkdown = """
+        Preamble above all headings.
+
+        # Architecture
+
+        ## Layout
+
+        \(richLine)
+
+        ## Layout
+
+        Duplicate heading section body.
+        """
+        let archURL = docsDir.appendingPathComponent("arch.md")
+        try Data(archMarkdown.utf8).write(to: archURL)
+
+        let standaloneMarkdown = """
+        Standalone preamble.
+
+        # Section
+
+        Standalone content.
+        """
+        let standaloneURL = tempDir.appendingPathComponent("standalone.md")
+        try Data(standaloneMarkdown.utf8).write(to: standaloneURL)
+
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        let pasteboard = makeIsolatedPasteboard()
+
+        _ = try controller.openWorkspace(at: repoDir, initialFileURL: archURL)
+        let worktreeTextView = controller.editorController.textView
+        worktreeTextView.pasteboard = pasteboard
+        window.makeFirstResponder(worktreeTextView)
+
+        let backing = worktreeTextView.galleyTextStorage.string as NSString
+        let richRange = backing.range(of: richLine)
+        XCTAssertNotEqual(richRange.location, NSNotFound)
+
+        controller.editorController.setSelection(NSRange(location: richRange.location, length: 0))
+        XCTAssertEqual(worktreeTextView.performCopyMarkdown(), .emptySelection)
+        XCTAssertEqual(worktreeTextView.performCopyRenderedRichText(), .emptySelection)
+
+        controller.editorController.setSelection(richRange)
+        let cmdC = try makeKeyEvent(characters: "c", modifiers: [.command], keyCode: 8, windowNumber: window.windowNumber)
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdC))
+        XCTAssertEqual(pasteboard.string(forType: .string), richLine)
+        XCTAssertNil(pasteboard.data(forType: .html))
+        XCTAssertNil(pasteboard.data(forType: .rtf))
+
+        pasteboard.clearContents()
+        worktreeTextView.copy(nil)
+        XCTAssertEqual(pasteboard.string(forType: .string), richLine)
+
+        let cmdShiftC = try makeKeyEvent(
+            characters: "C",
+            modifiers: [.command, .shift],
+            keyCode: 8,
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftC))
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 1)
+
+        let htmlData = try XCTUnwrap(pasteboard.data(forType: .html))
+        let rtfData = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        let strippedPlain = try XCTUnwrap(pasteboard.string(forType: .string))
+
+        XCTAssertEqual(strippedPlain, "Intro with bold text, italic text, code_span, and Galley.")
+        XCTAssertFalse(strippedPlain.contains("**"))
+        XCTAssertFalse(strippedPlain.contains("](https://"))
+
+        let decodedHTML = try XCTUnwrap(
+            NSAttributedString(
+                html: htmlData,
+                options: [.characterEncoding: String.Encoding.utf8.rawValue],
+                documentAttributes: nil
+            )
+        )
+        let decodedRTF = try XCTUnwrap(NSAttributedString(rtf: rtfData, documentAttributes: nil))
+        assertRichAttributedString(decodedHTML, expectedLinkURL: "https://example.com/galley")
+        assertRichAttributedString(decodedRTF, expectedLinkURL: "https://example.com/galley")
+
+        let cmdShiftOptC = try makeKeyEvent(
+            characters: "Ç",
+            charactersIgnoringModifiers: "C",
+            modifiers: [.command, .shift, .option],
+            keyCode: 8,
+            windowNumber: window.windowNumber
+        )
+
+        controller.editorController.setSelection(NSRange(location: richRange.location, length: 0))
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftOptC))
+        XCTAssertEqual(pasteboard.string(forType: .string), "docs/arch.md#layout")
+
+        let dupRange = backing.range(of: "Duplicate heading section body.")
+        XCTAssertNotEqual(dupRange.location, NSNotFound)
+        controller.editorController.setSelection(NSRange(location: dupRange.location, length: 0))
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftOptC))
+        XCTAssertEqual(pasteboard.string(forType: .string), "docs/arch.md#layout-1")
+
+        controller.editorController.setSelection(NSRange(location: 0, length: 0))
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftOptC))
+        XCTAssertEqual(pasteboard.string(forType: .string), "docs/arch.md")
+
+        _ = try controller.openStandaloneFile(at: standaloneURL)
+        let standaloneTextView = controller.editorController.textView
+        standaloneTextView.pasteboard = pasteboard
+        window.makeFirstResponder(standaloneTextView)
+
+        let standaloneBacking = standaloneTextView.galleyTextStorage.string as NSString
+        let standaloneBodyRange = standaloneBacking.range(of: "Standalone content.")
+        XCTAssertNotEqual(standaloneBodyRange.location, NSNotFound)
+
+        controller.editorController.setSelection(NSRange(location: standaloneBodyRange.location, length: 0))
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftOptC))
+        XCTAssertEqual(pasteboard.string(forType: .string), "standalone.md#section")
+
+        controller.editorController.setSelection(NSRange(location: 0, length: 0))
+        XCTAssertTrue(coordinator.dispatchKeyEvent(cmdShiftOptC))
+        XCTAssertEqual(pasteboard.string(forType: .string), "standalone.md")
+    }
+
+    func testLaunchConfigurationParsesKeymapAndInputLiveProbeFlags() {
+        let config = LaunchConfiguration.parse(arguments: [
+            "GalleyApp",
+            "--keymap-file", "/tmp/custom-keymap.json",
+            "--input-live-probe"
+        ])
+        XCTAssertEqual(config.keymapFilePath, "/tmp/custom-keymap.json")
+        XCTAssertTrue(config.inputLiveProbe)
+    }
+
+    func testPasteboardSnapshotCapturesAndRestoresMultiTypeContents() {
+        let pasteboard = makeIsolatedPasteboard()
+        let payload = RenderedRichTextPayload(
+            html: "<p><strong>Hi</strong></p>",
+            rtf: "{\\rtf1\\ansi Hi}",
+            plainText: "Hi"
+        )
+        XCTAssertTrue(GalleyPasteboardWriter.writeRenderedRichText(payload, to: pasteboard))
+        let snapshot = GalleyPasteboardSnapshot.capture(from: pasteboard)
+
+        XCTAssertTrue(GalleyPasteboardWriter.writeMarkdown("OVERWRITTEN", to: pasteboard))
+        XCTAssertEqual(pasteboard.string(forType: .string), "OVERWRITTEN")
+        XCTAssertNil(pasteboard.data(forType: .html))
+
+        snapshot.restore(to: pasteboard)
+        XCTAssertEqual(pasteboard.string(forType: .string), "Hi")
+        XCTAssertEqual(pasteboard.data(forType: .html), payload.htmlData)
+        XCTAssertEqual(pasteboard.data(forType: .rtf), payload.rtfData)
+    }
+}
