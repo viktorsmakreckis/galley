@@ -1,0 +1,154 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    cat <<'EOF'
+Usage: galley [options] [path]
+
+Open Galley, a file in Monospace Writer mode, or a directory in Technical IDE mode.
+
+Options:
+  -h, --help     Show this help message
+  -v, --version  Show the Galley version
+  -- <path>      Open a path starting with '-'
+EOF
+}
+
+resolve_app_bundle() {
+    case "$0" in
+        */*)
+            CURRENT="$0"
+            ;;
+        *)
+            if ! CURRENT="$(command -v -- "$0" 2>/dev/null)" || [ -z "$CURRENT" ]; then
+                printf '%s\n' "galley: unable to resolve command path" >&2
+                exit 1
+            fi
+            ;;
+    esac
+
+    DEPTH=0
+    while [ -L "$CURRENT" ]; do
+        if [ "$DEPTH" -ge 40 ]; then
+            printf '%s\n' "galley: too many symbolic links while resolving bundle path" >&2
+            exit 1
+        fi
+        DEPTH=$((DEPTH + 1))
+        LINK_DIR="$(cd -P -- "$(dirname -- "$CURRENT")" 2>/dev/null && pwd -P)" || {
+            printf '%s\n' "galley: unable to resolve bundle path" >&2
+            exit 1
+        }
+        LINK_TARGET="$(readlink -- "$CURRENT")" || {
+            printf '%s\n' "galley: unable to resolve bundle path" >&2
+            exit 1
+        }
+        case "$LINK_TARGET" in
+            /*)
+                CURRENT="$LINK_TARGET"
+                ;;
+            *)
+                if [ "$LINK_DIR" = "/" ]; then
+                    CURRENT="/$LINK_TARGET"
+                else
+                    CURRENT="$LINK_DIR/$LINK_TARGET"
+                fi
+                ;;
+        esac
+    done
+
+    if [ ! -e "$CURRENT" ]; then
+        printf '%s\n' "galley: unable to locate Galley.app bundle" >&2
+        exit 1
+    fi
+
+    SCRIPT_DIR="$(cd -P -- "$(dirname -- "$CURRENT")" 2>/dev/null && pwd -P)" || {
+        printf '%s\n' "galley: unable to locate Galley.app bundle" >&2
+        exit 1
+    }
+    APP_BUNDLE="$(cd -P -- "$SCRIPT_DIR/../.." 2>/dev/null && pwd -P)" || {
+        printf '%s\n' "galley: unable to locate Galley.app bundle" >&2
+        exit 1
+    }
+    INFO_PLIST="$APP_BUNDLE/Contents/Info.plist"
+    if [ ! -f "$INFO_PLIST" ]; then
+        printf 'galley: missing Info.plist in bundle: %s\n' "$APP_BUNDLE" >&2
+        exit 1
+    fi
+}
+
+if [ $# -eq 0 ]; then
+    resolve_app_bundle
+    exec open -a "$APP_BUNDLE"
+fi
+
+case "$1" in
+    -h|--help)
+        if [ $# -ne 1 ]; then
+            printf '%s\n' "galley: unexpected arguments after $1" >&2
+            exit 1
+        fi
+        usage
+        exit 0
+        ;;
+    -v|--version)
+        if [ $# -ne 1 ]; then
+            printf '%s\n' "galley: unexpected arguments after $1" >&2
+            exit 1
+        fi
+        resolve_app_bundle
+        VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST" 2>/dev/null)" || {
+            printf 'galley: unable to read version from %s\n' "$INFO_PLIST" >&2
+            exit 1
+        }
+        if [ -z "$VERSION" ]; then
+            printf 'galley: empty version in %s\n' "$INFO_PLIST" >&2
+            exit 1
+        fi
+        printf 'Galley %s\n' "$VERSION"
+        exit 0
+        ;;
+    --)
+        shift
+        if [ $# -ne 1 ]; then
+            printf '%s\n' "galley: expected exactly one path after --" >&2
+            exit 1
+        fi
+        TARGET="$1"
+        ;;
+    -*)
+        printf 'galley: unknown option: %s\n' "$1" >&2
+        exit 1
+        ;;
+    *)
+        if [ $# -ne 1 ]; then
+            printf '%s\n' "galley: expected at most one path argument" >&2
+            exit 1
+        fi
+        TARGET="$1"
+        ;;
+esac
+
+if [ -z "$TARGET" ]; then
+    printf '%s\n' "galley: path cannot be empty" >&2
+    exit 1
+fi
+
+if [ ! -e "$TARGET" ]; then
+    printf 'galley: path not found: %s\n' "$TARGET" >&2
+    exit 1
+fi
+
+if [ -d "$TARGET" ]; then
+    ABS_PATH="$(cd -P -- "$TARGET" && pwd -P)"
+else
+    TARGET_DIR="$(cd -P -- "$(dirname -- "$TARGET")" && pwd -P)"
+    TARGET_BASE="$(basename -- "$TARGET")"
+    if [ "$TARGET_DIR" = "/" ]; then
+        ABS_PATH="/$TARGET_BASE"
+    else
+        ABS_PATH="$TARGET_DIR/$TARGET_BASE"
+    fi
+fi
+
+resolve_app_bundle
+exec open -a "$APP_BUNDLE" "$ABS_PATH"
