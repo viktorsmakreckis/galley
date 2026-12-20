@@ -18,7 +18,7 @@ run TSan and ASan gates, capture final review screenshots, and emit an
 auditable JSON report at .build/oracle-report.json.
 
 Options:
-  --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI
+  --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation
   --trials <N>             Trial sweeps for xctrace-audit.sh in full mode (default: 5)
   --output <path>          Report JSON output path (default: .build/oracle-report.json)
   --screenshots-dir <dir>  Directory for PNG screenshots (default: .build/oracle-screenshots)
@@ -193,17 +193,22 @@ run_step "oracle1_chrome_probe" "$APP_BIN" --open .build/test-corpus/git_torture
 
 run_step "oracle2_tests" swift test -c release --filter "SyntaxLiveTests|OraclesTests/testOracle2IncrementalCSTAndDocumentSymbolsParity"
 
+BENCH_ENV=(GALLEY_BENCH=1)
+if [[ "$MODE" == "headless_ci" ]]; then
+    BENCH_ENV+=(GALLEY_BENCH_SKIP_LATENCY_GATES=1)
+fi
+
 run_step "oracle3_showcase_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle3_unicode_probe" "$APP_BIN" --open .build/test-corpus/markdown/hostile_unicode.md --live-probe --smoke-exit
 sleep 1
-run_step "oracle3_perf_and_tests" env GALLEY_BENCH=1 swift test -c release --filter "EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping"
+run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping"
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
 run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "FileSystemTests|WorktreeTests"
 run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "FileSystemTests|WorktreeTests"
 
 run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
-run_step "oracle5_perf_tests" env GALLEY_BENCH=1 swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
+run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
 
 run_step "oracle6_input_probe" "$APP_BIN" --input-live-probe --smoke-exit
 run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity"
@@ -617,6 +622,7 @@ report = {
         },
         "oracle_3_textkit2_and_xctrace": {
             "status": "PASS" if o3_pass else "FAIL",
+            "latency_gates": "enforced" if mode == "full" else "skipped_headless_ci",
             "showcase_live_probe": o3_showcase,
             "unicode_live_probe": o3_unicode,
             "tests": o3_tests,
@@ -632,6 +638,7 @@ report = {
         },
         "oracle_5_switcher_and_workspaces": {
             "status": "PASS" if o5_pass else "FAIL",
+            "latency_gates": "enforced" if mode == "full" else "skipped_headless_ci",
             "live_tests": o5_live,
             "perf_tests": o5_perf,
             "top3_accuracy_pct": top3_pct,

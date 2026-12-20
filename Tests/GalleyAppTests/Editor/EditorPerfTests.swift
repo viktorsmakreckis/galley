@@ -54,7 +54,19 @@ internal enum EditorBenchRunner {
     static let fnvPrime: UInt64 = 1_099_511_628_211
 
     static var isBenchmarkModeEnabled: Bool {
-        guard let raw = ProcessInfo.processInfo.environment["GALLEY_BENCH"]?
+        isTruthy(environment: ProcessInfo.processInfo.environment, key: "GALLEY_BENCH")
+    }
+
+    static var enforcesLatencyGates: Bool {
+        enforcesLatencyGates(environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func enforcesLatencyGates(environment: [String: String]) -> Bool {
+        !isTruthy(environment: environment, key: "GALLEY_BENCH_SKIP_LATENCY_GATES")
+    }
+
+    private static func isTruthy(environment: [String: String], key: String) -> Bool {
+        guard let raw = environment[key]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         else {
@@ -424,7 +436,9 @@ final class EditorPerfTests: XCTestCase {
         XCTAssertEqual(diagnostics.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(diagnostics.unsupportedAttributeAddedCount, 0)
         XCTAssertTrue(emptyRenderingAttrs)
-        XCTAssertLessThanOrEqual(perKeystrokeSummary.p99Milliseconds, 16.0)
+        if EditorBenchRunner.enforcesLatencyGates {
+            XCTAssertLessThanOrEqual(perKeystrokeSummary.p99Milliseconds, 16.0)
+        }
     }
 
     func testHostile50kLine25000ConcealTogglePerformance() throws {
@@ -534,7 +548,9 @@ final class EditorPerfTests: XCTestCase {
         XCTAssertEqual(controller.textView.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(controller.textView.unsupportedAttributeAddedCount, 0)
         XCTAssertTrue(controller.textView.hasEmptyRenderingAttributes())
-        XCTAssertLessThanOrEqual(perToggleSummary.medianMilliseconds, 2.0)
+        if EditorBenchRunner.enforcesLatencyGates {
+            XCTAssertLessThanOrEqual(perToggleSummary.medianMilliseconds, 2.0)
+        }
     }
 
     func testHostile50kViewportFragmentScopingAndScrollHitchPerformance() throws {
@@ -667,8 +683,10 @@ final class EditorPerfTests: XCTestCase {
 
         XCTAssertEqual(trialSummary.errorCount, 0)
         XCTAssertEqual(perStepSummary.workItemCount, 300)
-        XCTAssertEqual(hitchCount, 0)
-        XCTAssertLessThanOrEqual(perStepSummary.maxMilliseconds, 16.67)
+        if EditorBenchRunner.enforcesLatencyGates {
+            XCTAssertEqual(hitchCount, 0)
+            XCTAssertLessThanOrEqual(perStepSummary.maxMilliseconds, 16.67)
+        }
         XCTAssertGreaterThan(finalActiveFragments, 0)
         XCTAssertLessThanOrEqual(finalActiveFragments, fragmentCeiling)
         XCTAssertLessThanOrEqual(maxActiveFragmentsAfterScroll, fragmentCeiling)

@@ -1459,4 +1459,13 @@ final class EditorTests: XCTestCase {
             assertZeroTextKit1Fallbacks(controller, context: "mode=\(mode) after deletion/info-edit/Setext reversion")
         }
     }
+
+    func testEditorBenchRunnerLatencyGateFlagParsing() {
+        XCTAssertTrue(EditorBenchRunner.enforcesLatencyGates(environment: [:]))
+        XCTAssertTrue(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": "0"]))
+        XCTAssertTrue(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": "false"]))
+        XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": "1"]))
+        XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": "true"]))
+        XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": " YES "]))
+    }
 }

@@ -796,7 +796,13 @@ final class ChromeTests: XCTestCase {
         let controller = makeWindowController(initialMode: .monospaceWriter)
         try controller.openStandaloneFile(at: file, chromeMode: .monospaceWriter)
         let window = try XCTUnwrap(controller.window)
+        // Re-apply the wide width after orderBack(nil): headless CI runners use a
+        // 1024x768 virtual display where orderBack clamps the initial 1280x800
+        // window to 1024pt wide (where the 268pt popover intentionally overlaps
+        // the 900pt prose column). setContentSize preserves the 1280pt width.
+        window.setContentSize(NSSize(width: 1280, height: 800))
         window.layoutIfNeeded()
+        XCTAssertEqual(controller.chromeRootView.bounds.width, 1280, accuracy: 0.5)
 
         XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapCount, 3)
         XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapLabels, ["⌘", "⇧", "\\"])
@@ -819,6 +825,7 @@ final class ChromeTests: XCTestCase {
         XCTAssertFalse(controller.floatingOutlinePopoverView.isHidden)
 
         window.setContentSize(NSSize(width: 820, height: 600))
+        controller.setOutlineVisible(true)
         window.layoutIfNeeded()
 
         XCTAssertTrue(controller.chromeRootView.isFloatingPopoverOverlappingProse)
