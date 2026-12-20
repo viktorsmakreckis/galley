@@ -5,6 +5,17 @@ import GalleyCore
 import QuartzCore
 
 @MainActor
+private final class GalleyChromeWindow: NSWindow {
+    var onDelegateChanged: (((any NSWindowDelegate)?) -> Void)?
+
+    override var delegate: (any NSWindowDelegate)? {
+        didSet {
+            onDelegateChanged?(delegate)
+        }
+    }
+}
+
+@MainActor
 private final class ChromeSplitView: NSSplitView {
     override var dividerColor: NSColor {
         ChromePalette.divider
@@ -494,6 +505,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private static let metadataDebounceInterval: TimeInterval = 0.25
 
     public let workspaceCoordinator: WorkspaceCoordinator
+    public let panelCoordinator: PanelCoordinator
     public private(set) var editorController: GalleyEditorController
     public private(set) var layoutState: ChromeLayoutState
     public private(set) var workspaceRootURL: URL?
@@ -585,7 +597,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         sessionStore: SessionStore = SessionStore(),
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity
     ) {
-        let window = NSWindow(
+        let window = GalleyChromeWindow(
             contentRect: contentRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -633,12 +645,25 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         )
 
         self.workspaceCoordinator = coordinator
+        self.panelCoordinator = PanelCoordinator()
         self.editorController = initialEditor
         self.unusedPlaceholderStack = initialPlaceholder
         self.layoutState = initialState
         self.chromeRootView = rootView
 
         super.init(window: window)
+
+        self.panelCoordinator.windowController = self
+        window.onDelegateChanged = { [weak self] newDelegate in
+            guard let self else {
+                return
+            }
+            if let inputCoordinator = newDelegate as? GalleyInputCoordinator {
+                self.panelCoordinator.attachInputCoordinator(inputCoordinator)
+            } else {
+                self.panelCoordinator.detachInputCoordinator()
+            }
+        }
 
         window.contentView = rootView
         rootView.splitView.delegate = self
@@ -669,6 +694,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     public func shutdownWorkspaces() {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         pendingMetadataWorkItem?.cancel()
         pendingMetadataWorkItem = nil
         unbindActiveEditor()
@@ -769,16 +795,30 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         if let activeSession = activeWorkspace,
            case .warm(let activeStack) = activeSession.residency,
            let rootURL = activeSession.workspaceRootURL,
-           relativePath(for: fileURL, under: rootURL) != nil
+           let relPath = relativePath(for: fileURL, under: rootURL)
         {
             try workspaceCoordinator.loadFile(fileURL, into: activeSession, stack: activeStack)
             applyLoadedFileStateFromSession(activeSession)
+            panelCoordinator.recordFileVisit(
+                relativePath: relPath,
+                workspaceId: activeSession.id
+            )
             return
         }
         _ = try openStandaloneFile(at: fileURL, chromeMode: nil)
     }
 
     public func openFile(atRelativePath relativePath: String) throws {
+        try openFile(
+            atRelativePath: relativePath,
+            visitTimestamp: Date().timeIntervalSinceReferenceDate
+        )
+    }
+
+    internal func openFile(
+        atRelativePath relativePath: String,
+        visitTimestamp: TimeInterval
+    ) throws {
         guard let activeSession = activeWorkspace,
               case .warm(let activeStack) = activeSession.residency,
               let rootURL = activeSession.workspaceRootURL
@@ -788,6 +828,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let targetURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
         try workspaceCoordinator.loadFile(targetURL, into: activeSession, stack: activeStack)
         applyLoadedFileStateFromSession(activeSession)
+        panelCoordinator.recordFileVisit(
+            relativePath: relativePath,
+            workspaceId: activeSession.id,
+            at: visitTimestamp
+        )
     }
 
     @discardableResult
@@ -816,6 +861,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func selectWorkspace(id: WorkspaceID) throws -> WorkspaceSwitchMetrics {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             id: id,
@@ -830,6 +876,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func selectWorkspace(atZeroBasedIndex index: Int) throws -> WorkspaceSwitchMetrics {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             atZeroBasedIndex: index,
@@ -844,6 +891,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func selectPreviousWorkspace() throws -> WorkspaceSwitchMetrics? {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectPreviousWorkspace(
             stageFrame: currentStageFrame,
@@ -859,6 +907,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func selectNextWorkspace() throws -> WorkspaceSwitchMetrics? {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectNextWorkspace(
             stageFrame: currentStageFrame,
@@ -874,6 +923,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func closeWorkspace(id: WorkspaceID) throws -> WorkspaceSession? {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         if mountedWorkspaceId == id {
             unbindActiveEditor()
@@ -890,6 +940,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 self?.mountEmptyPlaceholderState()
             }
         )
+        panelCoordinator.removeWorkspaceState(for: id)
         if activeWorkspace != nil {
             syncCursorAndStatusFromActiveSession()
         }
@@ -913,6 +964,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @discardableResult
     public func restoreSession() throws -> SessionRestoreOutcome {
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         unbindActiveEditor()
         mountedWorkspaceId = nil
@@ -1041,6 +1093,14 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         CATransaction.commit()
     }
 
+    @objc public func openQuickSwitcher(_ sender: Any?) {
+        panelCoordinator.presentQuickSwitcher()
+    }
+
+    @objc public func openCommandPalette(_ sender: Any?) {
+        panelCoordinator.presentCommandPalette()
+    }
+
     @objc public func toggleViewMode(_ sender: Any?) {
         setChromeMode(layoutState.mode.toggled)
     }
@@ -1156,8 +1216,17 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let inputCoordinator = panelCoordinator.inputCoordinator {
+            return inputCoordinator.validateUserInterfaceItem(item)
+        }
         guard let action = item.action else {
             return false
+        }
+        if action == #selector(openQuickSwitcher(_:)) {
+            return !workspaces.isEmpty && !panelCoordinator.isPaletteActive
+        }
+        if action == #selector(openCommandPalette(_:)) {
+            return !panelCoordinator.isPaletteActive
         }
         if action == #selector(toggleViewMode(_:)) {
             return true
@@ -1478,16 +1547,19 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
 
         workspaceCoordinator.onWorkspaceWatcherEvent = { [weak self] workspaceId, event in
-            guard let self, workspaceId == self.activeWorkspaceId else {
+            guard let self else {
                 return
             }
-            if case .worktreeUpdated = event,
-               let session = self.workspaceCoordinator.workspace(for: workspaceId)
-            {
-                self.worktreeSnapshot = session.worktreeSnapshot
-                self.gitBranch = session.gitBranch
-                self.syncSidebarIfVisible()
-                self.syncStatusStrip()
+            if case .worktreeUpdated = event {
+                self.panelCoordinator.invalidateSearchIndex(for: workspaceId)
+                if workspaceId == self.activeWorkspaceId,
+                   let session = self.workspaceCoordinator.workspace(for: workspaceId)
+                {
+                    self.worktreeSnapshot = session.worktreeSnapshot
+                    self.gitBranch = session.gitBranch
+                    self.syncSidebarIfVisible()
+                    self.syncStatusStrip()
+                }
             }
         }
 
