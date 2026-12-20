@@ -422,9 +422,9 @@ internal final class ChromeRootView: NSView {
 
 @MainActor
 public final class MainWindowController: NSWindowController, NSSplitViewDelegate, NSUserInterfaceValidations {
-    public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1360, height: 840)
     private static let synchronousMetadataByteThreshold = 64_000
-    private static let metadataDebounceInterval: TimeInterval = 0.12
+    private static let metadataDebounceInterval: TimeInterval = 0.25
 
     public let editorController: GalleyEditorController
     public private(set) var layoutState: ChromeLayoutState
@@ -487,6 +487,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private var isUpdatingSplitViewProgrammatically = false
     private var scratchDirty = false
+    private var symbolsGeneration: UInt64 = 0
+    private var appliedSidebarSymbolsGeneration: UInt64 = 0
+    private var appliedPopoverSymbolsGeneration: UInt64 = 0
     private var pendingMetadataWorkItem: DispatchWorkItem?
     nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
 
@@ -692,6 +695,16 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         focusEditor()
     }
 
+    public struct ModeTogglePhaseTimings: Sendable {
+        public var applyLayoutMs: Double = 0
+        public var editorSetModeMs: Double = 0
+        public var restoreScrollMs: Double = 0
+        public var syncModelsMs: Double = 0
+        public var commitMs: Double = 0
+    }
+
+    internal var lastModeToggleTimings = ModeTogglePhaseTimings()
+
     public func setChromeMode(_ newMode: EditorChromeMode) {
         guard layoutState.mode != newMode || editorController.documentState.chromeMode != newMode else {
             return
@@ -702,6 +715,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let savedSelection = editorController.textView.selectedRange()
         let savedFirstResponder = window?.firstResponder
 
+        let t0 = ContinuousClock.now
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -714,8 +728,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
             editorController.scrollView.reflectScrolledClipView(clipView)
         }
+        let t1 = ContinuousClock.now
 
         editorController.setChromeMode(newMode)
+        let t2 = ContinuousClock.now
 
         restoreExactScrollYIfNeeded(savedScrollY)
 
@@ -727,8 +743,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             editorController.setSelection(clampedSelection)
             restoreExactScrollYIfNeeded(savedScrollY)
         }
+        let t3 = ContinuousClock.now
 
         syncChromeModels(refreshDirtyWindow: true)
+        syncVisibleOutlineViewsIfNeeded()
         chromeRootView.syncLineNumberGutter()
 
         if let window {
@@ -742,8 +760,21 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 window.makeFirstResponder(editorController.textView)
             }
         }
+        let t4 = ContinuousClock.now
 
         CATransaction.commit()
+        let t5 = ContinuousClock.now
+
+        func ms(_ d: Duration) -> Double {
+            Double(d.components.seconds) * 1_000.0 + Double(d.components.attoseconds) / 1e15
+        }
+        lastModeToggleTimings = ModeTogglePhaseTimings(
+            applyLayoutMs: ms(t0.duration(to: t1)),
+            editorSetModeMs: ms(t1.duration(to: t2)),
+            restoreScrollMs: ms(t2.duration(to: t3)),
+            syncModelsMs: ms(t3.duration(to: t4)),
+            commitMs: ms(t4.duration(to: t5))
+        )
     }
 
     public func setOutlineVisible(_ visible: Bool) {
@@ -756,6 +787,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         isUpdatingSplitViewProgrammatically = true
         chromeRootView.applyLayout(state: layoutState)
         isUpdatingSplitViewProgrammatically = false
+        syncVisibleOutlineViewsIfNeeded()
         CATransaction.commit()
     }
 
@@ -805,6 +837,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let engine = editorController.documentState.engine
         wordCount = WordCounter.countWords(in: engine.buffer)
         symbols = DocumentSymbolExtractor.extract(from: engine)
+        symbolsGeneration &+= 1
         updateCursorAndActiveSymbol(forceOutlineReload: true)
         syncChromeModels(refreshDirtyWindow: true)
         lineNumberGutterView.needsDisplay = true
@@ -1205,20 +1238,48 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             in: symbols
         )
 
+        let cursorChanged = nextCursor != cursorCoordinates
+        let activeChanged = nextActiveIndex != activeSymbolIndex
         cursorCoordinates = nextCursor
         activeSymbolIndex = nextActiveIndex
 
         if forceOutlineReload {
-            documentSymbolsView.apply(symbols: symbols, activeIndex: nextActiveIndex)
-            let popoverModel = makeOutlinePopoverModel()
-            floatingOutlinePopoverView.apply(model: popoverModel)
-            chromeRootView.updateFloatingOutlineFrame()
-        } else {
-            documentSymbolsView.updateActiveSymbol(index: nextActiveIndex)
-            floatingOutlinePopoverView.updateActiveSymbol(index: nextActiveIndex)
+            syncVisibleOutlineViewsIfNeeded(force: true)
+        } else if activeChanged {
+            if layoutState.visibility.showsSidebarOutline {
+                documentSymbolsView.updateActiveSymbol(index: nextActiveIndex)
+            }
+            if layoutState.visibility.showsFloatingOutlinePopover {
+                floatingOutlinePopoverView.updateActiveSymbol(index: nextActiveIndex)
+            }
         }
 
-        syncStatusStrip()
+        if cursorChanged || forceOutlineReload {
+            syncStatusStrip()
+        }
+    }
+
+    private func syncVisibleOutlineViewsIfNeeded(force: Bool = false) {
+        let visibility = layoutState.visibility
+        if visibility.showsSidebarOutline && (force || appliedSidebarSymbolsGeneration != symbolsGeneration) {
+            documentSymbolsView.apply(symbols: symbols, activeIndex: activeSymbolIndex)
+            appliedSidebarSymbolsGeneration = symbolsGeneration
+        } else if visibility.showsSidebarOutline {
+            documentSymbolsView.updateActiveSymbol(index: activeSymbolIndex)
+        }
+
+        if visibility.showsFloatingOutlinePopover && (force || appliedPopoverSymbolsGeneration != symbolsGeneration) {
+            floatingOutlinePopoverView.apply(model: makeOutlinePopoverModel())
+            chromeRootView.updateFloatingOutlineFrame()
+            appliedPopoverSymbolsGeneration = symbolsGeneration
+        } else if visibility.showsFloatingOutlinePopover {
+            floatingOutlinePopoverView.updateActiveSymbol(index: activeSymbolIndex)
+            floatingOutlinePopoverView.updateFooter(
+                lineCount: displayLineCount(),
+                lineEndingDisplay: editorController.documentState.metadata.lineEndingProfile.displayName
+            )
+            chromeRootView.updateFloatingOutlineFrame()
+        }
     }
 
     private func syncChromeModels(refreshDirtyWindow: Bool) {
@@ -1233,13 +1294,21 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         syncStatusStrip()
 
-        let popoverModel = makeOutlinePopoverModel()
-        floatingOutlinePopoverView.apply(model: popoverModel)
-        chromeRootView.updateFloatingOutlineFrame()
+        if layoutState.visibility.showsFloatingOutlinePopover {
+            floatingOutlinePopoverView.updateFooter(
+                lineCount: displayLineCount(),
+                lineEndingDisplay: editorController.documentState.metadata.lineEndingProfile.displayName
+            )
+            chromeRootView.updateFloatingOutlineFrame()
+        }
 
         if refreshDirtyWindow, let window {
-            window.isDocumentEdited = isDocumentDirty
-            window.title = crumbModel.windowTitle
+            if window.isDocumentEdited != isDocumentDirty {
+                window.isDocumentEdited = isDocumentDirty
+            }
+            if window.title != crumbModel.windowTitle {
+                window.title = crumbModel.windowTitle
+            }
         }
     }
 
@@ -1262,9 +1331,21 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         OutlinePopoverModel(
             symbols: symbols,
             activeSymbolIndex: activeSymbolIndex,
-            lineCount: editorController.documentState.engine.bridge.lineCount,
+            lineCount: displayLineCount(),
             lineEndingDisplay: editorController.documentState.metadata.lineEndingProfile.displayName
         )
+    }
+
+    private func displayLineCount() -> Int {
+        let engine = editorController.documentState.engine
+        let rawCount = engine.bridge.lineCount
+        if rawCount > 1,
+           let lastOffset = UTF8ByteOffset(exact: engine.buffer.byteCount - 1),
+           engine.buffer.byte(at: lastOffset) == 0x0A
+        {
+            return rawCount - 1
+        }
+        return max(1, rawCount)
     }
 
     private func restoreExactScrollYIfNeeded(_ savedScrollY: CGFloat) {

@@ -91,19 +91,24 @@ public final class LineNumberGutterView: NSView {
             activeLine = nil
         }
 
+        let viewportRange = layoutManager.textViewportLayoutController.viewportRange
         let startLocation: any NSTextLocation
-        if let topFragment = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: max(0, visibleMinY))) {
-            startLocation = topFragment.textElement?.elementRange?.location ?? topFragment.rangeInElement.location
-        } else if let viewportLocation = layoutManager.textViewportLayoutController.viewportRange?.location {
+        if let viewportLocation = viewportRange?.location {
             startLocation = viewportLocation
+        } else if let topFragment = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: max(0, visibleMinY))),
+                  topFragment.state == .layoutAvailable
+        {
+            startLocation = topFragment.textElement?.elementRange?.location ?? topFragment.rangeInElement.location
         } else if visibleMinY <= 40 {
             startLocation = docStart
         } else {
             lastEnumeratedFragmentCount = 0
             return
         }
+        let endLocation = viewportRange?.endLocation
 
         var enumerated = 0
+        var sawLaidOutFragment = false
         var lastDrawnLine: Int?
 
         context.saveGState()
@@ -111,14 +116,24 @@ public final class LineNumberGutterView: NSView {
 
         layoutManager.enumerateTextLayoutFragments(from: startLocation, options: []) { fragment in
             enumerated += 1
-            let fragFrame = fragment.layoutFragmentFrame
-            if fragFrame.minY > visibleMaxY + 40 {
+            if enumerated > 200 {
                 return false
             }
-            if fragFrame.maxY < visibleMinY - 40 {
-                return true
+            if let endLocation,
+               fragment.rangeInElement.location.compare(endLocation) != .orderedAscending
+            {
+                return false
             }
             guard fragment.state == .layoutAvailable else {
+                return !sawLaidOutFragment
+            }
+            sawLaidOutFragment = true
+
+            let fragFrame = fragment.layoutFragmentFrame
+            if fragFrame.minY > visibleMaxY + 24 {
+                return false
+            }
+            if fragFrame.maxY < visibleMinY - 24 {
                 return true
             }
 

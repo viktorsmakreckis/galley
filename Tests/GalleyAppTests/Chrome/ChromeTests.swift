@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
@@ -7,7 +8,7 @@ import XCTest
 final class ChromeModelTests: XCTestCase {
     private func makeTempDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("galley-chrome-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("galley-chrome-model-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: dir)
@@ -269,5 +270,449 @@ final class ChromeModelTests: XCTestCase {
             lineEndingDisplay: "LF"
         )
         XCTAssertEqual(popover.footerText, "3 headings · 21 lines · LF")
+    }
+
+    func testLaunchConfigurationParsesChromeFlags() {
+        let config = LaunchConfiguration.parse(arguments: [
+            "GalleyApp",
+            "--open", "/tmp/workspace",
+            "--open-file", "docs/readme.md",
+            "--show-outline",
+            "--chrome-live-probe",
+            "--mode", "ide"
+        ])
+        XCTAssertEqual(config.openFilePath, "/tmp/workspace")
+        XCTAssertEqual(config.initialFilePath, "docs/readme.md")
+        XCTAssertTrue(config.showOutline)
+        XCTAssertTrue(config.chromeLiveProbe)
+        XCTAssertEqual(config.chromeMode, .technicalIDE)
+    }
+}
+
+@MainActor
+final class ChromeTests: XCTestCase {
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-chrome-ui-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    private func makeWindowController(
+        initialMode: EditorChromeMode = .monospaceWriter
+    ) -> MainWindowController {
+        _ = NSApplication.shared
+        let controller = MainWindowController(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            initialMode: initialMode,
+            autoWatchFiles: false
+        )
+        controller.window?.orderBack(nil)
+        addTeardownBlock {
+            Task { @MainActor in
+                controller.stopWatching()
+                controller.window?.orderOut(nil)
+                controller.close()
+            }
+        }
+        return controller
+    }
+
+    private func makeLongMarkdownDocument(lineCount: Int = 420) -> String {
+        var lines: [String] = []
+        lines.reserveCapacity(lineCount)
+        lines.append("# Galley Overview")
+        lines.append("")
+        for index in 3...lineCount {
+            if index % 40 == 0 {
+                lines.append("## Section \(index / 40)")
+            } else if index % 20 == 0 {
+                lines.append("### Subsection \(index)")
+            } else if index % 10 == 0 {
+                lines.append("> Blockquote note on line \(index) with *italic* text.")
+            } else if index % 5 == 0 {
+                lines.append("")
+            } else {
+                lines.append("Paragraph line \(index) with **bold text**, `inline_code`, and [link](https://example.com/\(index)).")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    func testStartupModeSelectionForFolderVsStandaloneFile() throws {
+        let workspaceDir = try makeTempDirectory()
+        let readmeURL = workspaceDir.appendingPathComponent("README.md")
+        try "# Workspace Readme\n\nBody paragraph.\n".write(to: readmeURL, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .monospaceWriter)
+        let folderTarget = StartupTarget.resolve(path: workspaceDir.path)
+        try controller.openStartupTarget(folderTarget)
+        controller.window?.layoutIfNeeded()
+
+        XCTAssertEqual(controller.layoutState.mode, .technicalIDE)
+        XCTAssertEqual(controller.editorController.documentState.chromeMode, .technicalIDE)
+        XCTAssertFalse(controller.chromeRootView.sidebarContainerView.isHidden)
+        XCTAssertFalse(controller.statusStripView.isHidden)
+        XCTAssertFalse(controller.lineNumberGutterView.isHidden)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+        XCTAssertEqual(controller.breadcrumbBar.modeBadgeTitle, "Technical IDE")
+        XCTAssertEqual(controller.activeFileURL?.lastPathComponent, "README.md")
+
+        let fileTarget = StartupTarget.resolve(path: readmeURL.path)
+        try controller.openStartupTarget(fileTarget)
+        controller.window?.layoutIfNeeded()
+
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+        XCTAssertEqual(controller.editorController.documentState.chromeMode, .monospaceWriter)
+        XCTAssertTrue(controller.chromeRootView.sidebarContainerView.isHidden)
+        XCTAssertTrue(controller.statusStripView.isHidden)
+        XCTAssertTrue(controller.lineNumberGutterView.isHidden)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+        XCTAssertEqual(controller.breadcrumbBar.modeBadgeTitle, "Monospace Writer")
+        XCTAssertLessThanOrEqual(
+            controller.editorController.scrollView.frame.width,
+            EditorStageView.monospaceColumnMaxWidth + 0.5
+        )
+    }
+
+    func testStatusStripDisplaysEncodingsLineEndingsCursorWordCountAndDirtyState() throws {
+        let dir = try makeTempDirectory()
+        let controller = makeWindowController(initialMode: .technicalIDE)
+
+        let bomCRLFData = Data([0xEF, 0xBB, 0xBF]) + Data("# Title\r\nOne two three\r\n".utf8)
+        let crlfFile = dir.appendingPathComponent("crlf_bom.md")
+        try bomCRLFData.write(to: crlfFile)
+
+        try controller.openStandaloneFile(at: crlfFile, chromeMode: .technicalIDE)
+        XCTAssertEqual(controller.statusStripView.model.encodingDisplay, "UTF-8 BOM")
+        XCTAssertEqual(controller.statusStripView.model.lineEndingDisplay, "CRLF")
+        XCTAssertEqual(controller.statusStripView.model.syntaxModeDisplay, "Markdown")
+        XCTAssertEqual(controller.statusStripView.model.wordCount, 5)
+        XCTAssertEqual(controller.statusStripView.model.formattedCursor, "Ln 1, Col 1")
+        XCTAssertEqual(controller.statusStripView.model.formattedDirtyIndicator, "")
+
+        let line2Loc = (controller.editorController.textView.galleyTextStorage.string as NSString)
+            .range(of: "two").location
+        controller.editorController.setSelection(NSRange(location: line2Loc, length: 0))
+        XCTAssertEqual(controller.statusStripView.model.cursor, CursorCoordinates(line: 2, column: 5))
+        XCTAssertEqual(controller.statusStripView.model.formattedCursor, "Ln 2, Col 5")
+
+        controller.editorController.textView.insertText(
+            "four ",
+            replacementRange: NSRange(location: line2Loc, length: 0)
+        )
+        XCTAssertTrue(controller.isDocumentDirty)
+        XCTAssertEqual(controller.statusStripView.model.wordCount, 6)
+        XCTAssertEqual(controller.statusStripView.model.formattedDirtyIndicator, "Modified")
+        XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible)
+        XCTAssertEqual(controller.window?.isDocumentEdited, true)
+
+        controller.editorController.undoManager(for: controller.editorController.textView)?.undo()
+        XCTAssertFalse(controller.isDocumentDirty)
+        XCTAssertEqual(controller.statusStripView.model.wordCount, 5)
+        XCTAssertEqual(controller.statusStripView.model.formattedDirtyIndicator, "")
+        XCTAssertFalse(controller.breadcrumbBar.isDirtyIndicatorVisible)
+
+        let mixedFile = dir.appendingPathComponent("mixed.md")
+        try Data("line1\nline2\r\nline3\n".utf8).write(to: mixedFile)
+        try controller.openStandaloneFile(at: mixedFile, chromeMode: .technicalIDE)
+        XCTAssertEqual(controller.statusStripView.model.encodingDisplay, "UTF-8")
+        XCTAssertEqual(controller.statusStripView.model.lineEndingDisplay, "Mixed")
+    }
+
+    func testTitlebarDirtyIndicatorShowsInBothChromeModes() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("draft.md")
+        try "# Draft\n\nInitial prose.\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
+        XCTAssertFalse(controller.breadcrumbBar.isDirtyIndicatorVisible)
+        XCTAssertEqual(controller.window?.isDocumentEdited, false)
+
+        controller.editorController.textView.insertText("Edited ", replacementRange: NSRange(location: 9, length: 0))
+        XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible)
+        XCTAssertEqual(controller.window?.isDocumentEdited, true)
+        XCTAssertEqual(controller.window?.title, "draft.md — Edited")
+
+        controller.toggleViewMode(nil)
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+        XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible)
+        XCTAssertEqual(controller.breadcrumbBar.monoTitleDisplayText, "draft.md")
+        XCTAssertEqual(controller.window?.isDocumentEdited, true)
+        XCTAssertEqual(controller.window?.title, "draft.md — Edited")
+
+        controller.toggleViewMode(nil)
+        XCTAssertEqual(controller.layoutState.mode, .technicalIDE)
+        XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible)
+        XCTAssertEqual(controller.window?.isDocumentEdited, true)
+    }
+
+    func testSidebarRespectsGitIgnoreAndOpensSelectedFiles() throws {
+        let workspace = try makeTempDirectory()
+        try "ignored.md\nbuild/\n".write(
+            to: workspace.appendingPathComponent(".gitignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createDirectory(
+            at: workspace.appendingPathComponent("docs"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: workspace.appendingPathComponent("build"),
+            withIntermediateDirectories: true
+        )
+        try "# Root Readme\n".write(
+            to: workspace.appendingPathComponent("README.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "# Architecture Guide\n\n## Layout\n".write(
+            to: workspace.appendingPathComponent("docs/guide.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "# Ignored\n".write(
+            to: workspace.appendingPathComponent("ignored.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "# Build Artifact\n".write(
+            to: workspace.appendingPathComponent("build/out.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let controller = makeWindowController(initialMode: .monospaceWriter)
+        try controller.openWorkspace(at: workspace)
+        controller.window?.layoutIfNeeded()
+
+        XCTAssertEqual(controller.layoutState.mode, .technicalIDE)
+        XCTAssertEqual(controller.activeRelativePath, "README.md")
+        XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("README.md"))
+        XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("docs/guide.md"))
+        XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("ignored.md"))
+        XCTAssertFalse(controller.worktreeSidebarView.containsDisplayedRelativePath("build/out.md"))
+
+        XCTAssertTrue(controller.worktreeSidebarView.activateItem(atRelativePath: "docs/guide.md"))
+        XCTAssertEqual(controller.activeRelativePath, "docs/guide.md")
+        XCTAssertEqual(
+            controller.breadcrumbBar.model.segments,
+            [workspace.lastPathComponent, "docs", "guide.md"]
+        )
+        XCTAssertEqual(controller.symbols.map(\.title), ["Architecture Guide", "Layout"])
+    }
+
+    func testOutlineHeadingJumpAndToggleInBothModes() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("outline.md")
+        let content = makeLongMarkdownDocument(lineCount: 160)
+        try content.write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
+        controller.window?.layoutIfNeeded()
+
+        XCTAssertGreaterThanOrEqual(controller.symbols.count, 5)
+        XCTAssertFalse(controller.documentSymbolsView.isHidden)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+
+        // Toggle outline off & on in Technical IDE mode.
+        controller.toggleOutline(nil)
+        XCTAssertTrue(controller.documentSymbolsView.isHidden)
+        XCTAssertFalse(controller.worktreeSidebarView.isHidden)
+        controller.toggleOutline(nil)
+        XCTAssertFalse(controller.documentSymbolsView.isHidden)
+
+        // Jump via sidebar outline.
+        let fourthSymbol = controller.symbols[3]
+        XCTAssertTrue(controller.documentSymbolsView.activateSymbol(at: 3))
+        XCTAssertEqual(controller.cursorCoordinates.line, fourthSymbol.line.oneBased)
+        XCTAssertEqual(controller.activeSymbolIndex, 3)
+        XCTAssertTrue(controller.window?.firstResponder === controller.editorController.textView)
+
+        // Switch to Monospace Writer and toggle floating translucent outline popover.
+        controller.toggleViewMode(nil)
+        XCTAssertEqual(controller.layoutState.mode, .monospaceWriter)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+
+        controller.toggleOutline(nil)
+        XCTAssertFalse(controller.floatingOutlinePopoverView.isHidden)
+        XCTAssertEqual(controller.floatingOutlinePopoverView.material, .hudWindow)
+        XCTAssertEqual(controller.floatingOutlinePopoverView.blendingMode, .withinWindow)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.footerDisplayText.contains("headings"))
+        XCTAssertTrue(controller.floatingOutlinePopoverView.footerDisplayText.contains("160 lines"))
+        XCTAssertTrue(controller.floatingOutlinePopoverView.footerDisplayText.contains("LF"))
+        XCTAssertEqual(controller.floatingOutlinePopoverView.subviews.first?.isFlipped, true)
+
+        // Jump via floating outline popover.
+        let lastIndex = controller.symbols.count - 1
+        let lastSymbol = controller.symbols[lastIndex]
+        XCTAssertTrue(controller.floatingOutlinePopoverView.activateSymbol(at: lastIndex))
+        XCTAssertEqual(controller.cursorCoordinates.line, lastSymbol.line.oneBased)
+        XCTAssertEqual(controller.activeSymbolIndex, lastIndex)
+        XCTAssertTrue(controller.window?.firstResponder === controller.editorController.textView)
+
+        // Escape dismisses floating outline popover.
+        controller.floatingOutlinePopoverView.cancelOperation(nil)
+        XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+    }
+
+    func testTwentyModeTogglesPreserveExactScrollSelectionDirtyUndoAndTextKit2Invariants() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("long_doc.md")
+        let original = makeLongMarkdownDocument(lineCount: 420)
+        try original.write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
+        guard let window = controller.window else {
+            XCTFail("Missing window")
+            return
+        }
+        window.makeFirstResponder(controller.editorController.textView)
+        window.layoutIfNeeded()
+        controller.editorController.layoutVisibleViewport()
+        window.displayIfNeeded()
+
+        let editor = controller.editorController
+        let textView = editor.textView
+        let clipView = editor.scrollView.contentView
+        let initialScrollView = editor.scrollView
+        let initialSuperview = initialScrollView.superview
+        XCTAssertNotNil(initialSuperview)
+
+        let line200 = try XCTUnwrap(DocumentLineIndex(oneBased: 200))
+        let line200Range = try XCTUnwrap(editor.documentState.engine.bridge.lineUTF16Range(for: line200))
+        let editLoc = line200Range.lowerBound.rawValue + 10
+        editor.setSelection(NSRange(location: editLoc, length: 0))
+        textView.scrollRangeToVisible(NSRange(location: editLoc, length: 0))
+        window.layoutIfNeeded()
+        editor.layoutVisibleViewport()
+        window.displayIfNeeded()
+
+        textView.insertText("UNSAVED_TOKEN ", replacementRange: NSRange(location: editLoc, length: 0))
+        window.layoutIfNeeded()
+        editor.layoutVisibleViewport()
+        window.displayIfNeeded()
+
+        let expectedScrollY = clipView.bounds.origin.y
+        let expectedSelection = textView.selectedRange()
+        XCTAssertGreaterThan(expectedScrollY, 500.0)
+        XCTAssertTrue(controller.isDocumentDirty)
+
+        for step in 1...20 {
+            let expectedMode: EditorChromeMode = (step % 2 == 1) ? .monospaceWriter : .technicalIDE
+            controller.toggleViewMode(nil)
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+
+            XCTAssertEqual(controller.layoutState.mode, expectedMode, "Step \(step) mode mismatch")
+            XCTAssertTrue(editor.scrollView === initialScrollView, "Step \(step) replaced scrollView")
+            XCTAssertTrue(editor.scrollView.superview === initialSuperview, "Step \(step) detached scrollView")
+            XCTAssertEqual(
+                clipView.bounds.origin.y,
+                expectedScrollY,
+                accuracy: 0.001,
+                "Step \(step) drifted scrollY"
+            )
+            XCTAssertEqual(textView.selectedRange(), expectedSelection, "Step \(step) altered selection")
+            XCTAssertTrue(controller.isDocumentDirty, "Step \(step) lost dirty state")
+            XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible, "Step \(step) hid titlebar dirty dot")
+            XCTAssertTrue(window.isDocumentEdited, "Step \(step) cleared window.isDocumentEdited")
+            XCTAssertTrue(window.firstResponder === textView, "Step \(step) lost editor focus")
+        }
+
+        let diagnostics = editor.diagnosticsSnapshot()
+        XCTAssertEqual(diagnostics.willSwitchToNSLayoutManagerCount, 0)
+        XCTAssertEqual(diagnostics.unsupportedAttributeAddedCount, 0)
+        XCTAssertTrue(textView.hasEmptyRenderingAttributes())
+
+        let undoManager = try XCTUnwrap(editor.undoManager(for: textView))
+        XCTAssertTrue(undoManager.canUndo)
+        undoManager.undo()
+        XCTAssertEqual(textView.galleyTextStorage.string, original)
+        XCTAssertFalse(controller.isDocumentDirty)
+        XCTAssertFalse(controller.breadcrumbBar.isDirtyIndicatorVisible)
+    }
+
+    func testLineNumberGutterStaysBelowConflictBannerAndIsNonInteractive() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("conflict_gutter.md")
+        try "# Heading\n\nLine three\n\n#### Deep heading\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
+        controller.window?.layoutIfNeeded()
+        controller.editorController.layoutVisibleViewport()
+        controller.window?.displayIfNeeded()
+
+        XCTAssertNil(controller.lineNumberGutterView.hitTest(NSPoint(x: 20, y: 20)))
+        XCTAssertEqual(controller.lineNumberGutterView.frame.minY, 0, accuracy: 0.5)
+
+        controller.editorController.textView.insertText("Edit ", replacementRange: NSRange(location: 11, length: 0))
+        controller.editorController.handleWatcherEvent(
+            .documentReloaded(
+                url: file,
+                outcome: .conflictDetected(
+                    diskInode: 9999,
+                    diskSHA256: Data([0xAA]),
+                    diskText: "# External\n"
+                ),
+                state: .conflict(
+                    baseInode: 1,
+                    diskInode: 9999,
+                    diskSHA256: Data([0xAA])
+                )
+            )
+        )
+        controller.window?.layoutIfNeeded()
+
+        let bannerHeight = controller.editorController.conflictBannerView.frame.height
+        XCTAssertGreaterThan(bannerHeight, 20)
+        XCTAssertGreaterThanOrEqual(
+            controller.lineNumberGutterView.frame.minY,
+            bannerHeight - 0.5
+        )
+        XCTAssertEqual(controller.statusStripView.model.formattedDirtyIndicator, "Conflict")
+
+        controller.editorController.keepMyEdits()
+        controller.window?.layoutIfNeeded()
+        XCTAssertEqual(controller.lineNumberGutterView.frame.minY, 0, accuracy: 0.5)
+    }
+
+    func testUserInterfaceValidationMatchesWindowControllerCommands() throws {
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        controller.openScratchDocument(text: "# Scratch\n")
+
+        let toggleModeItem = NSMenuItem(
+            title: "Toggle View Mode",
+            action: #selector(MainWindowController.toggleViewMode(_:)),
+            keyEquivalent: "M"
+        )
+        let toggleOutlineItem = NSMenuItem(
+            title: "Toggle Outline",
+            action: #selector(MainWindowController.toggleOutline(_:)),
+            keyEquivalent: "\\"
+        )
+        let saveItem = NSMenuItem(
+            title: "Save",
+            action: #selector(MainWindowController.saveDocument(_:)),
+            keyEquivalent: "s"
+        )
+
+        XCTAssertTrue(controller.validateUserInterfaceItem(toggleModeItem))
+        XCTAssertTrue(controller.validateUserInterfaceItem(toggleOutlineItem))
+        XCTAssertFalse(controller.validateUserInterfaceItem(saveItem))
+
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("backed.md")
+        try "# Backed\n".write(to: file, atomically: true, encoding: .utf8)
+        try controller.openStandaloneFile(at: file, chromeMode: .technicalIDE)
+        XCTAssertTrue(controller.validateUserInterfaceItem(saveItem))
     }
 }

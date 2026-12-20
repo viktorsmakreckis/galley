@@ -68,7 +68,7 @@ public final class StatusStripView: NSView {
         addSubview(leftLabel)
         addSubview(rightLabel)
 
-        apply(model: model)
+        applyUnconditionally(model: model)
     }
 
     @available(*, unavailable)
@@ -89,6 +89,13 @@ public final class StatusStripView: NSView {
     }
 
     public func apply(model: StatusStripModel) {
+        guard self.model != model else {
+            return
+        }
+        applyUnconditionally(model: model)
+    }
+
+    private func applyUnconditionally(model: StatusStripModel) {
         self.model = model
 
         let dotColor = (model.isDirty || model.hasConflict)

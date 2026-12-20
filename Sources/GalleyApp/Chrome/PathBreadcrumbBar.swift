@@ -235,7 +235,7 @@ public final class PathBreadcrumbBar: NSView {
         addSubview(engineBadgeView)
         addSubview(bottomDividerView)
 
-        apply(model: model)
+        applyUnconditionally(model: model)
     }
 
     @available(*, unavailable)
@@ -272,6 +272,13 @@ public final class PathBreadcrumbBar: NSView {
     }
 
     public func apply(model: BreadcrumbModel) {
+        guard self.model != model else {
+            return
+        }
+        applyUnconditionally(model: model)
+    }
+
+    private func applyUnconditionally(model: BreadcrumbModel) {
         self.model = model
         let isIDE = model.chromeMode == .technicalIDE
 

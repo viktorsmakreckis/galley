@@ -138,6 +138,13 @@ private final class ShortcutKeycapView: NSView {
 }
 
 @MainActor
+private final class FlippedPopoverContainerView: NSView {
+    override var isFlipped: Bool {
+        true
+    }
+}
+
+@MainActor
 private final class PopoverOutlineTableView: NSTableView {
     var onActivateSelectedRow: (() -> Void)?
     var onDismissRequested: (() -> Void)?
@@ -198,7 +205,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
     ) {
         self.model = model
 
-        let container = NSView(frame: .zero)
+        let container = FlippedPopoverContainerView(frame: .zero)
         container.wantsLayer = true
         container.layer?.backgroundColor = ChromePalette.popoverTintOverlay.cgColor
         container.layer?.cornerRadius = Self.cornerRadius
@@ -350,14 +357,39 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
         needsLayout = true
     }
 
-    public func updateActiveSymbol(index: Int?) {
-        let updated = OutlinePopoverModel(
+    public func updateFooter(lineCount: Int, lineEndingDisplay: String) {
+        guard model.lineCount != lineCount || model.lineEndingDisplay != lineEndingDisplay else {
+            return
+        }
+        model = OutlinePopoverModel(
             symbols: model.symbols,
-            activeSymbolIndex: index,
+            activeSymbolIndex: model.activeSymbolIndex,
+            lineCount: lineCount,
+            lineEndingDisplay: lineEndingDisplay
+        )
+        footerLabel.stringValue = model.footerText
+    }
+
+    public func updateActiveSymbol(index: Int?) {
+        let clamped: Int?
+        if let index, model.symbols.indices.contains(index) {
+            clamped = index
+        } else {
+            clamped = nil
+        }
+        let previousActive = model.activeSymbolIndex
+        guard clamped != previousActive else {
+            return
+        }
+        model = OutlinePopoverModel(
+            symbols: model.symbols,
+            activeSymbolIndex: clamped,
             lineCount: model.lineCount,
             lineEndingDisplay: model.lineEndingDisplay
         )
-        apply(model: updated)
+        applySelectionIndex(clamped)
+        refreshRow(previousActive)
+        refreshRow(clamped)
     }
 
     @discardableResult
