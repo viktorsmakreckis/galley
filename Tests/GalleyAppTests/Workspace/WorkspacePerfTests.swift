@@ -1,0 +1,385 @@
+import AppKit
+import Foundation
+import GalleyCore
+import QuartzCore
+import XCTest
+@testable import GalleyApp
+
+@MainActor
+final class WorkspacePerfTests: XCTestCase {
+    private static var repoRootURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func makeTempDirectory(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    func testHostile50kWorkspaceWarmSwitchEvictionRehydrationMemoryAndFDPerformance() throws {
+        try XCTSkipUnless(
+            EditorBenchRunner.isBenchmarkModeEnabled,
+            "Set GALLEY_BENCH=1 to run Release Workspace performance benchmarks"
+        )
+
+        _ = NSApplication.shared
+        let corpusURL = Self.repoRootURL
+            .appendingPathComponent(".build")
+            .appendingPathComponent("test-corpus")
+            .appendingPathComponent("markdown")
+            .appendingPathComponent("hostile_50k.md")
+        guard FileManager.default.fileExists(atPath: corpusURL.path) else {
+            XCTFail("Missing \(corpusURL.path); run python3 scripts/generate-corpus.py")
+            return
+        }
+
+        let sessionDir = try makeTempDirectory(prefix: "galley-ws-perf-session")
+        let sessionStore = SessionStore(fileURL: sessionDir.appendingPathComponent("session.json"))
+        let controller = MainWindowController(
+            contentRect: MainWindowController.defaultWindowRect,
+            initialMode: .technicalIDE,
+            autoWatchFiles: true,
+            sessionStore: sessionStore,
+            warmCapacity: WarmWorkspaceCache.defaultWarmCapacity
+        )
+        controller.window?.orderBack(nil)
+        defer {
+            controller.shutdownWorkspaces()
+            controller.window?.orderOut(nil)
+            controller.close()
+        }
+        let window = try XCTUnwrap(controller.window)
+
+        let targetLines = [10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000, 45_000]
+        var workspaceIDs: [WorkspaceID] = []
+        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedSelections: [WorkspaceID: NSRange] = [:]
+        var expectedTokens: [WorkspaceID: String] = [:]
+
+        for (index, lineNumber) in targetLines.enumerated() {
+            let wsDir = try makeTempDirectory(prefix: "galley-ws-perf-\(index + 1)")
+            let docURL = wsDir.appendingPathComponent("hostile_50k.md")
+            try FileManager.default.copyItem(at: corpusURL, to: docURL)
+
+            let session = try controller.openWorkspace(at: wsDir, initialFileURL: docURL)
+            let editor = controller.editorController
+            let lineIdx = try XCTUnwrap(DocumentLineIndex(oneBased: lineNumber))
+            let lineRange = try XCTUnwrap(editor.documentState.engine.bridge.lineUTF16Range(for: lineIdx))
+            let editLoc = lineRange.lowerBound.rawValue + 6
+
+            editor.setSelection(NSRange(location: editLoc, length: 0))
+            editor.textView.scrollRangeToVisible(NSRange(location: editLoc, length: 0))
+            window.layoutIfNeeded()
+            editor.layoutVisibleViewport()
+            window.displayIfNeeded()
+            CATransaction.flush()
+
+            let token = "[WS\(index + 1)_EDIT] "
+            editor.textView.insertText(token, replacementRange: NSRange(location: editLoc, length: 0))
+            editor.textView.breakUndoCoalescing()
+            window.layoutIfNeeded()
+            editor.layoutVisibleViewport()
+            window.displayIfNeeded()
+            CATransaction.flush()
+
+            let scrollY = editor.scrollView.contentView.bounds.origin.y
+            let selection = editor.textView.selectedRange()
+            XCTAssertGreaterThan(scrollY, 5_000.0)
+
+            workspaceIDs.append(session.id)
+            expectedScrollYs[session.id] = scrollY
+            expectedSelections[session.id] = selection
+            expectedTokens[session.id] = token
+        }
+
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
+
+        // Warmup: exercise eviction-rehydration and warm display passes across all 8 workspaces
+        // so one-time CoreAnimation / IOSurface pool growth settles before baseline capture.
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5] {
+            try autoreleasepool {
+                _ = try controller.selectWorkspace(id: workspaceIDs[idx])
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                CATransaction.flush()
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let baselineResources = ProcessResourceSnapshot.capture()
+
+        let warmSetIDs = Array(workspaceIDs[0..<6])
+        for id in warmSetIDs {
+            XCTAssertTrue(controller.workspaceCoordinator.warmCache.contains(id))
+        }
+
+        let switchesPerTrial = 50
+        var perWarmSwitchMs: [Double] = []
+        perWarmSwitchMs.reserveCapacity(5 * switchesPerTrial)
+        var maxWarmScrollDelta: CGFloat = 0
+        var warmRunNumber = 0
+        var totalTK1Switches = 0
+        var totalUnsupportedAttrs = 0
+
+        let warmTrialSummary = EditorBenchRunner.run(
+            name: "Workspace.hostile_50k.6_warm.50_switches",
+            warmup: 1,
+            trials: 5
+        ) {
+            let isMeasured = warmRunNumber >= 1
+            warmRunNumber += 1
+
+            var checksum = EditorBenchRunner.fnvOffsetBasis
+            var errors = 0
+
+            for step in 0..<switchesPerTrial {
+                try autoreleasepool {
+                    let targetId = warmSetIDs[step % warmSetIDs.count]
+                    let expectedY = expectedScrollYs[targetId] ?? 0
+                    let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
+
+                    let t0 = ContinuousClock.now
+                    let metrics = try controller.selectWorkspace(id: targetId)
+                    window.layoutIfNeeded()
+                    window.displayIfNeeded()
+                    CATransaction.flush()
+                    let elapsedMs = EditorBenchRunner.milliseconds(from: t0.duration(to: ContinuousClock.now))
+
+                    let editor = controller.editorController
+                    let observedY = editor.scrollView.contentView.bounds.origin.y
+                    let scrollDelta = abs(observedY - expectedY)
+                    let observedSel = editor.textView.selectedRange()
+                    let tk1 = editor.textView.willSwitchToNSLayoutManagerCount
+                    let unsupported = editor.textView.unsupportedAttributeAddedCount
+                    totalTK1Switches += tk1
+                    totalUnsupportedAttrs += unsupported
+
+                    if isMeasured {
+                        perWarmSwitchMs.append(elapsedMs)
+                        maxWarmScrollDelta = max(maxWarmScrollDelta, scrollDelta)
+                    }
+
+                    if !metrics.wasWarmHit
+                        || scrollDelta > 0.5
+                        || observedSel != expectedSel
+                        || tk1 != 0
+                        || unsupported != 0
+                    {
+                        errors += 1
+                    }
+
+                    checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(observedY.rounded()))
+                    checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(observedSel.location))
+                }
+            }
+
+            return EditorBenchTrialOutcome(workItems: switchesPerTrial, checksum: checksum, errorCount: errors)
+        }
+
+        let perWarmSwitchSummary = EditorBenchRunner.summarize(
+            name: "Workspace.hostile_50k.6_warm.per_switch",
+            warmupCount: switchesPerTrial,
+            samplesMilliseconds: perWarmSwitchMs,
+            errorCount: warmTrialSummary.errorCount,
+            workItemCount: perWarmSwitchMs.count,
+            checksum: warmTrialSummary.checksum
+        )
+
+        let lruOrderIndices = controller.workspaceCoordinator.warmCache.lruWorkspaceIDs.compactMap { id in
+            workspaceIDs.firstIndex(of: id)
+        }
+        let rehydrationSchedule = [6, 7] + lruOrderIndices + [6, 7]
+        XCTAssertEqual(rehydrationSchedule.count, 10)
+        var rehydrationSamplesMs: [Double] = []
+        var evictPhaseSamples: [Double] = []
+        var acquirePhaseSamples: [Double] = []
+        var gapPhaseSamples: [Double] = []
+        var mountPhaseSamples: [Double] = []
+        var scrollPhaseSamples: [Double] = []
+        rehydrationSamplesMs.reserveCapacity(rehydrationSchedule.count)
+        var maxRehydrationScrollDelta: CGFloat = 0
+        var rehydrationErrors = 0
+        var rehydrationChecksum = EditorBenchRunner.fnvOffsetBasis
+        var ws7Rehydrations = 0
+        var ws8Rehydrations = 0
+        var rehydratedDistinctIndices = Set<Int>()
+
+        for targetIndex in rehydrationSchedule {
+            try autoreleasepool {
+                let targetId = workspaceIDs[targetIndex]
+                let targetSession = try XCTUnwrap(controller.workspaceCoordinator.workspace(for: targetId))
+                XCTAssertTrue(targetSession.isDehydrated, "Workspace \(targetIndex + 1) must be dehydrated before rehydration")
+                if targetIndex == 6 {
+                    ws7Rehydrations += 1
+                } else if targetIndex == 7 {
+                    ws8Rehydrations += 1
+                }
+                rehydratedDistinctIndices.insert(targetIndex)
+                let expectedY = expectedScrollYs[targetId] ?? 0
+                let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
+                let expectedToken = expectedTokens[targetId] ?? ""
+
+                let t0 = ContinuousClock.now
+                let metrics = try controller.selectWorkspace(id: targetId)
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                CATransaction.flush()
+                let elapsedMs = EditorBenchRunner.milliseconds(from: t0.duration(to: ContinuousClock.now))
+                let phases = controller.workspaceCoordinator.lastRehydrationTimings
+                evictPhaseSamples.append(phases.evictRecycleMs)
+                acquirePhaseSamples.append(phases.acquireShellMs)
+                gapPhaseSamples.append(phases.gapBufferStringMs)
+                mountPhaseSamples.append(phases.mountAndLayoutMs)
+                scrollPhaseSamples.append(phases.scrollRestoreMs)
+
+                let editor = controller.editorController
+                let observedY = editor.scrollView.contentView.bounds.origin.y
+                let scrollDelta = abs(observedY - expectedY)
+                let observedSel = editor.textView.selectedRange()
+                let tk1 = editor.textView.willSwitchToNSLayoutManagerCount
+                let unsupported = editor.textView.unsupportedAttributeAddedCount
+                let emptyRendering = editor.textView.hasEmptyRenderingAttributes()
+                let undoManager = editor.undoManager(for: editor.textView)
+                let tokenOffset = max(0, expectedSel.location - expectedToken.utf16.count)
+                let backing = editor.textView.galleyTextStorage.string as NSString
+                let tokenMatches: Bool
+                if tokenOffset + expectedToken.utf16.count <= backing.length {
+                    tokenMatches = backing.substring(
+                        with: NSRange(location: tokenOffset, length: expectedToken.utf16.count)
+                    ) == expectedToken
+                } else {
+                    tokenMatches = false
+                }
+
+                rehydrationSamplesMs.append(elapsedMs)
+                maxRehydrationScrollDelta = max(maxRehydrationScrollDelta, scrollDelta)
+
+                if metrics.wasWarmHit
+                    || !metrics.reusedPooledShell
+                    || metrics.evictedWorkspaceId == nil
+                    || scrollDelta > 0.5
+                    || observedSel != expectedSel
+                    || !tokenMatches
+                    || !controller.isDocumentDirty
+                    || !(undoManager?.canUndo ?? false)
+                    || tk1 != 0
+                    || unsupported != 0
+                    || !emptyRendering
+                {
+                    rehydrationErrors += 1
+                }
+
+                rehydrationChecksum = EditorBenchRunner.combineChecksum(
+                    rehydrationChecksum,
+                    with: UInt64(observedY.rounded())
+                )
+                rehydrationChecksum = EditorBenchRunner.combineChecksum(
+                    rehydrationChecksum,
+                    with: UInt64(observedSel.location)
+                )
+            }
+        }
+
+        let finalEditor = controller.editorController
+        let finalUndo = try XCTUnwrap(finalEditor.undoManager(for: finalEditor.textView))
+        XCTAssertTrue(finalUndo.canUndo)
+        finalUndo.undo()
+        XCTAssertFalse(controller.isDocumentDirty)
+        XCTAssertTrue(finalUndo.canRedo)
+        finalUndo.redo()
+        XCTAssertTrue(controller.isDocumentDirty)
+
+        let rehydrationSummary = EditorBenchRunner.summarize(
+            name: "Workspace.hostile_50k.10_evictions.rehydration",
+            warmupCount: 2,
+            samplesMilliseconds: rehydrationSamplesMs,
+            errorCount: rehydrationErrors,
+            workItemCount: rehydrationSamplesMs.count,
+            checksum: rehydrationChecksum
+        )
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let finalResources = ProcessResourceSnapshot.capture()
+        let footprintDriftMiB = finalResources.physFootprintMiB - baselineResources.physFootprintMiB
+        let fdDelta = finalResources.openFileDescriptorCount - baselineResources.openFileDescriptorCount
+        let cacheStats = controller.warmCacheStats
+
+        let evictSorted = evictPhaseSamples.sorted()
+        let acquireSorted = acquirePhaseSamples.sorted()
+        let gapSorted = gapPhaseSamples.sorted()
+        let mountSorted = mountPhaseSamples.sorted()
+        let scrollSorted = scrollPhaseSamples.sorted()
+
+        print(warmTrialSummary.formattedSummary)
+        print(perWarmSwitchSummary.formattedSummary)
+        print(rehydrationSummary.formattedSummary)
+        print(
+            String(
+                format: "Rehydration phase breakdown (p50 / p99 ms) | evict=%.3f/%.3f gap=%.3f/%.3f reattach+storage=%.3f/%.3f mount=%.3f/%.3f scroll=%.3f/%.3f",
+                EditorBenchRunner.percentile(evictSorted, 0.50),
+                EditorBenchRunner.percentile(evictSorted, 0.99),
+                EditorBenchRunner.percentile(gapSorted, 0.50),
+                EditorBenchRunner.percentile(gapSorted, 0.99),
+                EditorBenchRunner.percentile(acquireSorted, 0.50),
+                EditorBenchRunner.percentile(acquireSorted, 0.99),
+                EditorBenchRunner.percentile(mountSorted, 0.50),
+                EditorBenchRunner.percentile(mountSorted, 0.99),
+                EditorBenchRunner.percentile(scrollSorted, 0.50),
+                EditorBenchRunner.percentile(scrollSorted, 0.99)
+            )
+        )
+        print(
+            String(
+                format: "Workspace perf summary | warmMaxScrollDelta=%.4fpt rehydrateMaxScrollDelta=%.4fpt | physFootprint baseline=%.2fMiB final=%.2fMiB drift=%+.2fMiB (gate<=15.0MiB) | openFDs baseline=%d final=%d delta=%+d (gate<=0) | cache warm=%d/%d hits=%d evictions=%d rehydrations=%d allocs=%d recycles=%d | tk1=%d unsupported=%d",
+                maxWarmScrollDelta,
+                maxRehydrationScrollDelta,
+                baselineResources.physFootprintMiB,
+                finalResources.physFootprintMiB,
+                footprintDriftMiB,
+                baselineResources.openFileDescriptorCount,
+                finalResources.openFileDescriptorCount,
+                fdDelta,
+                cacheStats.warmCount,
+                cacheStats.warmCapacity,
+                cacheStats.warmHits,
+                cacheStats.evictions,
+                cacheStats.rehydrations,
+                cacheStats.shellAllocations,
+                cacheStats.shellRecycles,
+                totalTK1Switches,
+                totalUnsupportedAttrs
+            )
+        )
+
+        XCTAssertEqual(warmTrialSummary.errorCount, 0)
+        XCTAssertEqual(perWarmSwitchSummary.errorCount, 0)
+        XCTAssertEqual(perWarmSwitchSummary.workItemCount, 250)
+        XCTAssertLessThanOrEqual(maxWarmScrollDelta, 0.5)
+        XCTAssertLessThanOrEqual(perWarmSwitchSummary.p99Milliseconds, 8.33)
+        XCTAssertLessThanOrEqual(perWarmSwitchSummary.maxMilliseconds, 50.0)
+
+        XCTAssertEqual(rehydrationSummary.errorCount, 0)
+        XCTAssertEqual(ws7Rehydrations, 2)
+        XCTAssertEqual(ws8Rehydrations, 2)
+        XCTAssertEqual(rehydratedDistinctIndices.count, 8)
+        XCTAssertLessThanOrEqual(maxRehydrationScrollDelta, 0.5)
+        XCTAssertLessThanOrEqual(rehydrationSummary.p99Milliseconds, 50.0)
+        XCTAssertLessThanOrEqual(rehydrationSummary.maxMilliseconds, 50.0)
+
+        XCTAssertLessThanOrEqual(footprintDriftMiB, 15.0)
+        XCTAssertLessThanOrEqual(fdDelta, 0)
+        XCTAssertEqual(cacheStats.shellAllocations, targetLines.count)
+        XCTAssertGreaterThanOrEqual(cacheStats.shellRecycles, 10)
+        XCTAssertEqual(totalTK1Switches, 0)
+        XCTAssertEqual(totalUnsupportedAttrs, 0)
+    }
+}
