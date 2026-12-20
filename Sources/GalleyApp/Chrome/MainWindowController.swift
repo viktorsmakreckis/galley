@@ -135,7 +135,11 @@ internal final class EditorStageView: NSView {
         mode: EditorChromeMode,
         floatingPopoverMinX: CGFloat? = nil
     ) {
-        if editorScrollView !== editorController.scrollView || lineNumberGutterView !== gutterView {
+        if editorScrollView !== editorController.scrollView
+            || lineNumberGutterView !== gutterView
+            || editorScrollView.superview !== self
+            || lineNumberGutterView.superview !== self
+        {
             editorScrollView.removeFromSuperview()
             lineNumberGutterView.removeFromSuperview()
 
