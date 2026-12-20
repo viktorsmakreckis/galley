@@ -11,6 +11,10 @@ public final class GalleyTextView: NSTextView {
     public private(set) var willSwitchToNSLayoutManagerCount: Int = 0
     public private(set) var unsupportedAttributeAddedCount: Int = 0
 
+    public var pasteboard: NSPasteboard = .general
+    public var clipboardContextProvider: (() -> ClipboardDocumentContext?)?
+    public var focusContextProvider: (() -> FocusContext)?
+
     internal var onAtomicSelectionChange: ((NSRange) -> Void)?
     internal var onDidChangeText: (() -> Void)?
     internal var onDidDrawFrame: (() -> Void)?
@@ -127,6 +131,239 @@ public final class GalleyTextView: NSTextView {
     public override func insertText(_ string: Any, replacementRange: NSRange) {
         super.insertText(string, replacementRange: replacementRange)
         clearTransientEditedRenderingAttribute()
+    }
+
+    public override func unmarkText() {
+        super.unmarkText()
+        clearTransientEditedRenderingAttribute()
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.command) else {
+            return false
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func copy(_ sender: Any?) {
+        copyMarkdown(sender)
+    }
+
+    public override func cut(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            return
+        }
+        super.cut(sender)
+    }
+
+    public override func paste(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            return
+        }
+        super.paste(sender)
+    }
+
+    @objc public func saveDocument(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            return
+        }
+        if let coordinator = window?.delegate as? any GalleyInputContextProviding {
+            guard coordinator.validateCommand(.saveDocument) else {
+                return
+            }
+        } else if let focusContextProvider {
+            let focus = focusContextProvider()
+            guard focus == .editor || focus == .outline else {
+                return
+            }
+        }
+        (enclosingScrollView as? GalleyEditorScrollView)?.saveDocument(sender)
+    }
+
+    @objc public func copyMarkdown(_ sender: Any?) {
+        _ = performCopyMarkdown()
+    }
+
+    @objc public func copyRenderedRichText(_ sender: Any?) {
+        _ = performCopyRenderedRichText()
+    }
+
+    @objc public func copyPathAndHeadingReference(_ sender: Any?) {
+        _ = performCopyPathAndHeadingReference()
+    }
+
+    @discardableResult
+    public func performCopyMarkdown() -> ClipboardWriteResult {
+        guard !hasMarkedText() else {
+            return .blockedByMarkedText
+        }
+        guard isEditorClipboardActive() else {
+            return .unavailable
+        }
+        let range = selectedRange()
+        guard range.length > 0 else {
+            return .emptySelection
+        }
+        guard let utf16Range = UTF16Range(nsRange: range),
+              let markdown = ClipboardFormatter.formatMarkdown(
+                  in: documentState.engine,
+                  utf16Range: utf16Range
+              )
+        else {
+            return .unavailable
+        }
+        guard GalleyPasteboardWriter.writeMarkdown(markdown, to: pasteboard) else {
+            return .unavailable
+        }
+        return .wroteMarkdown(markdown)
+    }
+
+    @discardableResult
+    public func performCopyRenderedRichText() -> ClipboardWriteResult {
+        guard !hasMarkedText() else {
+            return .blockedByMarkedText
+        }
+        guard isEditorClipboardActive() else {
+            return .unavailable
+        }
+        let range = selectedRange()
+        guard range.length > 0 else {
+            return .emptySelection
+        }
+        guard let utf16Range = UTF16Range(nsRange: range),
+              let payload = ClipboardFormatter.formatRenderedRichText(
+                  in: documentState.engine,
+                  utf16Range: utf16Range
+              )
+        else {
+            return .unavailable
+        }
+        guard GalleyPasteboardWriter.writeRenderedRichText(payload, to: pasteboard) else {
+            return .unavailable
+        }
+        return .wroteRichText(payload)
+    }
+
+    @discardableResult
+    public func performCopyPathAndHeadingReference() -> ClipboardWriteResult {
+        guard !hasMarkedText() else {
+            return .blockedByMarkedText
+        }
+        let context = resolvedClipboardContext()
+        guard isEditorClipboardActive(context: context) else {
+            return .unavailable
+        }
+        let caret = selectedRange().location
+        let clampedCaret = min(max(0, caret), documentState.engine.bridge.utf16CodeUnitCount)
+        guard let caretOffset = UTF16CodeUnitOffset(exact: clampedCaret),
+              let reference = ClipboardFormatter.formatPathAndHeadingReference(
+                  location: context.resolveLocation(),
+                  caretUTF16Offset: caretOffset,
+                  in: documentState.engine
+              )
+        else {
+            return .unavailable
+        }
+        guard GalleyPasteboardWriter.writePathAndHeadingReference(reference, to: pasteboard) else {
+            return .unavailable
+        }
+        return .wrotePathReference(reference)
+    }
+
+    public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard let action = item.action else {
+            return super.validateUserInterfaceItem(item)
+        }
+        switch action {
+        case #selector(copyMarkdown(_:)),
+             #selector(copyRenderedRichText(_:)),
+             #selector(NSText.copy(_:)):
+            return isEditorClipboardActive() && !hasMarkedText() && selectedRange().length > 0
+        case #selector(copyPathAndHeadingReference(_:)):
+            return isEditorClipboardActive() && !hasMarkedText()
+        case #selector(NSText.cut(_:)),
+             #selector(NSText.paste(_:)):
+            if hasMarkedText() {
+                return false
+            }
+            return super.validateUserInterfaceItem(item)
+        case #selector(saveDocument(_:)):
+            if let coordinator = window?.delegate as? any GalleyInputContextProviding {
+                return coordinator.validateCommand(.saveDocument)
+            }
+            if let focusContextProvider {
+                let focus = focusContextProvider()
+                guard focus == .editor || focus == .outline else {
+                    return false
+                }
+            }
+            return (enclosingScrollView as? GalleyEditorScrollView)?.validateUserInterfaceItem(item) ?? false
+        default:
+            return super.validateUserInterfaceItem(item)
+        }
+    }
+
+    private func isEditorClipboardActive(context: ClipboardDocumentContext? = nil) -> Bool {
+        guard resolvedFocusContext() == .editor else {
+            return false
+        }
+        let resolvedContext = context ?? resolvedClipboardContext()
+        guard resolvedContext.hasActiveDocument else {
+            return false
+        }
+        let hasExplicitOverride = focusContextProvider != nil
+            || (window?.delegate as? any GalleyInputContextProviding)?.hasExplicitFocusContextOverride() == true
+        if !hasExplicitOverride,
+           let keyWindow = NSApplication.shared.keyWindow,
+           let ownWindow = window,
+           keyWindow !== ownWindow
+        {
+            return false
+        }
+        return true
+    }
+
+    private func resolvedFocusContext() -> FocusContext {
+        if let focusContextProvider {
+            return focusContextProvider()
+        }
+        if let provider = window?.delegate as? any GalleyInputContextProviding {
+            return provider.currentFocusContext()
+        }
+        return .editor
+    }
+
+    private func resolvedClipboardContext() -> ClipboardDocumentContext {
+        if let provided = clipboardContextProvider?() {
+            return provided
+        }
+        if let provider = window?.delegate as? any GalleyInputContextProviding {
+            return provider.currentClipboardDocumentContext()
+        }
+        if let mainWC = window?.windowController as? MainWindowController {
+            let hasActive = mainWC.activeFileURL != nil || mainWC.activeWorkspace?.kind == .scratch
+            return ClipboardDocumentContext(
+                fileURL: mainWC.activeFileURL,
+                worktreeRootURL: mainWC.workspaceRootURL,
+                fallbackTitle: mainWC.fallbackDocumentTitle,
+                hasActiveDocument: hasActive
+            )
+        }
+        if let editorController = delegate as? GalleyEditorController {
+            let fileURL = editorController.currentFileURL
+            return ClipboardDocumentContext(
+                fileURL: fileURL,
+                worktreeRootURL: nil,
+                fallbackTitle: fileURL?.lastPathComponent ?? "Untitled",
+                hasActiveDocument: fileURL != nil || galleyTextStorage.length > 0
+            )
+        }
+        return ClipboardDocumentContext(
+            fileURL: nil,
+            worktreeRootURL: nil,
+            fallbackTitle: "Untitled",
+            hasActiveDocument: true
+        )
     }
 
     public override func didChangeText() {
