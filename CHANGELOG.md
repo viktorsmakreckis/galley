@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.0.0](https://github.com/viktorsmakreckis/galley/compare/v0.1.0...v1.0.0) (2026-12-20)
+## 1.0.0 (2026-12-20)
 
 
 ### Features
@@ -27,8 +27,3 @@
 ### Bug Fixes
 
 * **chrome:** remount detached recycled views in EditorStageView.mount ([#19](https://github.com/viktorsmakreckis/galley/issues/19)) ([8fbe98f](https://github.com/viktorsmakreckis/galley/commit/8fbe98f6f04f711b3dd429a92fc3f66732773eff))
-
-
-### Miscellaneous Chores
-
-* **release:** configure Release Please and release-please.yml ([#26](https://github.com/viktorsmakreckis/galley/issues/26)) ([43ca44d](https://github.com/viktorsmakreckis/galley/commit/43ca44d5b804af93dfc1590c8932a3df806ede72))
