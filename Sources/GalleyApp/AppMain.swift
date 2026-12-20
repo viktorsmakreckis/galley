@@ -21,6 +21,8 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let workspaceLiveProbe: Bool
     public let workspaceRelaunchProbePath: String?
     public let writeRelaunchExpectationPath: String?
+    public let keymapFilePath: String?
+    public let inputLiveProbe: Bool
 
     public init(
         smokeExit: Bool = false,
@@ -39,7 +41,9 @@ public struct LaunchConfiguration: Sendable, Equatable {
         restoreSession: Bool = false,
         workspaceLiveProbe: Bool = false,
         workspaceRelaunchProbePath: String? = nil,
-        writeRelaunchExpectationPath: String? = nil
+        writeRelaunchExpectationPath: String? = nil,
+        keymapFilePath: String? = nil,
+        inputLiveProbe: Bool = false
     ) {
         self.smokeExit = smokeExit
         self.printLaunchMilliseconds = printLaunchMilliseconds
@@ -58,6 +62,8 @@ public struct LaunchConfiguration: Sendable, Equatable {
         self.workspaceLiveProbe = workspaceLiveProbe
         self.workspaceRelaunchProbePath = workspaceRelaunchProbePath
         self.writeRelaunchExpectationPath = writeRelaunchExpectationPath
+        self.keymapFilePath = keymapFilePath
+        self.inputLiveProbe = inputLiveProbe
     }
 
     public static func parse(arguments: [String]) -> LaunchConfiguration {
@@ -78,6 +84,8 @@ public struct LaunchConfiguration: Sendable, Equatable {
         var workspaceLiveProbe = false
         var workspaceRelaunchProbePath: String?
         var writeRelaunchExpectationPath: String?
+        var keymapFilePath: String?
+        var inputLiveProbe = false
 
         var index = 0
         while index < arguments.count {
@@ -102,6 +110,13 @@ public struct LaunchConfiguration: Sendable, Equatable {
                 restoreSession = true
             case "--workspace-live-probe":
                 workspaceLiveProbe = true
+            case "--input-live-probe":
+                inputLiveProbe = true
+            case "--keymap-file":
+                if index + 1 < arguments.count {
+                    index += 1
+                    keymapFilePath = arguments[index]
+                }
             case "--session-file":
                 if index + 1 < arguments.count {
                     index += 1
@@ -189,7 +204,9 @@ public struct LaunchConfiguration: Sendable, Equatable {
             restoreSession: restoreSession,
             workspaceLiveProbe: workspaceLiveProbe,
             workspaceRelaunchProbePath: workspaceRelaunchProbePath,
-            writeRelaunchExpectationPath: writeRelaunchExpectationPath
+            writeRelaunchExpectationPath: writeRelaunchExpectationPath,
+            keymapFilePath: keymapFilePath,
+            inputLiveProbe: inputLiveProbe
         )
     }
 }
@@ -208,10 +225,22 @@ private struct WorkspaceRelaunchExpectation: Codable, Sendable {
 }
 
 @MainActor
-final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
+private final class LiveProbePaletteFocusSource: GalleyPaletteFocusSource {
+    var isPaletteActive: Bool
+    weak var paletteWindow: NSWindow?
+
+    init(isPaletteActive: Bool, paletteWindow: NSWindow? = nil) {
+        self.isPaletteActive = isPaletteActive
+        self.paletteWindow = paletteWindow
+    }
+}
+
+@MainActor
+final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceValidations {
     private let configuration: LaunchConfiguration
     private let launchStart: ContinuousClock.Instant
     private var windowController: MainWindowController?
+    private var inputCoordinator: GalleyInputCoordinator?
     private var pendingOpenURL: URL?
     private var shouldPersistSessionOnTerminate = false
 
@@ -232,7 +261,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installMainMenu()
+        let keymapURL: URL
+        if let explicitKeymapPath = configuration.keymapFilePath {
+            let expanded = (explicitKeymapPath as NSString).expandingTildeInPath
+            keymapURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else {
+            keymapURL = KeymapOverrideLoader.defaultFileURL
+        }
+        let builtMainMenu = installMainMenu(keymapURL: keymapURL)
 
         let sessionStore: SessionStore
         if let explicitSessionPath = configuration.sessionFilePath {
@@ -247,10 +283,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         let isSmokeOnly = configuration.smokeExit
             && !configuration.workspaceLiveProbe
             && !isWorkspaceRelaunchProbe
+            && !configuration.inputLiveProbe
 
         shouldPersistSessionOnTerminate = !isSmokeOnly
             && !configuration.liveProbe
             && !configuration.chromeLiveProbe
+            && !configuration.inputLiveProbe
             && !isWorkspaceRelaunchProbe
             && (configuration.sessionFilePath != nil || configuration.holdSeconds == nil)
 
@@ -265,7 +303,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         let controller = MainWindowController(
             contentRect: MainWindowController.defaultWindowRect,
             initialMode: resolvedMode,
-            autoWatchFiles: !isSmokeOnly,
+            autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe,
             sessionStore: sessionStore
         )
         controller.onError = { [weak controller] error in
@@ -277,10 +315,40 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         }
         windowController = controller
 
+        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMainMenu)
+        coordinator.onOpenFile = { [weak self] in
+            self?.openFile(nil)
+        }
+        coordinator.onOpenFolder = { [weak self] in
+            self?.openFolder(nil)
+        }
+        coordinator.attach(to: controller)
+        inputCoordinator = coordinator
+
         guard let window = controller.window else {
             exit(1)
         }
         window.center()
+
+        if configuration.inputLiveProbe {
+            controller.showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
+            window.layoutIfNeeded()
+            let probeOK = runInputLiveProbe(
+                on: controller,
+                coordinator: coordinator,
+                usedExplicitKeymapFile: configuration.keymapFilePath != nil
+            )
+            coordinator.detach()
+            controller.shutdownWorkspaces()
+            if !probeOK {
+                exit(1)
+            }
+            DispatchQueue.main.async {
+                NSApplication.shared.terminate(nil)
+            }
+            return
+        }
 
         if configuration.workspaceLiveProbe {
             controller.showWindow(nil)
@@ -424,6 +492,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         if shouldPersistSessionOnTerminate {
             _ = try? windowController?.saveSession()
         }
+        inputCoordinator?.detach()
         windowController?.shutdownWorkspaces()
     }
 
@@ -431,7 +500,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
-    @objc private func openFilePanel(_ sender: Any?) {
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        guard let action = item.action else {
+            return false
+        }
+        return action == #selector(openFile(_:)) || action == #selector(openFolder(_:))
+    }
+
+    @objc func openFile(_ sender: Any?) {
         guard let controller = windowController, let window = controller.window else {
             return
         }
@@ -449,7 +525,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func openFolderPanel(_ sender: Any?) {
+    @objc func openFolder(_ sender: Any?) {
         guard let controller = windowController, let window = controller.window else {
             return
         }
@@ -482,144 +558,695 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func installMainMenu() {
-        let mainMenu = NSMenu()
+    private func installMainMenu(keymapURL: URL) -> BuiltMainMenu {
+        let built = MainMenuBuilder.loadAndBuild(keymapURL: keymapURL)
+        for diagnostic in built.diagnostics {
+            fputs("warning: \(MainMenuBuilder.formatDiagnostic(diagnostic))\n", stderr)
+        }
+        if !built.diagnostics.isEmpty {
+            fflush(stderr)
+        }
+        NSApplication.shared.mainMenu = built.mainMenu
+        return built
+    }
 
-        let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Galley")
-        appMenu.addItem(
-            withTitle: "Quit Galley",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        appMenuItem.submenu = appMenu
-        mainMenu.addItem(appMenuItem)
-
-        let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
-
-        let openFileItem = NSMenuItem(
-            title: "Open File…",
-            action: #selector(openFilePanel(_:)),
-            keyEquivalent: "o"
-        )
-        openFileItem.target = self
-        fileMenu.addItem(openFileItem)
-
-        let openFolderItem = NSMenuItem(
-            title: "Open Folder…",
-            action: #selector(openFolderPanel(_:)),
-            keyEquivalent: "O"
-        )
-        openFolderItem.keyEquivalentModifierMask = [.command, .shift]
-        openFolderItem.target = self
-        fileMenu.addItem(openFolderItem)
-
-        fileMenu.addItem(.separator())
-
-        let saveItem = NSMenuItem(
-            title: "Save",
-            action: #selector(MainWindowController.saveDocument(_:)),
-            keyEquivalent: "s"
-        )
-        fileMenu.addItem(saveItem)
-
-        fileMenuItem.submenu = fileMenu
-        mainMenu.addItem(fileMenuItem)
-
-        let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
-        redoItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(redoItem)
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editMenuItem.submenu = editMenu
-        mainMenu.addItem(editMenuItem)
-
-        let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
-
-        let toggleModeItem = NSMenuItem(
-            title: "Toggle View Mode",
-            action: #selector(MainWindowController.toggleViewMode(_:)),
-            keyEquivalent: "M"
-        )
-        toggleModeItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(toggleModeItem)
-
-        let toggleOutlineItem = NSMenuItem(
-            title: "Toggle Outline",
-            action: #selector(MainWindowController.toggleOutline(_:)),
-            keyEquivalent: "\\"
-        )
-        toggleOutlineItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(toggleOutlineItem)
-
-        viewMenuItem.submenu = viewMenu
-        mainMenu.addItem(viewMenuItem)
-
-        let workspaceMenuItem = NSMenuItem()
-        let workspaceMenu = NSMenu(title: "Workspace")
-
-        let prevWorkspaceItem = NSMenuItem(
-            title: "Previous Workspace",
-            action: #selector(MainWindowController.previousWorkspace(_:)),
-            keyEquivalent: "["
-        )
-        prevWorkspaceItem.keyEquivalentModifierMask = [.command, .shift]
-        workspaceMenu.addItem(prevWorkspaceItem)
-
-        let nextWorkspaceItem = NSMenuItem(
-            title: "Next Workspace",
-            action: #selector(MainWindowController.nextWorkspace(_:)),
-            keyEquivalent: "]"
-        )
-        nextWorkspaceItem.keyEquivalentModifierMask = [.command, .shift]
-        workspaceMenu.addItem(nextWorkspaceItem)
-
-        workspaceMenu.addItem(.separator())
-
-        let selectSelectors: [Selector] = [
-            #selector(MainWindowController.selectWorkspace1(_:)),
-            #selector(MainWindowController.selectWorkspace2(_:)),
-            #selector(MainWindowController.selectWorkspace3(_:)),
-            #selector(MainWindowController.selectWorkspace4(_:)),
-            #selector(MainWindowController.selectWorkspace5(_:)),
-            #selector(MainWindowController.selectWorkspace6(_:)),
-            #selector(MainWindowController.selectWorkspace7(_:)),
-            #selector(MainWindowController.selectWorkspace8(_:)),
-            #selector(MainWindowController.selectWorkspace9(_:))
-        ]
-        for (idx, selector) in selectSelectors.enumerated() {
-            let number = idx + 1
-            let item = NSMenuItem(
-                title: "Select Workspace \(number)",
-                action: selector,
-                keyEquivalent: "\(number)"
-            )
-            item.keyEquivalentModifierMask = [.command]
-            workspaceMenu.addItem(item)
+    private func runInputLiveProbe(
+        on controller: MainWindowController,
+        coordinator: GalleyInputCoordinator,
+        usedExplicitKeymapFile: Bool
+    ) -> Bool {
+        guard let window = controller.window else {
+            return false
         }
 
-        workspaceMenu.addItem(.separator())
+        let savedPasteboard = GalleyPasteboardSnapshot.capture(from: .general)
+        defer {
+            savedPasteboard.restore(to: .general)
+        }
 
-        let closeWorkspaceItem = NSMenuItem(
-            title: "Close Workspace",
-            action: #selector(MainWindowController.closeWorkspace(_:)),
-            keyEquivalent: "w"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-input-live-probe-\(UUID().uuidString)", isDirectory: true)
+        let worktreeDir = tempDir.appendingPathComponent("repo", isDirectory: true)
+        let docsDir = worktreeDir.appendingPathComponent("docs", isDirectory: true)
+        let archFileURL = docsDir.appendingPathComponent("arch.md")
+        let standaloneURL = tempDir.appendingPathComponent("standalone.md")
+
+        let richSelectionMarkdown = "Body with **bold text**, *italic text*, `inline_code`, and [Galley](https://example.com/galley)."
+        let archMarkdown = """
+        Preamble text above all headings.
+
+        # Architecture
+
+        Overview paragraph.
+
+        ## Layout
+
+        \(richSelectionMarkdown)
+        """
+        let standaloneMarkdown = """
+        Standalone preamble above headings.
+
+        # Section
+
+        Standalone body line.
+        """
+
+        do {
+            try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+            try Data(archMarkdown.utf8).write(to: archFileURL)
+            try Data(standaloneMarkdown.utf8).write(to: standaloneURL)
+        } catch {
+            fputs("error: failed to create input live probe fixture files: \(error)\n", stderr)
+            return false
+        }
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        do {
+            _ = try controller.openWorkspace(at: worktreeDir, initialFileURL: archFileURL)
+        } catch {
+            fputs("error: failed to open input live probe workspace: \(error)\n", stderr)
+            return false
+        }
+        window.makeFirstResponder(controller.editorController.textView)
+        window.layoutIfNeeded()
+        controller.editorController.layoutVisibleViewport()
+        window.displayIfNeeded()
+
+        var keymapOK = true
+        let probeBuiltMenu: BuiltMainMenu
+        let probeCoordinator: GalleyInputCoordinator
+        var temporaryProbeCoordinator: GalleyInputCoordinator?
+        if usedExplicitKeymapFile {
+            probeBuiltMenu = coordinator.builtMainMenu
+            probeCoordinator = coordinator
+            if case .loadedFile = probeBuiltMenu.loadSource {
+                keymapOK = true
+            } else {
+                keymapOK = false
+            }
+        } else {
+            let tempKeymapURL = tempDir.appendingPathComponent("keymap.json")
+            let sampleKeymap = """
+            {
+              "toggleViewMode": "Cmd+Shift+K",
+              "openQuickSwitcher": "Opt+3"
+            }
+            """
+            do {
+                try Data(sampleKeymap.utf8).write(to: tempKeymapURL)
+            } catch {
+                keymapOK = false
+            }
+            probeBuiltMenu = MainMenuBuilder.loadAndBuild(keymapURL: tempKeymapURL)
+            let tempCoord = GalleyInputCoordinator(builtMainMenu: probeBuiltMenu)
+            tempCoord.attach(to: controller, installEventMonitor: false)
+            temporaryProbeCoordinator = tempCoord
+            probeCoordinator = tempCoord
+        }
+
+        let remappedDescriptor = probeBuiltMenu.registry.allDescriptors.first(where: {
+            $0.id == .toggleViewMode && $0.effectiveChord != $0.defaultChord && $0.effectiveChord != nil
+        }) ?? probeBuiltMenu.registry.allDescriptors.first(where: {
+            $0.effectiveChord != $0.defaultChord && $0.effectiveChord != nil
+        })
+
+        if let remapped = remappedDescriptor,
+           let newChord = remapped.effectiveChord,
+           let menuItem = probeBuiltMenu.menuItem(for: remapped.id)
+        {
+            let menuDisplaysOverride = menuItem.keyEquivalent == newChord.menuKeyEquivalent
+                && menuItem.keyEquivalentModifierMask.intersection(KeyEventTranslator.relevantModifiers) == newChord.menuModifierMask
+            keymapOK = keymapOK && menuDisplaysOverride
+
+            let remappedEvent = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: newChord.appKitModifierMask,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: newChord.menuKeyEquivalent,
+                charactersIgnoringModifiers: newChord.menuKeyEquivalent,
+                isARepeat: false,
+                keyCode: 0
+            )
+            if let remappedEvent {
+                if remapped.id == .toggleViewMode {
+                    let modeBefore = controller.layoutState.mode
+                    let dispatched = probeCoordinator.dispatchKeyEvent(remappedEvent)
+                    let modeAfter = controller.layoutState.mode
+                    keymapOK = keymapOK && dispatched && modeAfter != modeBefore
+                    controller.setChromeMode(modeBefore)
+                } else if remapped.id == .toggleOutline {
+                    let visBefore = controller.layoutState.isOutlineVisibleForCurrentMode
+                    let dispatched = probeCoordinator.dispatchKeyEvent(remappedEvent)
+                    let visAfter = controller.layoutState.isOutlineVisibleForCurrentMode
+                    keymapOK = keymapOK && dispatched && visAfter != visBefore
+                    controller.setOutlineVisible(visBefore)
+                } else {
+                    var callbackFired = false
+                    if remapped.id == .openQuickSwitcher {
+                        probeCoordinator.onOpenQuickSwitcher = { callbackFired = true }
+                    } else if remapped.id == .openCommandPalette {
+                        probeCoordinator.onOpenCommandPalette = { callbackFired = true }
+                    }
+                    let dispatched = probeCoordinator.dispatchKeyEvent(remappedEvent)
+                    if remapped.id == .openQuickSwitcher || remapped.id == .openCommandPalette {
+                        keymapOK = keymapOK && dispatched && callbackFired
+                    } else {
+                        keymapOK = keymapOK && dispatched
+                    }
+                }
+            } else {
+                keymapOK = false
+            }
+
+            if let oldDefault = remapped.defaultChord,
+               probeBuiltMenu.registry.descriptor(forChord: oldDefault) == nil,
+               let oldEvent = NSEvent.keyEvent(
+                   with: .keyDown,
+                   location: .zero,
+                   modifierFlags: oldDefault.appKitModifierMask,
+                   timestamp: ProcessInfo.processInfo.systemUptime,
+                   windowNumber: window.windowNumber,
+                   context: nil,
+                   characters: oldDefault.menuKeyEquivalent,
+                   charactersIgnoringModifiers: oldDefault.menuKeyEquivalent,
+                   isARepeat: false,
+                   keyCode: 0
+               )
+            {
+                let routeDecision = probeCoordinator.router.route(event: oldEvent)
+                if case .consumeSupersededDefaultChord(let supersededId) = routeDecision,
+                   supersededId == remapped.id
+                {
+                    let modeBefore = controller.layoutState.mode
+                    let outlineBefore = controller.layoutState.isOutlineVisibleForCurrentMode
+                    let consumed = probeCoordinator.dispatchKeyEvent(oldEvent)
+                    keymapOK = keymapOK
+                        && consumed
+                        && controller.layoutState.mode == modeBefore
+                        && controller.layoutState.isOutlineVisibleForCurrentMode == outlineBefore
+                } else {
+                    keymapOK = false
+                }
+            }
+        } else {
+            keymapOK = false
+        }
+
+        let hasRejectedNonCmdInMain = probeBuiltMenu.diagnostics.contains {
+            if case .nonCommandChordRejected = $0.reason { return true }
+            return false
+        }
+        if !hasRejectedNonCmdInMain {
+            let rejectURL = tempDir.appendingPathComponent("reject-non-cmd.json")
+            try? Data(#"{"openQuickSwitcher":"Opt+3"}"#.utf8).write(to: rejectURL)
+            let rejectBuilt = MainMenuBuilder.loadAndBuild(keymapURL: rejectURL)
+            let rejected = rejectBuilt.diagnostics.contains {
+                if case .nonCommandChordRejected(let cmd, let raw) = $0.reason {
+                    return cmd == .openQuickSwitcher && raw == "Opt+3"
+                }
+                return false
+            }
+            keymapOK = keymapOK && rejected
+        }
+
+        if let tempCoord = temporaryProbeCoordinator {
+            tempCoord.detach()
+            coordinator.attach(to: controller)
+        }
+
+        _ = controller.openScratchDocument(text: "", title: "IME Probe", chromeMode: .monospaceWriter)
+        let imeTextView = controller.editorController.textView
+        window.makeFirstResponder(imeTextView)
+        window.layoutIfNeeded()
+
+        var imePassed = 0
+        var stolenKeys = 0
+
+        let internationalCases: [(chars: String, ign: String, mods: NSEvent.ModifierFlags, keyCode: UInt16)] = [
+            ("#", "3", [.option], 20),
+            ("[", "5", [.option], 23),
+            ("]", "6", [.option], 22),
+            ("|", "7", [.option], 26),
+            ("\\", "7", [.option, .shift], 26),
+            ("{", "8", [.option], 28),
+            ("}", "9", [.option], 25)
+        ]
+
+        for entry in internationalCases {
+            controller.editorController.loadDocument(text: "", stabilize: true)
+            window.makeFirstResponder(imeTextView)
+            guard let ev = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: entry.mods,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: entry.chars,
+                charactersIgnoringModifiers: entry.ign,
+                isARepeat: false,
+                keyCode: entry.keyCode
+            ) else {
+                continue
+            }
+            let decision = coordinator.router.route(event: ev)
+            let routerPass: Bool
+            if case .passThroughToTextInputContext = decision {
+                routerPass = true
+            } else {
+                routerPass = false
+            }
+            let monitorStolen = coordinator.dispatchKeyEvent(ev)
+            let viewStolen = imeTextView.performKeyEquivalent(with: ev)
+            if !routerPass || monitorStolen || viewStolen {
+                stolenKeys += 1
+                continue
+            }
+            let handled = imeTextView.inputContext?.handleEvent(ev) ?? false
+            if handled && imeTextView.galleyTextStorage.string == entry.chars {
+                imePassed += 1
+            }
+        }
+
+        let deadKeyCases: [(deadKey: String, mark: String, base: String, composed: String)] = [
+            ("e", "´", "e", "é"),
+            ("u", "¨", "u", "ü"),
+            ("i", "ˆ", "o", "ô"),
+            ("n", "˜", "n", "ñ"),
+            ("`", "`", "a", "à")
+        ]
+
+        for entry in deadKeyCases {
+            controller.editorController.loadDocument(text: "", stabilize: true)
+            window.makeFirstResponder(imeTextView)
+            guard let deadEvent = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.option],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: entry.deadKey,
+                isARepeat: false,
+                keyCode: 0
+            ),
+                  let vowelEvent = NSEvent.keyEvent(
+                      with: .keyDown,
+                      location: .zero,
+                      modifierFlags: [],
+                      timestamp: ProcessInfo.processInfo.systemUptime,
+                      windowNumber: window.windowNumber,
+                      context: nil,
+                      characters: entry.base,
+                      charactersIgnoringModifiers: entry.base,
+                      isARepeat: false,
+                      keyCode: 0
+                  )
+            else {
+                continue
+            }
+            let deadDecision = coordinator.router.route(event: deadEvent)
+            let vowelDecision = coordinator.router.route(event: vowelEvent)
+            let bothPass: Bool
+            if case .passThroughToTextInputContext = deadDecision,
+               case .passThroughToTextInputContext = vowelDecision
+            {
+                bothPass = true
+            } else {
+                bothPass = false
+            }
+            if !bothPass
+                || coordinator.dispatchKeyEvent(deadEvent)
+                || imeTextView.performKeyEquivalent(with: deadEvent)
+                || coordinator.dispatchKeyEvent(vowelEvent)
+                || imeTextView.performKeyEquivalent(with: vowelEvent)
+            {
+                stolenKeys += 1
+                continue
+            }
+            imeTextView.setMarkedText(
+                entry.mark,
+                selectedRange: NSRange(location: entry.mark.utf16.count, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            let hadMarked = imeTextView.hasMarkedText()
+            imeTextView.insertText(entry.composed, replacementRange: NSRange(location: NSNotFound, length: 0))
+            if hadMarked
+                && !imeTextView.hasMarkedText()
+                && imeTextView.galleyTextStorage.string == entry.composed
+                && imeTextView.hasEmptyRenderingAttributes()
+            {
+                imePassed += 1
+            }
+        }
+
+        let imeBackedURL = tempDir.appendingPathComponent("ime-probe.md")
+        try? Data("Prefix **bold** ".utf8).write(to: imeBackedURL)
+        _ = try? controller.openStandaloneFile(at: imeBackedURL, chromeMode: .monospaceWriter)
+        let imeBackedTextView = controller.editorController.textView
+        window.makeFirstResponder(imeBackedTextView)
+        controller.editorController.setSelection(NSRange(location: 0, length: 6))
+
+        let enabledBeforeMark = coordinator.validateCommandViaResponderChain(.copyMarkdown)
+            && coordinator.validateCommandViaResponderChain(.copyRenderedRichText)
+            && coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference)
+            && coordinator.validateCommandViaResponderChain(.saveDocument)
+
+        let backedEnd = imeBackedTextView.galleyTextStorage.length
+        imeBackedTextView.setSelectedRange(NSRange(location: backedEnd, length: 0))
+        imeBackedTextView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
         )
-        closeWorkspaceItem.keyEquivalentModifierMask = [.command]
-        workspaceMenu.addItem(closeWorkspaceItem)
 
-        workspaceMenuItem.submenu = workspaceMenu
-        mainMenu.addItem(workspaceMenuItem)
+        var markedCmdGuardsOK = enabledBeforeMark
+            && imeBackedTextView.hasMarkedText()
+            && !coordinator.validateCommandViaResponderChain(.copyMarkdown)
+            && !coordinator.validateCommandViaResponderChain(.copyRenderedRichText)
+            && !coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference)
+            && !coordinator.validateCommandViaResponderChain(.saveDocument)
+            && imeBackedTextView.performCopyMarkdown() == .blockedByMarkedText
+            && imeBackedTextView.performCopyRenderedRichText() == .blockedByMarkedText
+            && imeBackedTextView.performCopyPathAndHeadingReference() == .blockedByMarkedText
 
-        NSApplication.shared.mainMenu = mainMenu
+        let cutProbeItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        let pasteProbeItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        markedCmdGuardsOK = markedCmdGuardsOK
+            && !imeBackedTextView.validateUserInterfaceItem(cutProbeItem)
+            && !imeBackedTextView.validateUserInterfaceItem(pasteProbeItem)
+
+        let cjkEscape = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{001B}", charactersIgnoringModifiers: "\u{001B}",
+            isARepeat: false, keyCode: 53
+        )
+        let cjkReturn = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        )
+        let cjkArrows: [NSEvent] = [
+            ("\u{F702}", 123),
+            ("\u{F703}", 124),
+            ("\u{F700}", 126),
+            ("\u{F701}", 125)
+        ].compactMap { char, keyCode in
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: char, charactersIgnoringModifiers: char,
+                isARepeat: false, keyCode: keyCode
+            )
+        }
+
+        if let cjkEscape {
+            if case .passThroughToTextInputContext = coordinator.router.route(event: cjkEscape),
+               !coordinator.dispatchKeyEvent(cjkEscape),
+               !imeBackedTextView.performKeyEquivalent(with: cjkEscape)
+            {
+                imePassed += 1
+            } else {
+                stolenKeys += 1
+            }
+        }
+        if let cjkReturn {
+            if case .passThroughToTextInputContext = coordinator.router.route(event: cjkReturn),
+               !coordinator.dispatchKeyEvent(cjkReturn),
+               !imeBackedTextView.performKeyEquivalent(with: cjkReturn)
+            {
+                imePassed += 1
+            } else {
+                stolenKeys += 1
+            }
+        }
+        if cjkArrows.count == 4 {
+            let allArrowsPass = cjkArrows.allSatisfy { arrow in
+                if case .passThroughToTextInputContext = coordinator.router.route(event: arrow),
+                   !coordinator.dispatchKeyEvent(arrow),
+                   !imeBackedTextView.performKeyEquivalent(with: arrow)
+                {
+                    return true
+                }
+                stolenKeys += 1
+                return false
+            }
+            if allArrowsPass {
+                imePassed += 1
+            }
+        }
+
+        imeBackedTextView.insertText("漢字", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let committedOK = !imeBackedTextView.hasMarkedText()
+            && imeBackedTextView.galleyTextStorage.string == "Prefix **bold** 漢字"
+            && imeBackedTextView.hasEmptyRenderingAttributes()
+        imeBackedTextView.setMarkedText(
+            "仮",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        imeBackedTextView.unmarkText()
+        controller.editorController.setSelection(NSRange(location: 0, length: 6))
+        let reenabledAfterUnmark = coordinator.validateCommandViaResponderChain(.copyMarkdown)
+            && coordinator.validateCommandViaResponderChain(.saveDocument)
+        let unmarkCleanOK = committedOK
+            && reenabledAfterUnmark
+            && !imeBackedTextView.hasMarkedText()
+            && imeBackedTextView.hasEmptyRenderingAttributes()
+        let imeTK1 = imeTextView.willSwitchToNSLayoutManagerCount + imeBackedTextView.willSwitchToNSLayoutManagerCount
+        let imeUnsupported = imeTextView.unsupportedAttributeAddedCount + imeBackedTextView.unsupportedAttributeAddedCount
+        _ = try? controller.closeActiveWorkspace()
+        _ = try? controller.closeActiveWorkspace()
+
+        var clipboardMarkdownOK = false
+        var clipboardRichOK = false
+        var clipboardRefOK = false
+
+        if let worktreeSession = controller.workspaces.first(where: { $0.workspaceRootURL != nil }) {
+            _ = try? controller.selectWorkspace(id: worktreeSession.id)
+        }
+        let docTextView = controller.editorController.textView
+        window.makeFirstResponder(docTextView)
+        window.layoutIfNeeded()
+        controller.editorController.layoutVisibleViewport()
+
+        let docNSString = docTextView.galleyTextStorage.string as NSString
+        let bodyRange = docNSString.range(of: richSelectionMarkdown)
+        if bodyRange.location != NSNotFound {
+            controller.editorController.setSelection(bodyRange)
+
+            if let cmdCEvent = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "c", charactersIgnoringModifiers: "c",
+                isARepeat: false, keyCode: 8
+            ) {
+                _ = coordinator.dispatchKeyEvent(cmdCEvent)
+                clipboardMarkdownOK = NSPasteboard.general.string(forType: .string) == richSelectionMarkdown
+            }
+
+            if let cmdShiftCEvent = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "C", charactersIgnoringModifiers: "C",
+                isARepeat: false, keyCode: 8
+            ) {
+                _ = coordinator.dispatchKeyEvent(cmdShiftCEvent)
+                let htmlData = NSPasteboard.general.data(forType: .html)
+                let rtfData = NSPasteboard.general.data(forType: .rtf)
+                let plainText = NSPasteboard.general.string(forType: .string)
+
+                if let htmlData, let rtfData, let plainText,
+                   let htmlAttr = NSAttributedString(
+                       html: htmlData,
+                       options: [.characterEncoding: String.Encoding.utf8.rawValue],
+                       documentAttributes: nil
+                   ),
+                   let rtfAttr = NSAttributedString(rtf: rtfData, documentAttributes: nil)
+                {
+                    let htmlOK = Self.verifyRichAttributedString(htmlAttr)
+                    let rtfOK = Self.verifyRichAttributedString(rtfAttr)
+                    let plainOK = plainText == "Body with bold text, italic text, inline_code, and Galley."
+                        && !plainText.contains("**")
+                        && !plainText.contains("](https://")
+                    clipboardRichOK = htmlOK && rtfOK && plainOK
+                }
+            }
+
+            controller.editorController.setSelection(NSRange(location: bodyRange.location + 2, length: 0))
+            if let cmdShiftOptCEvent = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .shift, .option],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "Ç", charactersIgnoringModifiers: "C",
+                isARepeat: false, keyCode: 8
+            ) {
+                _ = coordinator.dispatchKeyEvent(cmdShiftOptCEvent)
+                let belowWorktree = NSPasteboard.general.string(forType: .string)
+
+                controller.editorController.setSelection(NSRange(location: 0, length: 0))
+                _ = coordinator.dispatchKeyEvent(cmdShiftOptCEvent)
+                let aboveWorktree = NSPasteboard.general.string(forType: .string)
+
+                var belowStandalone: String?
+                var aboveStandalone: String?
+                if (try? controller.openStandaloneFile(at: standaloneURL)) != nil {
+                    let standaloneTextView = controller.editorController.textView
+                    window.makeFirstResponder(standaloneTextView)
+                    let standaloneNS = standaloneTextView.galleyTextStorage.string as NSString
+                    let standaloneBody = standaloneNS.range(of: "Standalone body")
+                    if standaloneBody.location != NSNotFound {
+                        controller.editorController.setSelection(NSRange(location: standaloneBody.location, length: 0))
+                        _ = coordinator.dispatchKeyEvent(cmdShiftOptCEvent)
+                        belowStandalone = NSPasteboard.general.string(forType: .string)
+
+                        controller.editorController.setSelection(NSRange(location: 0, length: 0))
+                        _ = coordinator.dispatchKeyEvent(cmdShiftOptCEvent)
+                        aboveStandalone = NSPasteboard.general.string(forType: .string)
+                    }
+                    _ = try? controller.closeActiveWorkspace()
+                }
+
+                clipboardRefOK = belowWorktree == "docs/arch.md#layout"
+                    && aboveWorktree == "docs/arch.md"
+                    && belowStandalone == "standalone.md#section"
+                    && aboveStandalone == "standalone.md"
+            }
+        }
+
+        var parityMatches = 0
+        let parityTotal = CommandId.allCases.count * 4
+
+        if let worktreeSession = controller.workspaces.first(where: { $0.workspaceRootURL != nil }) {
+            _ = try? controller.selectWorkspace(id: worktreeSession.id)
+        }
+        controller.setChromeMode(.technicalIDE)
+        controller.setOutlineVisible(true)
+        let editorTextView = controller.editorController.textView
+        let editorLen = editorTextView.galleyTextStorage.length
+        if editorLen > 4 {
+            controller.editorController.setSelection(NSRange(location: 0, length: 4))
+        }
+        window.makeFirstResponder(editorTextView)
+        window.layoutIfNeeded()
+
+        func checkContextParity(expectedContext: FocusContext) {
+            guard coordinator.currentFocusContext() == expectedContext else {
+                return
+            }
+            let state = coordinator.currentRuntimeState()
+            for commandId in CommandId.allCases {
+                let actual = coordinator.validateCommandViaResponderChain(commandId)
+                var expected = coordinator.registry.isEnabled(commandId, in: state)
+                if commandId == .saveDocument {
+                    expected = expected && !state.hasMarkedText && controller.activeFileURL != nil
+                }
+                if actual == expected {
+                    parityMatches += 1
+                }
+            }
+        }
+
+        checkContextParity(expectedContext: .editor)
+
+        window.makeFirstResponder(controller.documentSymbolsView.tableView)
+        checkContextParity(expectedContext: .outline)
+
+        let palettePanel = NSPanel(
+            contentRect: NSRect(x: 200, y: 200, width: 420, height: 240),
+            styleMask: [.titled, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        palettePanel.isReleasedWhenClosed = false
+        let paletteGate = GalleyPaletteCommandGate(registry: coordinator.registry)
+        palettePanel.delegate = paletteGate
+        let paletteSource = LiveProbePaletteFocusSource(isPaletteActive: true, paletteWindow: palettePanel)
+        coordinator.paletteFocusSource = paletteSource
+        window.makeFirstResponder(editorTextView)
+        checkContextParity(expectedContext: .palette)
+        coordinator.paletteFocusSource = nil
+        palettePanel.delegate = nil
+        palettePanel.orderOut(nil)
+        palettePanel.close()
+
+        while let activeId = controller.activeWorkspaceId {
+            _ = try? controller.closeWorkspace(id: activeId)
+        }
+        checkContextParity(expectedContext: .emptyWorkspace)
+
+        let totalTK1 = imeTK1 + controller.editorController.textView.willSwitchToNSLayoutManagerCount
+        let totalUnsupported = imeUnsupported + controller.editorController.textView.unsupportedAttributeAddedCount
+
+        let allOK = keymapOK
+            && imePassed == 15
+            && stolenKeys == 0
+            && markedCmdGuardsOK
+            && unmarkCleanOK
+            && clipboardMarkdownOK
+            && clipboardRichOK
+            && clipboardRefOK
+            && parityMatches == parityTotal
+            && totalTK1 == 0
+            && totalUnsupported == 0
+
+        print(
+            String(
+                format: "input_live_probe_summary keymap_ok=%@ ime_cases=%d/15 stolen_keys=%d marked_guards_ok=%@ unmark_clean_ok=%@ clipboard_md_ok=%@ clipboard_rich_ok=%@ clipboard_ref_ok=%@ focus_parity=%d/%d tk1=%d unsupported=%d ok=%@",
+                keymapOK ? "true" : "false",
+                imePassed,
+                stolenKeys,
+                markedCmdGuardsOK ? "true" : "false",
+                unmarkCleanOK ? "true" : "false",
+                clipboardMarkdownOK ? "true" : "false",
+                clipboardRichOK ? "true" : "false",
+                clipboardRefOK ? "true" : "false",
+                parityMatches,
+                parityTotal,
+                totalTK1,
+                totalUnsupported,
+                allOK ? "true" : "false"
+            )
+        )
+        fflush(stdout)
+        return allOK
+    }
+
+    private static func verifyRichAttributedString(_ attributed: NSAttributedString) -> Bool {
+        let fullText = attributed.string as NSString
+        let boldRange = fullText.range(of: "bold text")
+        let italicRange = fullText.range(of: "italic text")
+        let linkRange = fullText.range(of: "Galley")
+        guard boldRange.location != NSNotFound,
+              italicRange.location != NSNotFound,
+              linkRange.location != NSNotFound
+        else {
+            return false
+        }
+
+        let boldFont = attributed.attribute(.font, at: boldRange.location, effectiveRange: nil) as? NSFont
+        let italicFont = attributed.attribute(.font, at: italicRange.location, effectiveRange: nil) as? NSFont
+        let hasBold = boldFont.map { NSFontManager.shared.traits(of: $0).contains(.boldFontMask) } ?? false
+        let hasItalic = italicFont.map { NSFontManager.shared.traits(of: $0).contains(.italicFontMask) } ?? false
+
+        let rawLink = attributed.attribute(.link, at: linkRange.location, effectiveRange: nil)
+        let linkString: String?
+        if let url = rawLink as? URL {
+            linkString = url.absoluteString
+        } else if let str = rawLink as? String {
+            linkString = str
+        } else {
+            linkString = nil
+        }
+
+        return hasBold && hasItalic && linkString == "https://example.com/galley"
     }
 
     private func applyRequestedSelection(on controller: MainWindowController) {
