@@ -1,6 +1,6 @@
 # Galley v1.1 implementation plan
 
-This plan turns [docs/v1.1/SPEC.md](SPEC.md) into 8 small, verifiable pull requests (`PR-17` through `PR-24`) for `/Users/viktorsm/projects/galley` on branch `main`, starting from the v1.0 baseline (`PR-01` through `PR-16`). Each pull request delivers one cohesive change with explicit dependencies, allowed file paths, an observable result, and three verification gates (unit, live, and performance).
+This plan turns [docs/v1.1/SPEC.md](SPEC.md) into 8 small, verifiable pull requests (`PR-17` through `PR-24`) for `viktorsmakreckis/galley` on branch `main`, starting from the v1.0 baseline (`PR-01` through `PR-16`). Each pull request delivers one cohesive change with explicit dependencies, allowed file paths, an observable result, and three verification gates (unit, live, and performance).
 
 Do not write code from this plan until the operator approves execution.
 
