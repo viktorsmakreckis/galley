@@ -813,4 +813,63 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(controller.editorController.textView.galleyTextStorage.string, updatedDiskText)
         XCTAssertFalse(controller.isDocumentDirty)
     }
+
+    func testRestoreSessionMountsRecycledEditorAndGutterIntoWindowHierarchy() throws {
+        let sessionDir = try makeTempDirectory(prefix: "galley-restore-mount-session")
+        let store = SessionStore(fileURL: sessionDir.appendingPathComponent("session.json"))
+
+        let workspaceDir = try makeTempDirectory(prefix: "galley-restore-mount-ws")
+        let readmeURL = workspaceDir.appendingPathComponent("README.md")
+        try "# Restored\n\nBody with **bold** and `code`.\n".write(
+            to: readmeURL,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let controller1 = try makeWindowController(sessionStore: store)
+        let opened = try controller1.openWorkspace(at: workspaceDir)
+        _ = try controller1.saveSession()
+
+        let controller2 = try makeWindowController(sessionStore: store)
+        let window2 = try XCTUnwrap(controller2.window)
+        let outcome = try controller2.restoreSession()
+
+        XCTAssertEqual(outcome.activeWorkspaceId, opened.id)
+        XCTAssertNotNil(controller2.editorController.scrollView.superview)
+        XCTAssertTrue(controller2.editorController.textView.window === window2)
+        XCTAssertNotNil(controller2.lineNumberGutterView.superview)
+    }
+
+    func testCloseLastWorkspaceAndReopenMountsRecycledEditorAndGutter() throws {
+        let controller = try makeWindowController()
+        let window = try XCTUnwrap(controller.window)
+
+        let dir1 = try makeTempDirectory(prefix: "galley-close-last-1")
+        try "# First\n\nBody.\n".write(
+            to: dir1.appendingPathComponent("README.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let dir2 = try makeTempDirectory(prefix: "galley-close-last-2")
+        try "# Second\n\nBody.\n".write(
+            to: dir2.appendingPathComponent("README.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        _ = try controller.openWorkspace(at: dir1)
+        _ = try controller.closeActiveWorkspace()
+
+        XCTAssertTrue(controller.workspaces.isEmpty)
+        XCTAssertNotNil(controller.editorController.scrollView.superview)
+        XCTAssertTrue(controller.editorController.textView.window === window)
+        XCTAssertNotNil(controller.lineNumberGutterView.superview)
+
+        _ = try controller.openWorkspace(at: dir2)
+
+        XCTAssertEqual(controller.workspaces.count, 1)
+        XCTAssertNotNil(controller.editorController.scrollView.superview)
+        XCTAssertTrue(controller.editorController.textView.window === window)
+        XCTAssertNotNil(controller.lineNumberGutterView.superview)
+    }
 }
