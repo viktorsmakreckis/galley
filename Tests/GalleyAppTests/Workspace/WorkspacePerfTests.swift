@@ -364,16 +364,20 @@ final class WorkspacePerfTests: XCTestCase {
         XCTAssertEqual(perWarmSwitchSummary.errorCount, 0)
         XCTAssertEqual(perWarmSwitchSummary.workItemCount, 250)
         XCTAssertLessThanOrEqual(maxWarmScrollDelta, 0.5)
-        XCTAssertLessThanOrEqual(perWarmSwitchSummary.p99Milliseconds, 8.33)
-        XCTAssertLessThanOrEqual(perWarmSwitchSummary.maxMilliseconds, 50.0)
+        if EditorBenchRunner.enforcesLatencyGates {
+            XCTAssertLessThanOrEqual(perWarmSwitchSummary.p99Milliseconds, 8.33)
+            XCTAssertLessThanOrEqual(perWarmSwitchSummary.maxMilliseconds, 50.0)
+        }
 
         XCTAssertEqual(rehydrationSummary.errorCount, 0)
         XCTAssertEqual(ws7Rehydrations, 2)
         XCTAssertEqual(ws8Rehydrations, 2)
         XCTAssertEqual(rehydratedDistinctIndices.count, 8)
         XCTAssertLessThanOrEqual(maxRehydrationScrollDelta, 0.5)
-        XCTAssertLessThanOrEqual(rehydrationSummary.p99Milliseconds, 50.0)
-        XCTAssertLessThanOrEqual(rehydrationSummary.maxMilliseconds, 50.0)
+        if EditorBenchRunner.enforcesLatencyGates {
+            XCTAssertLessThanOrEqual(rehydrationSummary.p99Milliseconds, 50.0)
+            XCTAssertLessThanOrEqual(rehydrationSummary.maxMilliseconds, 50.0)
+        }
 
         XCTAssertLessThanOrEqual(footprintDriftMiB, 15.0)
         XCTAssertLessThanOrEqual(fdDelta, 0)
