@@ -48,7 +48,24 @@ public final class EditorDocumentState {
     public private(set) var activeSelection: UTF16Range?
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
     public private(set) var currentPlan: ConcealmentPlan
+    public var tableContainerWidth: CGFloat = 640 {
+        didSet {
+            if abs(tableContainerWidth - lastCachedTableContainerWidth) >= 0.5 {
+                lastCachedTableContainerWidth = tableContainerWidth
+                pipeTableLayoutCache.removeAll(keepingCapacity: true)
+            }
+        }
+    }
 
+    private struct PipeTableLayoutCacheKey: Hashable {
+        let tableFullRange: UTF16Range
+        let chromeMode: EditorChromeMode
+        let roundedContainerWidth: Int
+        let blockquoteDepth: Int
+    }
+
+    private var lastCachedTableContainerWidth: CGFloat = 640
+    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: PipeTableLayoutSnapshot] = [:]
     private var cachedFullAccessibilityProjection: StrippedProseProjection?
     private var cachedFullAccessibilitySelection: UTF16Range?
     private var cachedFullAccessibilityChromeMode: EditorChromeMode?
@@ -235,6 +252,39 @@ public final class EditorDocumentState {
             }
         }
 
+        if !oldPlan.pipeTables.isEmpty || !newPlan.pipeTables.isEmpty {
+            var oldActiveRows: [DocumentLineIndex: PipeTableRowDescriptor] = [:]
+            for table in oldPlan.pipeTables {
+                for row in table.rows where row.isActive {
+                    oldActiveRows[row.line] = row
+                }
+            }
+            var newActiveRows: [DocumentLineIndex: PipeTableRowDescriptor] = [:]
+            for table in newPlan.pipeTables {
+                for row in table.rows where row.isActive {
+                    newActiveRows[row.line] = row
+                }
+            }
+            for (line, oldRow) in oldActiveRows where newActiveRows[line] == nil {
+                dirtyUTF16Ranges.append(oldRow.range)
+                if oldRow.kind == .delimiter,
+                   let nextLine = DocumentLineIndex(exact: line.rawValue + 1),
+                   let nextRange = engine.bridge.lineUTF16Range(for: nextLine)
+                {
+                    dirtyUTF16Ranges.append(nextRange)
+                }
+            }
+            for (line, newRow) in newActiveRows where oldActiveRows[line] == nil {
+                dirtyUTF16Ranges.append(newRow.range)
+                if newRow.kind == .delimiter,
+                   let nextLine = DocumentLineIndex(exact: line.rawValue + 1),
+                   let nextRange = engine.bridge.lineUTF16Range(for: nextLine)
+                {
+                    dirtyUTF16Ranges.append(nextRange)
+                }
+            }
+        }
+
         return coalescedParagraphNSRanges(for: dirtyUTF16Ranges)
     }
 
@@ -370,6 +420,167 @@ public final class EditorDocumentState {
             }
         }
 
+        if !oldPlan.pipeTables.isEmpty || !newPlan.pipeTables.isEmpty {
+            let newPipeTables = Set(newPlan.pipeTables)
+            var shiftedOldPipeTables: Set<PipeTableDescriptor> = []
+            shiftedOldPipeTables.reserveCapacity(oldPlan.pipeTables.count)
+            for oldTable in oldPlan.pipeTables {
+                if let shifted = shift(oldTable, past: safeOldRange, delta: deltaUTF16) {
+                    shiftedOldPipeTables.insert(shifted)
+                    if !newPipeTables.contains(shifted),
+                       let clipped = clip(shifted.fullRange, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                } else if let remapped = remapRange(oldTable.fullRange, past: safeOldRange, delta: deltaUTF16),
+                          let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+            for newTable in newPlan.pipeTables where !shiftedOldPipeTables.contains(newTable) {
+                if let clipped = clip(newTable.fullRange, to: newPlan.viewportUTF16Range) {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+        }
+
+        if oldPlan.frontmatter != nil || newPlan.frontmatter != nil {
+            var shiftedOldFrontmatter: FrontmatterDescriptor?
+            if let oldFM = oldPlan.frontmatter {
+                if let shifted = shift(oldFM, past: safeOldRange, delta: deltaUTF16) {
+                    shiftedOldFrontmatter = shifted
+                    if shifted != newPlan.frontmatter,
+                       let clipped = clip(shifted.fullRange, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                } else if let remapped = remapRange(oldFM.fullRange, past: safeOldRange, delta: deltaUTF16),
+                          let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+            if let newFM = newPlan.frontmatter, newFM != shiftedOldFrontmatter {
+                if let clipped = clip(newFM.fullRange, to: newPlan.viewportUTF16Range) {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+        }
+
+        if !oldPlan.listItems.isEmpty || !newPlan.listItems.isEmpty {
+            let newListKeys = Set(newPlan.listItems.map(ListItemDiffKey.init))
+            var shiftedOldListKeys: Set<ListItemDiffKey> = []
+            shiftedOldListKeys.reserveCapacity(oldPlan.listItems.count)
+            for oldItem in oldPlan.listItems {
+                if let shiftedPrefix = shift(oldItem.prefixRange, past: safeOldRange, delta: deltaUTF16),
+                   let shiftedMarker = shift(oldItem.markerRange, past: safeOldRange, delta: deltaUTF16)
+                {
+                    let key = ListItemDiffKey(
+                        depth: oldItem.depth,
+                        markerKind: oldItem.markerKind,
+                        markerRange: shiftedMarker,
+                        prefixRange: shiftedPrefix,
+                        isMarkerRevealed: oldItem.isMarkerRevealed,
+                        hasTaskCheckbox: oldItem.hasTaskCheckbox
+                    )
+                    shiftedOldListKeys.insert(key)
+                    if !newListKeys.contains(key),
+                       let clipped = clip(shiftedPrefix, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                } else if let remapped = remapRange(oldItem.prefixRange, past: safeOldRange, delta: deltaUTF16),
+                          let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+            for newItem in newPlan.listItems {
+                let key = ListItemDiffKey(newItem)
+                if !shiftedOldListKeys.contains(key) {
+                    if let clipped = clip(newItem.prefixRange, to: newPlan.viewportUTF16Range) {
+                        extraDirtyRanges.append(clipped)
+                    }
+                }
+            }
+        }
+
+        if !oldPlan.taskCheckboxes.isEmpty || !newPlan.taskCheckboxes.isEmpty {
+            let newTaskKeys = Set(newPlan.taskCheckboxes.map(TaskCheckboxDiffKey.init))
+            var shiftedOldTaskKeys: Set<TaskCheckboxDiffKey> = []
+            shiftedOldTaskKeys.reserveCapacity(oldPlan.taskCheckboxes.count)
+            for oldTask in oldPlan.taskCheckboxes {
+                if let shifted = shift(TaskCheckboxDiffKey(oldTask), past: safeOldRange, delta: deltaUTF16) {
+                    shiftedOldTaskKeys.insert(shifted)
+                    if !newTaskKeys.contains(shifted) {
+                        if let clipped = clip(shifted.markerPrefixRange, to: newPlan.viewportUTF16Range) {
+                            extraDirtyRanges.append(clipped)
+                        }
+                        if let textRange = shifted.itemTextRange,
+                           let clipped = clip(textRange, to: newPlan.viewportUTF16Range)
+                        {
+                            extraDirtyRanges.append(clipped)
+                        }
+                    }
+                } else {
+                    if let remapped = remapRange(oldTask.markerPrefixRange, past: safeOldRange, delta: deltaUTF16),
+                       let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                    if let textRange = oldTask.itemTextRange,
+                       let remapped = remapRange(textRange, past: safeOldRange, delta: deltaUTF16),
+                       let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                }
+            }
+            for newTask in newPlan.taskCheckboxes {
+                let key = TaskCheckboxDiffKey(newTask)
+                if !shiftedOldTaskKeys.contains(key) {
+                    if let clipped = clip(newTask.markerPrefixRange, to: newPlan.viewportUTF16Range) {
+                        extraDirtyRanges.append(clipped)
+                    }
+                    if let textRange = newTask.itemTextRange,
+                       let clipped = clip(textRange, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                }
+            }
+        }
+
+        if !oldPlan.thematicBreaks.isEmpty || !newPlan.thematicBreaks.isEmpty {
+            let newBreakKeys = Set(newPlan.thematicBreaks.map(ThematicBreakDiffKey.init))
+            var shiftedOldBreakKeys: Set<ThematicBreakDiffKey> = []
+            shiftedOldBreakKeys.reserveCapacity(oldPlan.thematicBreaks.count)
+            for oldBreak in oldPlan.thematicBreaks {
+                if let shiftedRange = shift(oldBreak.range, past: safeOldRange, delta: deltaUTF16) {
+                    let key = ThematicBreakDiffKey(range: shiftedRange, isRevealed: oldBreak.isRevealed)
+                    shiftedOldBreakKeys.insert(key)
+                    if !newBreakKeys.contains(key),
+                       let clipped = clip(shiftedRange, to: newPlan.viewportUTF16Range)
+                    {
+                        extraDirtyRanges.append(clipped)
+                    }
+                } else if let remapped = remapRange(oldBreak.range, past: safeOldRange, delta: deltaUTF16),
+                          let clipped = clip(remapped, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+            for newBreak in newPlan.thematicBreaks {
+                let key = ThematicBreakDiffKey(newBreak)
+                if !shiftedOldBreakKeys.contains(key),
+                   let clipped = clip(newBreak.range, to: newPlan.viewportUTF16Range)
+                {
+                    extraDirtyRanges.append(clipped)
+                }
+            }
+        }
+
         let oldBlockSemanticSpans = oldPlan.semanticSpans.filter { Self.isBlockStructuralSemanticSpan($0.kind) }
         let newBlockSemanticSpans = newPlan.semanticSpans.filter { Self.isBlockStructuralSemanticSpan($0.kind) }
         let newBlockSemanticSet = Set(newBlockSemanticSpans)
@@ -453,19 +664,219 @@ public final class EditorDocumentState {
             }
         }
 
-        let fencedCodeChrome = resolveFencedCodeChrome(
+        let blockSurface = resolveBlockSurface(
             paragraphLine: paragraphLine,
-            in: plan
+            in: plan,
+            theme: theme,
+            containerWidth: containerWidth,
+            blockquoteDepth: blockquoteDepth
         )
+
+        let isHeadingMarker: Bool
+        if case .heading = primaryMarker?.kind {
+            isHeadingMarker = true
+        } else {
+            isHeadingMarker = false
+        }
+
+        let listOrnament: ListLineOrnament?
+        if blockSurface == nil && !isHeadingMarker {
+            listOrnament = resolveListOrnament(paragraphLine: paragraphLine, in: plan)
+        } else {
+            listOrnament = nil
+        }
 
         return GalleyFragmentDecoration(
             hangingMarker: primaryMarker,
             isActiveLine: isActiveLine,
             blockquoteDepth: blockquoteDepth,
-            fencedCodeChrome: fencedCodeChrome,
+            blockSurface: blockSurface,
+            listOrnament: listOrnament,
             theme: theme,
             containerWidth: containerWidth
         )
+    }
+
+    public func pipeTableRowRenderModel(
+        forLine line: DocumentLineIndex,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
+    ) -> PipeTableRowRenderModel? {
+        if !viewportLineRange.contains(line),
+           let lineRange = engine.bridge.lineUTF16Range(for: line)
+        {
+            _ = plan(covering: lineRange)
+        }
+        let activePlan = currentPlan
+        guard !activePlan.pipeTables.isEmpty else {
+            return nil
+        }
+
+        for table in activePlan.pipeTables {
+            let tableStartLine = engine.bridge.lineIndex(for: table.fullRange.lowerBound) ?? .zero
+            let tableLastOffset = table.fullRange.isEmpty
+                ? table.fullRange.lowerBound
+                : (table.fullRange.upperBound.advanced(by: -1) ?? table.fullRange.lowerBound)
+            let tableEndLine = engine.bridge.lineIndex(for: tableLastOffset) ?? tableStartLine
+
+            if line < tableStartLine {
+                break
+            }
+            guard line <= tableEndLine else {
+                continue
+            }
+            return pipeTableRowRenderModel(
+                forTable: table,
+                line: line,
+                in: activePlan,
+                theme: theme,
+                containerWidth: containerWidth,
+                blockquoteDepth: blockquoteDepth
+            )
+        }
+        return nil
+    }
+
+    private func pipeTableRowRenderModel(
+        forTable table: PipeTableDescriptor,
+        line: DocumentLineIndex,
+        in plan: ConcealmentPlan,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
+    ) -> PipeTableRowRenderModel? {
+        let clampedDepth = max(0, blockquoteDepth)
+        let key = PipeTableLayoutCacheKey(
+            tableFullRange: table.fullRange,
+            chromeMode: theme.chromeMode,
+            roundedContainerWidth: Int(floor(containerWidth)),
+            blockquoteDepth: clampedDepth
+        )
+        if let cached = pipeTableLayoutCache[key] {
+            return cached.rowsByLine[line]
+        }
+        let snapshot = PipeTableLayoutEngine.buildSnapshot(
+            table: table,
+            plan: plan,
+            engine: engine,
+            theme: theme,
+            containerWidth: containerWidth,
+            blockquoteDepth: clampedDepth
+        )
+        pipeTableLayoutCache[key] = snapshot
+        return snapshot.rowsByLine[line]
+    }
+
+    private func resolveBlockSurface(
+        paragraphLine: DocumentLineIndex,
+        in plan: ConcealmentPlan,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
+    ) -> BlockSurfaceChrome? {
+        if let frontmatter = plan.frontmatter {
+            let fmStartLine = engine.bridge.lineIndex(for: frontmatter.fullRange.lowerBound) ?? .zero
+            let fmLastOffset = frontmatter.fullRange.isEmpty
+                ? frontmatter.fullRange.lowerBound
+                : (frontmatter.fullRange.upperBound.advanced(by: -1) ?? frontmatter.fullRange.lowerBound)
+            let fmEndLine = engine.bridge.lineIndex(for: fmLastOffset) ?? fmStartLine
+            if paragraphLine >= fmStartLine && paragraphLine <= fmEndLine {
+                let position = Self.edgePosition(
+                    line: paragraphLine,
+                    firstLine: fmStartLine,
+                    lastLine: fmEndLine
+                )
+                return .frontmatter(position: position, kind: frontmatter.kind)
+            }
+        }
+
+        if let fenced = resolveFencedCodeChrome(paragraphLine: paragraphLine, in: plan) {
+            return .fencedCode(fenced)
+        }
+
+        for table in plan.pipeTables {
+            let tableStartLine = engine.bridge.lineIndex(for: table.fullRange.lowerBound) ?? .zero
+            let tableLastOffset = table.fullRange.isEmpty
+                ? table.fullRange.lowerBound
+                : (table.fullRange.upperBound.advanced(by: -1) ?? table.fullRange.lowerBound)
+            let tableEndLine = engine.bridge.lineIndex(for: tableLastOffset) ?? tableStartLine
+
+            if paragraphLine < tableStartLine {
+                break
+            }
+            guard paragraphLine <= tableEndLine else {
+                continue
+            }
+
+            if let rowModel = pipeTableRowRenderModel(
+                forTable: table,
+                line: paragraphLine,
+                in: plan,
+                theme: theme,
+                containerWidth: containerWidth,
+                blockquoteDepth: blockquoteDepth
+            ) {
+                return .pipeTable(rowModel)
+            }
+            return nil
+        }
+
+        for thematicBreak in plan.thematicBreaks {
+            if thematicBreak.line > paragraphLine {
+                break
+            }
+            if thematicBreak.line == paragraphLine {
+                return thematicBreak.isRevealed ? nil : .thematicBreak
+            }
+        }
+
+        return nil
+    }
+
+    private func resolveListOrnament(
+        paragraphLine: DocumentLineIndex,
+        in plan: ConcealmentPlan
+    ) -> ListLineOrnament? {
+        var matchingTask: TaskCheckboxDescriptor?
+        for task in plan.taskCheckboxes {
+            if task.line > paragraphLine {
+                break
+            }
+            if task.line == paragraphLine {
+                matchingTask = task
+            }
+        }
+        if let task = matchingTask {
+            guard !task.isRevealed else {
+                return nil
+            }
+            return .taskCheckbox(
+                depth: task.depth,
+                isChecked: task.isChecked,
+                bracketRange: task.bracketRange,
+                orderedPrefixColumns: task.orderedPrefixColumnCount
+            )
+        }
+
+        var matchingItem: ListItemDescriptor?
+        for item in plan.listItems {
+            if item.line > paragraphLine {
+                break
+            }
+            if item.line == paragraphLine {
+                matchingItem = item
+            }
+        }
+        if let item = matchingItem,
+           !item.hasTaskCheckbox,
+           !item.isMarkerRevealed,
+           case .unordered(let bullet) = item.markerKind
+        {
+            return .unorderedBullet(depth: item.depth, bullet: bullet)
+        }
+
+        return nil
     }
 
     private func resolveFencedCodeChrome(
@@ -531,6 +942,7 @@ public final class EditorDocumentState {
     }
 
     private func rebuildCurrentPlan() {
+        pipeTableLayoutCache.removeAll(keepingCapacity: true)
         currentPlan = ConcealmentPlan.build(
             engine: engine,
             lineRange: viewportLineRange,
@@ -746,9 +1158,244 @@ public final class EditorDocumentState {
         return UTF16Range(lowerBound: low, upperBound: high)
     }
 
+    private struct ListItemDiffKey: Hashable {
+        let depth: Int
+        let markerKind: ListMarkerKind
+        let markerRange: UTF16Range
+        let prefixRange: UTF16Range
+        let isMarkerRevealed: Bool
+        let hasTaskCheckbox: Bool
+
+        init(
+            depth: Int,
+            markerKind: ListMarkerKind,
+            markerRange: UTF16Range,
+            prefixRange: UTF16Range,
+            isMarkerRevealed: Bool,
+            hasTaskCheckbox: Bool
+        ) {
+            self.depth = depth
+            self.markerKind = markerKind
+            self.markerRange = markerRange
+            self.prefixRange = prefixRange
+            self.isMarkerRevealed = isMarkerRevealed
+            self.hasTaskCheckbox = hasTaskCheckbox
+        }
+
+        init(_ descriptor: ListItemDescriptor) {
+            self.depth = descriptor.depth
+            self.markerKind = descriptor.markerKind
+            self.markerRange = descriptor.markerRange
+            self.prefixRange = descriptor.prefixRange
+            self.isMarkerRevealed = descriptor.isMarkerRevealed
+            self.hasTaskCheckbox = descriptor.hasTaskCheckbox
+        }
+    }
+
+    private struct TaskCheckboxDiffKey: Hashable {
+        let depth: Int
+        let isChecked: Bool
+        let bracketRange: UTF16Range
+        let markerPrefixRange: UTF16Range
+        let itemTextRange: UTF16Range?
+        let isRevealed: Bool
+        let isOrderedList: Bool
+        let orderedPrefixColumnCount: Int
+
+        init(
+            depth: Int,
+            isChecked: Bool,
+            bracketRange: UTF16Range,
+            markerPrefixRange: UTF16Range,
+            itemTextRange: UTF16Range?,
+            isRevealed: Bool,
+            isOrderedList: Bool,
+            orderedPrefixColumnCount: Int
+        ) {
+            self.depth = depth
+            self.isChecked = isChecked
+            self.bracketRange = bracketRange
+            self.markerPrefixRange = markerPrefixRange
+            self.itemTextRange = itemTextRange
+            self.isRevealed = isRevealed
+            self.isOrderedList = isOrderedList
+            self.orderedPrefixColumnCount = orderedPrefixColumnCount
+        }
+
+        init(_ descriptor: TaskCheckboxDescriptor) {
+            self.depth = descriptor.depth
+            self.isChecked = descriptor.isChecked
+            self.bracketRange = descriptor.bracketRange
+            self.markerPrefixRange = descriptor.markerPrefixRange
+            self.itemTextRange = descriptor.itemTextRange
+            self.isRevealed = descriptor.isRevealed
+            self.isOrderedList = descriptor.isOrderedList
+            self.orderedPrefixColumnCount = descriptor.orderedPrefixColumnCount
+        }
+    }
+
+    private struct ThematicBreakDiffKey: Hashable {
+        let range: UTF16Range
+        let isRevealed: Bool
+
+        init(range: UTF16Range, isRevealed: Bool) {
+            self.range = range
+            self.isRevealed = isRevealed
+        }
+
+        init(_ descriptor: ThematicBreakDescriptor) {
+            self.range = descriptor.range
+            self.isRevealed = descriptor.isRevealed
+        }
+    }
+
+    private func shift(
+        _ table: PipeTableDescriptor,
+        past editRange: UTF16Range,
+        delta: Int
+    ) -> PipeTableDescriptor? {
+        guard let fullRange = shift(table.fullRange, past: editRange, delta: delta),
+              let headerRowRange = shift(table.headerRowRange, past: editRange, delta: delta)
+        else {
+            return nil
+        }
+
+        let delimiterRowRange: UTF16Range?
+        if let oldDelimiter = table.delimiterRowRange {
+            guard let shiftedDelimiter = shift(oldDelimiter, past: editRange, delta: delta) else {
+                return nil
+            }
+            delimiterRowRange = shiftedDelimiter
+        } else {
+            delimiterRowRange = nil
+        }
+
+        var shiftedPipes: [UTF16Range] = []
+        shiftedPipes.reserveCapacity(table.pipeDelimiterRanges.count)
+        for pipe in table.pipeDelimiterRanges {
+            guard let shiftedPipe = shift(pipe, past: editRange, delta: delta) else {
+                return nil
+            }
+            shiftedPipes.append(shiftedPipe)
+        }
+
+        var shiftedRows: [PipeTableRowDescriptor] = []
+        shiftedRows.reserveCapacity(table.rows.count)
+        for row in table.rows {
+            guard let shiftedRowRange = shift(row.range, past: editRange, delta: delta) else {
+                return nil
+            }
+            var shiftedCells: [PipeTableCellDescriptor] = []
+            shiftedCells.reserveCapacity(row.cells.count)
+            for cell in row.cells {
+                guard let shiftedRaw = shift(cell.rawRange, past: editRange, delta: delta),
+                      let shiftedContent = shift(cell.contentRange, past: editRange, delta: delta)
+                else {
+                    return nil
+                }
+                shiftedCells.append(
+                    PipeTableCellDescriptor(rawRange: shiftedRaw, contentRange: shiftedContent)
+                )
+            }
+            shiftedRows.append(
+                PipeTableRowDescriptor(
+                    line: row.line,
+                    kind: row.kind,
+                    range: shiftedRowRange,
+                    cells: shiftedCells,
+                    isActive: row.isActive
+                )
+            )
+        }
+
+        return PipeTableDescriptor(
+            fullRange: fullRange,
+            headerRowRange: headerRowRange,
+            delimiterRowRange: delimiterRowRange,
+            pipeDelimiterRanges: shiftedPipes,
+            columnAlignments: table.columnAlignments,
+            rows: shiftedRows
+        )
+    }
+
+    private func shift(
+        _ frontmatter: FrontmatterDescriptor,
+        past editRange: UTF16Range,
+        delta: Int
+    ) -> FrontmatterDescriptor? {
+        guard let fullRange = shift(frontmatter.fullRange, past: editRange, delta: delta),
+              let openingFenceRange = shift(frontmatter.openingFenceRange, past: editRange, delta: delta)
+        else {
+            return nil
+        }
+
+        let closingFenceRange: UTF16Range?
+        if let oldClose = frontmatter.closingFenceRange {
+            guard let shiftedClose = shift(oldClose, past: editRange, delta: delta) else {
+                return nil
+            }
+            closingFenceRange = shiftedClose
+        } else {
+            closingFenceRange = nil
+        }
+
+        var shiftedKeys: [UTF16Range] = []
+        shiftedKeys.reserveCapacity(frontmatter.keyRanges.count)
+        for key in frontmatter.keyRanges {
+            guard let shiftedKey = shift(key, past: editRange, delta: delta) else {
+                return nil
+            }
+            shiftedKeys.append(shiftedKey)
+        }
+
+        return FrontmatterDescriptor(
+            kind: frontmatter.kind,
+            fullRange: fullRange,
+            openingFenceRange: openingFenceRange,
+            closingFenceRange: closingFenceRange,
+            keyRanges: shiftedKeys
+        )
+    }
+
+    private func shift(
+        _ task: TaskCheckboxDiffKey,
+        past editRange: UTF16Range,
+        delta: Int
+    ) -> TaskCheckboxDiffKey? {
+        guard let bracketRange = shift(task.bracketRange, past: editRange, delta: delta),
+              let markerPrefixRange = shift(task.markerPrefixRange, past: editRange, delta: delta)
+        else {
+            return nil
+        }
+
+        let itemTextRange: UTF16Range?
+        if let oldText = task.itemTextRange {
+            guard let shiftedText = shift(oldText, past: editRange, delta: delta) else {
+                return nil
+            }
+            itemTextRange = shiftedText
+        } else {
+            itemTextRange = nil
+        }
+
+        return TaskCheckboxDiffKey(
+            depth: task.depth,
+            isChecked: task.isChecked,
+            bracketRange: bracketRange,
+            markerPrefixRange: markerPrefixRange,
+            itemTextRange: itemTextRange,
+            isRevealed: task.isRevealed,
+            isOrderedList: task.isOrderedList,
+            orderedPrefixColumnCount: task.orderedPrefixColumnCount
+        )
+    }
+
     private static func isBlockStructuralSemanticSpan(_ kind: SemanticSpanKind) -> Bool {
         switch kind {
-        case .heading, .headingUnderline, .blockquote:
+        case .heading, .headingUnderline, .blockquote,
+             .orderedListMarker, .completedTaskItem,
+             .pipeTableHeader, .pipeTableDelimiterRow, .pipeTablePipe,
+             .frontmatterFence, .frontmatterKey:
             return true
         case .emphasis, .strongEmphasis, .strikethrough, .codeSpan, .link, .image,
              .fencedCodeBlock, .fencedCodeDelimiter, .fencedCodeContent:
