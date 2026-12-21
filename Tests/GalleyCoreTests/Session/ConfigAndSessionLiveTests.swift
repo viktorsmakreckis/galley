@@ -203,7 +203,14 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         )
         XCTAssertEqual(
             Set(registry.enabledCommands(in: .emptyWorkspace).map(\.id)),
-            [.openFolder, .openFile, .openCommandPalette]
+            [
+                .openFolder,
+                .openFile,
+                .openCommandPalette,
+                .setAppearanceSystem,
+                .setAppearanceLight,
+                .setAppearanceDark
+            ]
         )
         XCTAssertEqual(
             Set(registry.enabledCommands(in: .outline).map(\.id)),
