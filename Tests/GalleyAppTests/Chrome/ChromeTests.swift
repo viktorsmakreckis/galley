@@ -787,7 +787,38 @@ final class ChromeTests: XCTestCase {
         )
     }
 
-    func testFloatingOutlineKeycapsHeightCapAndOverlapBehaviorAcrossWindowSizes() throws {
+    private func collectViewHierarchyStrings(in root: NSView) -> [String] {
+        var strings: [String] = []
+        func visit(_ view: NSView) {
+            if let textField = view as? NSTextField {
+                if !textField.stringValue.isEmpty {
+                    strings.append(textField.stringValue)
+                }
+                if !textField.attributedStringValue.string.isEmpty {
+                    strings.append(textField.attributedStringValue.string)
+                }
+            }
+            if let button = view as? NSButton, !button.title.isEmpty {
+                strings.append(button.title)
+            }
+            if let label = view.accessibilityLabel(), !label.isEmpty {
+                strings.append(label)
+            }
+            if let title = view.accessibilityTitle(), !title.isEmpty {
+                strings.append(title)
+            }
+            if let value = view.accessibilityValue() as? String, !value.isEmpty {
+                strings.append(value)
+            }
+            for child in view.subviews {
+                visit(child)
+            }
+        }
+        visit(root)
+        return strings
+    }
+
+    func testFloatingOutlineHeightCapAndOverlapBehaviorAcrossWindowSizes() throws {
         let dir = try makeTempDirectory()
         let file = dir.appendingPathComponent("many_headings.md")
         let content = makeLongMarkdownDocument(lineCount: 600)
@@ -803,9 +834,6 @@ final class ChromeTests: XCTestCase {
         window.setContentSize(NSSize(width: 1280, height: 800))
         window.layoutIfNeeded()
         XCTAssertEqual(controller.chromeRootView.bounds.width, 1280, accuracy: 0.5)
-
-        XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapCount, 3)
-        XCTAssertEqual(controller.floatingOutlinePopoverView.shortcutKeycapLabels, ["⌘", "⇧", "\\"])
 
         let widthBeforePopover = controller.editorController.scrollView.frame.width
         controller.setOutlineVisible(true)
@@ -835,5 +863,74 @@ final class ChromeTests: XCTestCase {
         )
         XCTAssertTrue(controller.floatingOutlinePopoverView.activateSymbol(at: 4))
         XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
+    }
+
+    func testBreadcrumbBarOmitsEngineBadgeWhilePreservingModeBreadcrumbsAndDirtyDot() throws {
+        let workspace = try makeTempDirectory()
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        let guideURL = docsDir.appendingPathComponent("guide.md")
+        try "# Guide\n\nBody.\n".write(to: guideURL, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openWorkspace(at: workspace, initialFileURL: guideURL)
+        controller.window?.layoutIfNeeded()
+
+        let bar = controller.breadcrumbBar
+        XCTAssertEqual(bar.modeBadgeTitle, "Technical IDE")
+        XCTAssertTrue(bar.breadcrumbDisplayText.contains("docs"))
+        XCTAssertTrue(bar.breadcrumbDisplayText.contains("guide.md"))
+        XCTAssertFalse(bar.isDirtyIndicatorVisible)
+
+        let ideStrings = collectViewHierarchyStrings(in: bar)
+        XCTAssertFalse(
+            ideStrings.contains(where: { $0.contains("TextKit 2") }),
+            "Unexpected engine badge text in breadcrumb bar: \(ideStrings)"
+        )
+        XCTAssertEqual(bar.modeBadgeButton.frame.maxX, bar.bounds.width - 14, accuracy: 0.5)
+        let nonTextSubviews = bar.subviews.filter { !($0 is NSTextField) && $0 !== bar.modeBadgeButton }
+        XCTAssertEqual(nonTextSubviews.count, 1)
+        XCTAssertEqual(nonTextSubviews[0].frame.height, 1, accuracy: 0.5)
+
+        controller.editorController.textView.insertText("Edit ", replacementRange: NSRange(location: 9, length: 0))
+        controller.window?.layoutIfNeeded()
+        XCTAssertTrue(bar.isDirtyIndicatorVisible)
+
+        controller.toggleViewMode(nil)
+        controller.window?.layoutIfNeeded()
+        XCTAssertEqual(bar.modeBadgeTitle, "Monospace Writer")
+        XCTAssertEqual(bar.monoTitleDisplayText, "guide.md")
+        XCTAssertTrue(bar.isDirtyIndicatorVisible)
+        let monoStrings = collectViewHierarchyStrings(in: bar)
+        XCTAssertFalse(monoStrings.contains(where: { $0.contains("TextKit 2") }))
+    }
+
+    func testFloatingOutlineHeaderShowsOnlyOnThisPageWithoutShortcutKeycaps() throws {
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("outline_clean.md")
+        try "# First\n\n## Second\n\nBody.\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .monospaceWriter)
+        try controller.openStandaloneFile(at: file, chromeMode: .monospaceWriter)
+        controller.setOutlineVisible(true)
+        controller.window?.layoutIfNeeded()
+
+        let popover = controller.floatingOutlinePopoverView
+        let popoverStrings = collectViewHierarchyStrings(in: popover)
+        XCTAssertTrue(popoverStrings.contains("ON THIS PAGE"))
+        for forbidden in ["⌘", "⇧", "\\"] {
+            XCTAssertFalse(
+                popoverStrings.contains(where: { $0.contains(forbidden) }),
+                "Unexpected shortcut keycap token '\(forbidden)' in popover: \(popoverStrings)"
+            )
+        }
+
+        let container = try XCTUnwrap(popover.subviews.first)
+        let headerBandViews = container.subviews.filter { $0.frame.minY < 40 && $0.frame.height > 1 }
+        XCTAssertEqual(headerBandViews.count, 1)
+        let headerField = try XCTUnwrap(headerBandViews.first as? NSTextField)
+        XCTAssertEqual(headerField.stringValue, "ON THIS PAGE")
+        XCTAssertEqual(headerField.frame.minX, 14, accuracy: 0.5)
+        XCTAssertEqual(headerField.frame.width, popover.bounds.width - 28, accuracy: 0.5)
     }
 }

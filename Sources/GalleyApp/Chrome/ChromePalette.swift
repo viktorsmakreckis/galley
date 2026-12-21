@@ -21,10 +21,6 @@ public enum ChromePalette {
     public static let modePillBorder = hexColor(0x304A70)
     public static let modePillText = hexColor(0x6CB6FF)
 
-    public static let enginePillFill = hexColor(0x1E222B)
-    public static let enginePillBorder = hexColor(0x2F3542)
-    public static let enginePillText = hexColor(0x8B949E)
-
     public static let headingBadgeFill = hexColor(0x1C2A40)
     public static let headingBadgeText = hexColor(0x58A6FF)
 

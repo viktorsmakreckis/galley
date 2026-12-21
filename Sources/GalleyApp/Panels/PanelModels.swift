@@ -245,27 +245,20 @@ public struct QuickSwitcherRowModel: Sendable, Equatable {
         return "\(Int(elapsed / 86_400.0))d ago"
     }
 
-    public func badgeText(query: String, now: TimeInterval) -> String {
-        if visitCount > 0 {
-            let visitWord = visitCount == 1 ? "visit" : "visits"
+    public func recencyLabelText(now: TimeInterval) -> String? {
+        guard visitCount > 0 else {
+            return nil
+        }
+        if visitCount == 1 {
             if let lastVisitedAt {
-                return "★ \(visitCount) \(visitWord) · \(Self.formatRelativeTime(since: lastVisitedAt, now: now))"
+                return Self.formatRelativeTime(since: lastVisitedAt, now: now)
             }
-            return "★ \(visitCount) \(visitWord)"
+            return "1×"
         }
-
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, rankPosition == 1 {
-            let lowerFile = fileName.lowercased()
-            let lowerQuery = trimmed.lowercased()
-            let stem = (fileName as NSString).deletingPathExtension.lowercased()
-            if lowerFile == lowerQuery || stem == lowerQuery || lowerFile.contains(lowerQuery) {
-                return "★ Exact · #1"
-            }
-            return "★ Match · #1"
+        if let lastVisitedAt {
+            return "\(visitCount)× · \(Self.formatRelativeTime(since: lastVisitedAt, now: now))"
         }
-
-        return "Unvisited"
+        return "\(visitCount)×"
     }
 }
 
@@ -315,29 +308,33 @@ public struct QuickSwitcherQuerySnapshot: Sendable, Equatable {
     public var telemetryText: String {
         String(format: "%.2f ms · %@", elapsedMilliseconds, formattedPathCount)
     }
-}
 
-public enum CommandPaletteFocusBadge: Sendable, Equatable {
-    case editor(hasSelection: Bool, hasMarkedText: Bool)
-    case outline
-    case palette
-    case emptyWorkspace
-
-    public var displayText: String {
-        switch self {
-        case .editor(_, true):
-            return "Focus: Editor (IME)"
-        case .editor(true, false):
-            return "Focus: Editor"
-        case .editor(false, false):
-            return "Focus: Editor (no selection)"
-        case .outline:
-            return "Focus: Outline"
-        case .palette:
-            return "Focus: Palette"
-        case .emptyWorkspace:
-            return "Focus: Empty Workspace"
+    public var matchSummaryText: String {
+        if query.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ""
         }
+        let count = rows.isEmpty ? 0 : max(stage1SurvivorCount, rows.count)
+        if count == 1 {
+            return "1 match"
+        }
+        return "\(Self.formatGroupedInteger(count)) matches"
+    }
+
+    private static func formatGroupedInteger(_ value: Int) -> String {
+        if value < 1_000 {
+            return String(value)
+        }
+        let digits = Array(String(value).utf8)
+        let digitCount = digits.count
+        var result: [UInt8] = []
+        result.reserveCapacity(digitCount + (digitCount - 1) / 3)
+        for (index, byte) in digits.enumerated() {
+            if index > 0 && (digitCount - index) % 3 == 0 {
+                result.append(0x2C)
+            }
+            result.append(byte)
+        }
+        return String(decoding: result, as: UTF8.self)
     }
 }
 
@@ -400,18 +397,15 @@ public struct CommandPaletteRowModel: Sendable, Equatable {
 
 public struct CommandPaletteValidationSnapshot: Sendable, Equatable {
     public let focusContext: FocusContext
-    public let focusBadge: CommandPaletteFocusBadge
     public let items: [CommandPaletteRowModel]
     public let enabledCount: Int
     public let totalCount: Int
 
     public init(
         focusContext: FocusContext,
-        focusBadge: CommandPaletteFocusBadge,
         items: [CommandPaletteRowModel]
     ) {
         self.focusContext = focusContext
-        self.focusBadge = focusBadge
         self.items = items
         self.enabledCount = items.reduce(into: 0) { count, item in
             if item.isEnabled {

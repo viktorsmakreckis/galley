@@ -35,18 +35,6 @@ public final class CommandPaletteValidationEngine {
             hasActiveDocument: hasActiveDocument
         )
 
-        let focusBadge: CommandPaletteFocusBadge
-        switch focusContext {
-        case .editor:
-            focusBadge = .editor(hasSelection: hasSelection, hasMarkedText: hasMarkedText)
-        case .outline:
-            focusBadge = .outline
-        case .palette:
-            focusBadge = .palette
-        case .emptyWorkspace:
-            focusBadge = .emptyWorkspace
-        }
-
         let descriptors = builtMainMenu.registry.allDescriptors
         var rows: [CommandPaletteRowModel] = []
         rows.reserveCapacity(descriptors.count)
@@ -94,7 +82,6 @@ public final class CommandPaletteValidationEngine {
 
         return CommandPaletteValidationSnapshot(
             focusContext: focusContext,
-            focusBadge: focusBadge,
             items: rows
         )
     }
@@ -635,7 +622,7 @@ public final class CommandPaletteValidationEngine {
             }
             return "Fuzzy jump across indexed workspace paths"
         case .openCommandPalette:
-            return "Search and run responder-validated commands"
+            return "Search and run commands"
         case .saveDocument:
             if let fileName = windowController?.activeFileURL?.lastPathComponent, !fileName.isEmpty {
                 return "Save \(fileName) losslessly to disk"

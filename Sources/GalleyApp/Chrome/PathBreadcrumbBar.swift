@@ -49,64 +49,6 @@ private final class WindowDraggableLabel: NSTextField {
 }
 
 @MainActor
-private final class StaticPillBadgeView: NSView {
-    private let attributedText: NSAttributedString
-
-    init(title: String) {
-        self.attributedText = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: ChromePalette.enginePillText
-            ]
-        )
-
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = ChromePalette.enginePillFill.cgColor
-        layer?.borderColor = ChromePalette.enginePillBorder.cgColor
-        layer?.borderWidth = 1
-        layer?.cornerRadius = 11
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool {
-        true
-    }
-
-    override var mouseDownCanMoveWindow: Bool {
-        true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    func preferredSize() -> NSSize {
-        let textWidth = CenteredPillTextRenderer.measuredWidth(of: attributedText)
-        return NSSize(width: textWidth + 20, height: 22)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard let context = NSGraphicsContext.current?.cgContext else {
-            return
-        }
-        CenteredPillTextRenderer.drawCentered(
-            attributedText,
-            in: bounds,
-            context: context,
-            isFlipped: isFlipped
-        )
-    }
-}
-
-@MainActor
 public final class ChromeModePillButton: NSButton {
     private var currentMode: EditorChromeMode = .technicalIDE
     private var isPressed = false
@@ -227,7 +169,6 @@ public final class PathBreadcrumbBar: NSView {
     private let idePathLabel: WindowDraggableLabel
     private let monoTitleLabel: WindowDraggableLabel
     private let dirtyIndicatorLabel: WindowDraggableLabel
-    private let engineBadgeView: StaticPillBadgeView
     private let bottomDividerView: NSView
 
     public init(
@@ -243,7 +184,6 @@ public final class PathBreadcrumbBar: NSView {
         self.idePathLabel = WindowDraggableLabel(labelWithString: "")
         self.monoTitleLabel = WindowDraggableLabel(labelWithString: "")
         self.dirtyIndicatorLabel = WindowDraggableLabel(labelWithString: "●")
-        self.engineBadgeView = StaticPillBadgeView(title: "TextKit 2")
         self.bottomDividerView = NSView(frame: .zero)
 
         super.init(frame: frame)
@@ -281,7 +221,6 @@ public final class PathBreadcrumbBar: NSView {
         addSubview(monoTitleLabel)
         addSubview(dirtyIndicatorLabel)
         addSubview(modeBadgeButton)
-        addSubview(engineBadgeView)
         addSubview(bottomDividerView)
 
         applyUnconditionally(model: model)
@@ -355,7 +294,6 @@ public final class PathBreadcrumbBar: NSView {
         layer?.backgroundColor = (isIDE ? ChromePalette.chromeSurface : ChromePalette.canvasBackground).cgColor
         idePathLabel.isHidden = !isIDE
         monoTitleLabel.isHidden = isIDE
-        engineBadgeView.isHidden = !isIDE
         bottomDividerView.isHidden = !isIDE
         dirtyIndicatorLabel.isHidden = !model.isDirty
 
@@ -379,18 +317,6 @@ public final class PathBreadcrumbBar: NSView {
 
         let rightInset: CGFloat = isIDE ? 14 : 16
         var rightCursor = width - rightInset
-
-        if isIDE {
-            let engineSize = engineBadgeView.preferredSize()
-            rightCursor -= engineSize.width
-            engineBadgeView.frame = NSRect(
-                x: rightCursor,
-                y: round(centerY - engineSize.height * 0.5),
-                width: engineSize.width,
-                height: engineSize.height
-            )
-            rightCursor -= 8
-        }
 
         let modeSize = modeBadgeButton.preferredSize()
         rightCursor -= modeSize.width
