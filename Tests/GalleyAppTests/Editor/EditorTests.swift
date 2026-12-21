@@ -2297,18 +2297,11 @@ final class EditorTests: XCTestCase {
     private static let tallTableMarkdown = shortTableMarkdown
         + (0..<60).map { "| Row \($0) | Some words that wrap once the column gets narrow | Open |\n" }.joined()
 
-    private func settle(_ hosted: HostedEditor) {
-        for _ in 0..<3 {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-            hosted.refreshLayout()
-        }
-    }
-
     private func scrollToTop(_ hosted: HostedEditor) {
         let scrollView = hosted.controller.scrollView
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        settle(hosted)
+        hosted.refreshLayout()
     }
 
     private func assertVisibleBlocksFillTextColumn(
@@ -2359,12 +2352,12 @@ final class EditorTests: XCTestCase {
 
             controller.loadDocument(text: Self.tallTableMarkdown)
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "\(mode) tall document, first layout")
-            settle(hosted)
+            hosted.refreshLayout()
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "\(mode) tall document")
 
             controller.loadDocument(text: Self.shortTableMarkdown)
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "\(mode) short document, first layout")
-            settle(hosted)
+            hosted.refreshLayout()
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "\(mode) short document")
 
             for (text, scrollerVisible) in [(Self.tallTableMarkdown, true), (Self.shortTableMarkdown, false)] {
@@ -2378,7 +2371,7 @@ final class EditorTests: XCTestCase {
                         identity: FileIdentity(inode: 1, sha256: FileIdentity.sha256(of: Data(text.utf8)))
                     )
                 )
-                settle(hosted)
+                hosted.refreshLayout()
                 assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: scrollerVisible, "\(mode) reload from disk")
             }
             assertZeroTextKit1Fallbacks(controller, context: "always-visible scroller \(mode)")
@@ -2391,18 +2384,18 @@ final class EditorTests: XCTestCase {
         let controller = hosted.controller
         controller.scrollView.scrollerStyle = .legacy
         controller.loadDocument(text: Self.shortTableMarkdown)
-        settle(hosted)
+        hosted.refreshLayout()
         assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "before paste")
 
         let end = controller.textView.galleyTextStorage.length
         let paste = String(repeating: "\n", count: 120)
         controller.textView.insertText(paste, replacementRange: NSRange(location: end, length: 0))
-        settle(hosted)
+        hosted.refreshLayout()
         scrollToTop(hosted)
         assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "after paste")
 
         controller.textView.insertText("", replacementRange: NSRange(location: end, length: (paste as NSString).length))
-        settle(hosted)
+        hosted.refreshLayout()
         scrollToTop(hosted)
         assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "after deleting the paste")
     }
@@ -2414,7 +2407,7 @@ final class EditorTests: XCTestCase {
             let controller = hosted.controller
             controller.scrollView.scrollerStyle = .legacy
             controller.loadDocument(text: Self.shortTableMarkdown)
-            settle(hosted)
+            hosted.refreshLayout()
 
             var phaseDuringResize: EditorSyncPhase?
             let window = hosted.window
@@ -2433,7 +2426,7 @@ final class EditorTests: XCTestCase {
             controller.loadDocument(text: text)
             NotificationCenter.default.removeObserver(token)
             XCTAssertEqual(phaseDuringResize, .replacingDocument)
-            settle(hosted)
+            hosted.refreshLayout()
             XCTAssertLessThan(controller.textView.galleyTextContainer.size.width, 700)
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: scrollerVisible, "resized during sync")
         }
@@ -2444,12 +2437,12 @@ final class EditorTests: XCTestCase {
         defer { hosted.tearDown() }
         hosted.controller.scrollView.scrollerStyle = .legacy
         hosted.controller.loadDocument(text: "---\ntitle: x\n---\n\n```swift\nlet a = 1\n```\n\n---\n\n" + Self.shortTableMarkdown)
-        settle(hosted)
+        hosted.refreshLayout()
         assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, minimumBlocks: 9, "initial size")
 
         for width in [760.0, 1000.0] {
             hosted.window.setContentSize(NSSize(width: width, height: 720))
-            settle(hosted)
+            hosted.refreshLayout()
             assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, minimumBlocks: 9, "width \(width)")
         }
     }
