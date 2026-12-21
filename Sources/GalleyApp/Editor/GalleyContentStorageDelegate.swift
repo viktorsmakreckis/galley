@@ -71,7 +71,51 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
         let baseAttributes = makeBaseAttributes(for: blockContext, theme: theme)
         let attributed = NSMutableAttributedString(string: rawText, attributes: baseAttributes)
 
-        if !blockContext.isFencedCodeBlock {
+        switch blockContext.role {
+        case .frontmatter:
+            applyFrontmatterSemanticSpans(
+                plan.semanticSpans,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+
+        case .fencedCode:
+            applyFencedSemanticSpans(
+                plan.semanticSpans,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+            applyHangingMarkers(
+                plan.hangingMarkers,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+
+        case .thematicBreak:
+            applyRevealedDelimiters(
+                plan.revealedDelimiterSpans,
+                paragraphUTF16: paragraphUTF16,
+                blockContext: blockContext,
+                theme: theme,
+                to: attributed
+            )
+            applyConcealedSpans(
+                plan.concealedSpans,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+            applyHangingMarkers(
+                plan.hangingMarkers,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+
+        case .pipeTable:
             applySemanticSpans(
                 plan.semanticSpans,
                 paragraphUTF16: paragraphUTF16,
@@ -92,30 +136,75 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 theme: theme,
                 to: attributed
             )
-        } else {
-            applyFencedSemanticSpans(
+            applyHangingMarkers(
+                plan.hangingMarkers,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+
+        case .body, .heading:
+            if let listContext = blockContext.listContext {
+                applyListLineFormatting(
+                    listContext,
+                    paragraphUTF16: paragraphUTF16,
+                    theme: theme,
+                    to: attributed
+                )
+            }
+            applySemanticSpans(
                 plan.semanticSpans,
+                paragraphUTF16: paragraphUTF16,
+                blockContext: blockContext,
+                theme: theme,
+                to: attributed
+            )
+            applyRevealedDelimiters(
+                plan.revealedDelimiterSpans,
+                paragraphUTF16: paragraphUTF16,
+                blockContext: blockContext,
+                theme: theme,
+                to: attributed
+            )
+            applyConcealedSpans(
+                plan.concealedSpans,
+                paragraphUTF16: paragraphUTF16,
+                theme: theme,
+                to: attributed
+            )
+            applyHangingMarkers(
+                plan.hangingMarkers,
                 paragraphUTF16: paragraphUTF16,
                 theme: theme,
                 to: attributed
             )
         }
 
-        applyHangingMarkers(
-            plan.hangingMarkers,
-            paragraphUTF16: paragraphUTF16,
-            theme: theme,
-            to: attributed
-        )
-
         return NSTextParagraph(attributedString: attributed)
     }
 
+    private enum ParagraphRole {
+        case body
+        case heading(level: Int)
+        case fencedCode(isDelimiter: Bool)
+        case pipeTable(isHeader: Bool, isDelimiter: Bool)
+        case frontmatter(isFence: Bool)
+        case thematicBreak
+    }
+
+    private struct ParagraphListContext {
+        let depth: Int
+        let itemOnLine: ListItemDescriptor?
+        let taskOnLine: TaskCheckboxDescriptor?
+        let isOrdered: Bool
+        let leadingWhitespaceColumns: Int
+        let markerWithSpaceColumns: Int
+    }
+
     private struct ParagraphBlockContext {
-        var isFencedCodeBlock: Bool = false
-        var isFencedCodeDelimiter: Bool = false
-        var headingLevel: Int?
+        var role: ParagraphRole = .body
         var blockquoteDepth: Int = 0
+        var listContext: ParagraphListContext?
     }
 
     @MainActor
@@ -124,7 +213,19 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
         paragraphLine: DocumentLineIndex?,
         plan: ConcealmentPlan
     ) -> ParagraphBlockContext {
-        var context = ParagraphBlockContext()
+        if let frontmatter = plan.frontmatter, overlaps(frontmatter.fullRange, paragraphUTF16) {
+            let isFence = overlaps(frontmatter.openingFenceRange, paragraphUTF16)
+                || (frontmatter.closingFenceRange.map { overlaps($0, paragraphUTF16) } ?? false)
+            return ParagraphBlockContext(
+                role: .frontmatter(isFence: isFence),
+                blockquoteDepth: 0,
+                listContext: nil
+            )
+        }
+
+        var blockquoteDepth = 0
+        var headingLevelFromMarker: Int?
+        var fencedDelimFromMarker = false
 
         if let line = paragraphLine {
             for marker in plan.hangingMarkers {
@@ -136,12 +237,26 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 }
                 switch marker.kind {
                 case .heading(let level):
-                    context.headingLevel = level
+                    headingLevelFromMarker = level
                 case .blockquote(let depth):
-                    context.blockquoteDepth = max(context.blockquoteDepth, depth)
+                    blockquoteDepth = max(blockquoteDepth, depth)
                 case .fencedCodeOpening, .fencedCodeClosing:
-                    context.isFencedCodeBlock = true
-                    context.isFencedCodeDelimiter = true
+                    fencedDelimFromMarker = true
+                }
+            }
+        }
+
+        func resolveBlockquoteFallbackIfNeeded() {
+            guard blockquoteDepth == 0 else {
+                return
+            }
+            for span in plan.semanticSpans {
+                if span.range.lowerBound >= paragraphUTF16.upperBound {
+                    break
+                }
+                if case .blockquote = span.kind, overlaps(span.range, paragraphUTF16) {
+                    blockquoteDepth = 1
+                    return
                 }
             }
         }
@@ -151,57 +266,234 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 break
             }
             if overlaps(block.fullRange, paragraphUTF16) {
-                context.isFencedCodeBlock = true
-                if overlaps(block.openingDelimiterRange, paragraphUTF16) {
-                    context.isFencedCodeDelimiter = true
-                } else if let closeRange = block.closingDelimiterRange,
-                          overlaps(closeRange, paragraphUTF16)
-                {
-                    context.isFencedCodeDelimiter = true
+                let isDelimiter = overlaps(block.openingDelimiterRange, paragraphUTF16)
+                    || (block.closingDelimiterRange.map { overlaps($0, paragraphUTF16) } ?? false)
+                resolveBlockquoteFallbackIfNeeded()
+                return ParagraphBlockContext(
+                    role: .fencedCode(isDelimiter: isDelimiter),
+                    blockquoteDepth: blockquoteDepth,
+                    listContext: nil
+                )
+            }
+        }
+
+        if fencedDelimFromMarker {
+            resolveBlockquoteFallbackIfNeeded()
+            return ParagraphBlockContext(
+                role: .fencedCode(isDelimiter: true),
+                blockquoteDepth: blockquoteDepth,
+                listContext: nil
+            )
+        }
+
+        for table in plan.pipeTables {
+            if table.fullRange.lowerBound > paragraphUTF16.upperBound {
+                break
+            }
+            if overlaps(table.fullRange, paragraphUTF16) {
+                let isHeader = overlaps(table.headerRowRange, paragraphUTF16)
+                let isDelimiter = table.delimiterRowRange.map { overlaps($0, paragraphUTF16) } ?? false
+                resolveBlockquoteFallbackIfNeeded()
+                return ParagraphBlockContext(
+                    role: .pipeTable(isHeader: isHeader, isDelimiter: isDelimiter),
+                    blockquoteDepth: blockquoteDepth,
+                    listContext: nil
+                )
+            }
+        }
+
+        if let line = paragraphLine {
+            for thematicBreak in plan.thematicBreaks {
+                if thematicBreak.line > line {
+                    break
                 }
+                if thematicBreak.line == line {
+                    resolveBlockquoteFallbackIfNeeded()
+                    return ParagraphBlockContext(
+                        role: .thematicBreak,
+                        blockquoteDepth: blockquoteDepth,
+                        listContext: nil
+                    )
+                }
+            }
+        }
+
+        var headingLevel = headingLevelFromMarker
+        for span in plan.semanticSpans {
+            if span.range.lowerBound >= paragraphUTF16.upperBound {
+                break
+            }
+            guard overlaps(span.range, paragraphUTF16) else {
+                continue
+            }
+            switch span.kind {
+            case .heading(let level):
+                headingLevel = level
+            case .blockquote:
+                blockquoteDepth = max(blockquoteDepth, 1)
+            default:
                 break
             }
         }
 
-        if !context.isFencedCodeBlock {
-            for span in plan.semanticSpans {
-                if span.range.lowerBound >= paragraphUTF16.upperBound {
+        if let level = headingLevel {
+            return ParagraphBlockContext(
+                role: .heading(level: level),
+                blockquoteDepth: blockquoteDepth,
+                listContext: nil
+            )
+        }
+
+        let listContext = resolveListContext(
+            paragraphUTF16: paragraphUTF16,
+            paragraphLine: paragraphLine,
+            plan: plan
+        )
+        return ParagraphBlockContext(
+            role: .body,
+            blockquoteDepth: blockquoteDepth,
+            listContext: listContext
+        )
+    }
+
+    private func resolveListContext(
+        paragraphUTF16: UTF16Range,
+        paragraphLine: DocumentLineIndex?,
+        plan: ConcealmentPlan
+    ) -> ParagraphListContext? {
+        guard !plan.listItems.isEmpty else {
+            return nil
+        }
+
+        var itemOnLine: ListItemDescriptor?
+        if let line = paragraphLine {
+            for item in plan.listItems {
+                if item.line > line {
                     break
                 }
-                guard overlaps(span.range, paragraphUTF16) else {
-                    continue
-                }
-                switch span.kind {
-                case .heading(let level):
-                    context.headingLevel = level
-                case .blockquote:
-                    context.blockquoteDepth = max(context.blockquoteDepth, 1)
-                default:
-                    break
+                if item.line == line {
+                    itemOnLine = item
                 }
             }
         }
 
-        return context
+        if let item = itemOnLine {
+            var taskOnLine: TaskCheckboxDescriptor?
+            if let line = paragraphLine {
+                for task in plan.taskCheckboxes {
+                    if task.line > line {
+                        break
+                    }
+                    if task.line == line {
+                        taskOnLine = task
+                    }
+                }
+            }
+
+            let isOrdered = !item.markerKind.isUnordered
+            let leadingWhitespaceColumns: Int
+            let markerWithSpaceColumns: Int
+            if isOrdered {
+                leadingWhitespaceColumns = max(
+                    0,
+                    item.markerRange.lowerBound.rawValue - item.prefixRange.lowerBound.rawValue
+                )
+                let baseMarkerCols = max(
+                    0,
+                    item.prefixRange.upperBound.rawValue - item.markerRange.lowerBound.rawValue
+                )
+                if let task = taskOnLine, task.isOrderedList {
+                    let toBracketCols = max(
+                        0,
+                        task.bracketRange.lowerBound.rawValue - item.markerRange.lowerBound.rawValue
+                    )
+                    markerWithSpaceColumns = max(baseMarkerCols, toBracketCols)
+                } else {
+                    markerWithSpaceColumns = baseMarkerCols
+                }
+            } else {
+                leadingWhitespaceColumns = 0
+                markerWithSpaceColumns = 0
+            }
+
+            return ParagraphListContext(
+                depth: item.depth,
+                itemOnLine: item,
+                taskOnLine: taskOnLine,
+                isOrdered: isOrdered,
+                leadingWhitespaceColumns: leadingWhitespaceColumns,
+                markerWithSpaceColumns: markerWithSpaceColumns
+            )
+        }
+
+        var deepestDepth = 0
+        for item in plan.listItems {
+            if item.fullRange.lowerBound >= paragraphUTF16.upperBound {
+                break
+            }
+            if overlaps(item.fullRange, paragraphUTF16) {
+                deepestDepth = max(deepestDepth, item.depth)
+            }
+        }
+        guard deepestDepth > 0 else {
+            return nil
+        }
+
+        return ParagraphListContext(
+            depth: deepestDepth,
+            itemOnLine: nil,
+            taskOnLine: nil,
+            isOrdered: false,
+            leadingWhitespaceColumns: 0,
+            markerWithSpaceColumns: 0
+        )
     }
 
     private func makeBaseAttributes(
         for context: ParagraphBlockContext,
         theme: GalleyEditorTheme
     ) -> [NSAttributedString.Key: Any] {
-        if context.isFencedCodeBlock {
+        switch context.role {
+        case .frontmatter(let isFence):
+            return [
+                .font: theme.frontmatterFont,
+                .foregroundColor: isFence ? theme.frontmatterFenceColor : theme.frontmatterTextColor,
+                .paragraphStyle: theme.frontmatterParagraphStyle
+            ]
+
+        case .fencedCode(let isDelimiter):
             return [
                 .font: theme.fencedCodeFont,
-                .foregroundColor: context.isFencedCodeDelimiter
-                    ? theme.fencedCodeDelimiterColor
-                    : theme.fencedCodeTextColor,
-                .paragraphStyle: context.isFencedCodeDelimiter
-                    ? theme.fencedCodeDelimiterParagraphStyle
-                    : theme.fencedCodeParagraphStyle
+                .foregroundColor: isDelimiter ? theme.fencedCodeDelimiterColor : theme.fencedCodeTextColor,
+                .paragraphStyle: theme.fencedCodeParagraphStyle(
+                    blockquoteDepth: context.blockquoteDepth,
+                    isDelimiter: isDelimiter
+                )
             ]
-        }
 
-        if let level = context.headingLevel {
+        case .pipeTable(let isHeader, let isDelimiter):
+            let foregroundColor: NSColor
+            if isDelimiter {
+                foregroundColor = theme.tableDelimiterColor
+            } else if isHeader {
+                foregroundColor = theme.strongColor
+            } else {
+                foregroundColor = theme.proseColor
+            }
+            return [
+                .font: theme.tableFont(traits: [], isHeader: isHeader),
+                .foregroundColor: foregroundColor,
+                .paragraphStyle: theme.tableParagraphStyle(blockquoteDepth: context.blockquoteDepth)
+            ]
+
+        case .thematicBreak:
+            return [
+                .font: theme.bodyFont,
+                .foregroundColor: theme.revealedDelimiterColor,
+                .paragraphStyle: theme.thematicBreakParagraphStyle(blockquoteDepth: context.blockquoteDepth)
+            ]
+
+        case .heading(let level):
             let paragraphStyle = context.blockquoteDepth > 0
                 ? theme.blockquoteParagraphStyle(depth: context.blockquoteDepth)
                 : theme.headingParagraphStyle(level: level)
@@ -210,17 +502,104 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 .foregroundColor: theme.headingColor,
                 .paragraphStyle: paragraphStyle
             ]
-        }
 
-        if context.blockquoteDepth > 0 {
-            return [
-                .font: theme.blockquoteFont,
-                .foregroundColor: theme.blockquoteTextColor,
-                .paragraphStyle: theme.blockquoteParagraphStyle(depth: context.blockquoteDepth)
-            ]
-        }
+        case .body:
+            if let listContext = context.listContext {
+                let paragraphStyle: NSParagraphStyle
+                if listContext.isOrdered {
+                    paragraphStyle = theme.orderedListParagraphStyle(
+                        depth: listContext.depth,
+                        blockquoteDepth: context.blockquoteDepth,
+                        leadingWhitespaceColumns: listContext.leadingWhitespaceColumns,
+                        markerWithSpaceColumns: listContext.markerWithSpaceColumns,
+                        hasTaskCheckbox: listContext.itemOnLine?.hasTaskCheckbox ?? false
+                    )
+                } else {
+                    paragraphStyle = theme.listParagraphStyle(
+                        depth: listContext.depth,
+                        blockquoteDepth: context.blockquoteDepth
+                    )
+                }
+                return [
+                    .font: context.blockquoteDepth > 0 ? theme.blockquoteFont : theme.bodyFont,
+                    .foregroundColor: context.blockquoteDepth > 0 ? theme.blockquoteTextColor : theme.proseColor,
+                    .paragraphStyle: paragraphStyle
+                ]
+            }
 
-        return theme.defaultTypingAttributes()
+            if context.blockquoteDepth > 0 {
+                return [
+                    .font: theme.blockquoteFont,
+                    .foregroundColor: theme.blockquoteTextColor,
+                    .paragraphStyle: theme.blockquoteParagraphStyle(depth: context.blockquoteDepth)
+                ]
+            }
+
+            return theme.defaultTypingAttributes()
+        }
+    }
+
+    private func applyFrontmatterSemanticSpans(
+        _ spans: [SemanticSpan],
+        paragraphUTF16: UTF16Range,
+        theme: GalleyEditorTheme,
+        to attributed: NSMutableAttributedString
+    ) {
+        for span in spans {
+            if span.range.lowerBound >= paragraphUTF16.upperBound {
+                break
+            }
+            guard let localRange = localNSRange(for: span.range, in: paragraphUTF16) else {
+                continue
+            }
+            switch span.kind {
+            case .frontmatterFence:
+                attributed.addAttributes(
+                    [
+                        .font: theme.frontmatterFont,
+                        .foregroundColor: theme.frontmatterFenceColor
+                    ],
+                    range: localRange
+                )
+            case .frontmatterKey:
+                attributed.addAttributes(
+                    [
+                        .font: theme.frontmatterKeyFont,
+                        .foregroundColor: theme.frontmatterKeyColor
+                    ],
+                    range: localRange
+                )
+            default:
+                break
+            }
+        }
+    }
+
+    private func applyListLineFormatting(
+        _ listContext: ParagraphListContext,
+        paragraphUTF16: UTF16Range,
+        theme: GalleyEditorTheme,
+        to attributed: NSMutableAttributedString
+    ) {
+        guard listContext.isOrdered, let item = listContext.itemOnLine else {
+            return
+        }
+        if let prefixLocal = localNSRange(for: item.prefixRange, in: paragraphUTF16) {
+            attributed.addAttribute(.font, value: theme.listMarkerFont, range: prefixLocal)
+        }
+        if let task = listContext.taskOnLine,
+           task.isOrderedList,
+           !task.isRevealed
+        {
+            let precedingIndex = task.bracketRange.lowerBound.rawValue - paragraphUTF16.lowerBound.rawValue - 1
+            if precedingIndex >= 0, precedingIndex < attributed.length {
+                attributed.addAttribute(
+                    .kern,
+                    value: theme.taskCheckboxSize + 6,
+                    range: NSRange(location: precedingIndex, length: 1)
+                )
+            }
+        }
     }
 
     private func applyFencedSemanticSpans(
@@ -297,7 +676,7 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 applyFontTrait(
                     .italic,
                     in: localRange,
-                    headingLevel: blockContext.headingLevel,
+                    role: blockContext.role,
                     theme: theme,
                     to: attributed
                 )
@@ -306,12 +685,14 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 applyFontTrait(
                     .bold,
                     in: localRange,
-                    headingLevel: blockContext.headingLevel,
+                    role: blockContext.role,
                     theme: theme,
                     to: attributed
                 )
                 attributed.enumerateAttribute(.foregroundColor, in: localRange) { existing, subrange, _ in
-                    if let color = existing as? NSColor, color == theme.linkColor {
+                    if let color = existing as? NSColor,
+                       color == theme.linkColor || color == theme.completedTaskTextColor
+                    {
                         return
                     }
                     attributed.addAttribute(.foregroundColor, value: theme.strongColor, range: subrange)
@@ -348,7 +729,44 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                     range: localRange
                 )
 
-            case .fencedCodeBlock, .fencedCodeDelimiter, .fencedCodeContent:
+            case .orderedListMarker:
+                attributed.addAttributes(
+                    [
+                        .font: theme.listMarkerFont,
+                        .foregroundColor: theme.listMarkerColor
+                    ],
+                    range: localRange
+                )
+
+            case .completedTaskItem:
+                attributed.addAttributes(
+                    [
+                        .foregroundColor: theme.completedTaskTextColor,
+                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                        .strikethroughColor: theme.completedTaskTextColor
+                    ],
+                    range: localRange
+                )
+
+            case .pipeTablePipe:
+                attributed.addAttributes(
+                    [
+                        .font: theme.tableFont,
+                        .foregroundColor: theme.tablePipeColor
+                    ],
+                    range: localRange
+                )
+
+            case .pipeTableDelimiterRow:
+                attributed.addAttribute(
+                    .foregroundColor,
+                    value: theme.tableDelimiterColor,
+                    range: localRange
+                )
+
+            case .pipeTableHeader,
+                 .fencedCodeBlock, .fencedCodeDelimiter, .fencedCodeContent,
+                 .frontmatterFence, .frontmatterKey:
                 break
             }
         }
@@ -391,7 +809,11 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             let delimiterFont: NSFont
             if span.kind == .codeSpan {
                 delimiterFont = theme.inlineCodeFont
-            } else if let level = blockContext.headingLevel {
+            } else if case .pipeTable = blockContext.role {
+                delimiterFont = theme.tableFont
+            } else if span.kind == .listMarker || span.kind == .taskListMarker {
+                delimiterFont = theme.listMarkerFont
+            } else if case .heading(let level) = blockContext.role {
                 delimiterFont = theme.headingFont(level: level, traits: [])
             } else {
                 delimiterFont = theme.bodyFont
@@ -478,6 +900,7 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
         attributed.removeAttribute(.underlineColor, range: localRange)
         attributed.removeAttribute(.strikethroughStyle, range: localRange)
         attributed.removeAttribute(.strikethroughColor, range: localRange)
+        attributed.removeAttribute(.kern, range: localRange)
         attributed.addAttributes(
             [
                 .font: theme.concealedFont,
@@ -490,7 +913,7 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
     private func applyFontTrait(
         _ addedTrait: GalleyFontTraits,
         in localRange: NSRange,
-        headingLevel: Int?,
+        role: ParagraphRole,
         theme: GalleyEditorTheme,
         to attributed: NSMutableAttributedString
     ) {
@@ -498,8 +921,27 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             guard let currentFont = existing as? NSFont else {
                 return
             }
+
+            if case .pipeTable(let isHeader, _) = role {
+                var traits = existingTableTraits(of: currentFont, theme: theme)
+                traits.insert(addedTrait)
+                attributed.addAttribute(
+                    .font,
+                    value: theme.tableFont(traits: traits, isHeader: isHeader),
+                    range: subrange
+                )
+                return
+            }
+
             if currentFont === theme.inlineCodeFont || currentFont === theme.fencedCodeFont {
                 return
+            }
+
+            let headingLevel: Int?
+            if case .heading(let level) = role {
+                headingLevel = level
+            } else {
+                headingLevel = nil
             }
             var traits = existingTraits(of: currentFont, headingLevel: headingLevel, theme: theme)
             traits.insert(addedTrait)
@@ -511,6 +953,22 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             }
             attributed.addAttribute(.font, value: updatedFont, range: subrange)
         }
+    }
+
+    private func existingTableTraits(
+        of font: NSFont,
+        theme: GalleyEditorTheme
+    ) -> GalleyFontTraits {
+        if font === theme.tableBoldItalicFont {
+            return [.bold, .italic]
+        }
+        if font === theme.tableBoldFont {
+            return .bold
+        }
+        if font === theme.tableItalicFont {
+            return .italic
+        }
+        return []
     }
 
     private func existingTraits(

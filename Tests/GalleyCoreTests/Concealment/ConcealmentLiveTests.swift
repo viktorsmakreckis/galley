@@ -256,6 +256,138 @@ final class ConcealmentLiveTests: XCTestCase {
         XCTAssertFalse(unicodeProse.contains("`token`"))
     }
 
+    func testTier1CombinedFixtureSweepInvariants() throws {
+        let yamlFixture = """
+        ---
+        title: Tier 1 Sweep **Literal**
+        author:
+          name: Galley <dev@example.com>
+        # comment: skip
+        tags:
+          - markdown
+        ---
+
+        # Tier 1 Overview
+
+        - **First** item with <https://galley.example.com/docs> and \\*escaped\\*
+          * Nested bullet with <team@example.com>
+            + Deep bullet with \\\\ and \\[brackets\\]
+        1. Ordered item one
+           2) Nested ordered item
+
+        - [x] Completed task with *italic*
+          - [ ] Pending nested task
+        1. [ ] Ordered pending task
+        2) [X] Ordered completed task
+
+        > - Quoted unordered item
+        >   - [x] Quoted nested task
+        > ---
+
+        ---
+
+        ***
+
+        | Column A | Column B |
+        | :--- | ---: |
+        | **Alpha** | a \\| b |
+        | <https://example.org> | `code` |
+
+        Plain A | Plain B
+        --- | ---
+        *one* | two
+        """
+
+        let tomlFixture = """
+        +++
+        title = "TOML **Literal**"
+        [meta]
+        url = "<https://example.com>"
+        +++
+
+        - [ ] After TOML \\*ok\\*
+        """
+
+        var totalPlansVerified = 0
+
+        for (label, markdown) in [("yaml-combined", yamlFixture), ("toml-combined", tomlFixture)] {
+            let engine = DualGrammarEngine(markdown, stabilize: true)
+            let utf16Units = Array(markdown.utf16)
+            let totalUTF16 = utf16Units.count
+            let inlineUTF16Ranges = collectInlineContainerUTF16Ranges(engine: engine)
+
+            for chromeMode in EditorChromeMode.allCases {
+                let baselinePlan = ConcealmentPlan.build(
+                    engine: engine,
+                    selection: nil,
+                    chromeMode: chromeMode
+                )
+                XCTAssertFalse(baselinePlan.concealedSpans.isEmpty, "Expected concealed spans in \(label)")
+                XCTAssertNotNil(baselinePlan.frontmatter, "Expected frontmatter in \(label)")
+                if label == "yaml-combined" {
+                    XCTAssertFalse(baselinePlan.listItems.isEmpty)
+                    XCTAssertFalse(baselinePlan.taskCheckboxes.isEmpty)
+                    XCTAssertFalse(baselinePlan.thematicBreaks.isEmpty)
+                    XCTAssertEqual(baselinePlan.pipeTables.count, 2)
+                    XCTAssertTrue(baselinePlan.strippedProse.proseText.contains("First item with https://galley.example.com/docs and *escaped*"))
+                    XCTAssertTrue(baselinePlan.strippedProse.proseText.contains("1. Ordered pending task"))
+                    XCTAssertTrue(baselinePlan.strippedProse.proseText.contains("| Alpha | a | b |"))
+                }
+
+                var sweepSelections: [UTF16Range?] = [nil]
+                var seenSelectionKeys: Set<UInt64> = []
+
+                func addSelection(_ range: UTF16Range) {
+                    let key = (UInt64(range.lowerBound.rawValue) << 32) | UInt64(range.upperBound.rawValue)
+                    if seenSelectionKeys.insert(key).inserted {
+                        sweepSelections.append(range)
+                    }
+                }
+
+                for span in baselinePlan.concealedSpans {
+                    let lower = span.range.lowerBound.rawValue
+                    let upper = span.range.upperBound.rawValue
+                    let mid = (lower + upper) / 2
+
+                    for pos in [max(0, lower - 1), lower, mid, upper, min(totalUTF16, upper + 1)] {
+                        if let offset = UTF16CodeUnitOffset(exact: pos) {
+                            addSelection(UTF16Range(emptyAt: offset))
+                        }
+                    }
+                    addSelection(span.range)
+                    let edgeStart = max(0, lower - 1)
+                    let edgeEnd = min(totalUTF16, lower + 1)
+                    if let s = UTF16CodeUnitOffset(exact: edgeStart),
+                       let e = UTF16CodeUnitOffset(exact: edgeEnd),
+                       let overlap = UTF16Range(lowerBound: s, upperBound: e)
+                    {
+                        addSelection(overlap)
+                    }
+                }
+
+                var violations = InvariantViolationCounts()
+                for selection in sweepSelections {
+                    let plan = ConcealmentPlan.build(
+                        engine: engine,
+                        selection: selection,
+                        chromeMode: chromeMode
+                    )
+                    totalPlansVerified += 1
+                    auditInvariants(
+                        plan: plan,
+                        sourceUTF16: utf16Units,
+                        inlineContainerRanges: inlineUTF16Ranges,
+                        violations: &violations
+                    )
+                }
+
+                XCTAssertEqual(violations.total, 0, "\(label) (\(chromeMode)) violations: \(violations)")
+            }
+        }
+
+        XCTAssertGreaterThan(totalPlansVerified, 100)
+    }
+
     private func collectInlineContainerUTF16Ranges(engine: DualGrammarEngine) -> [UTF16Range] {
         var ranges: [UTF16Range] = []
         engine.withBlockTree { blockTree in
@@ -270,6 +402,8 @@ final class ConcealmentLiveTests: XCTestCase {
                 if SyntaxNode.isType(node, "fenced_code_block")
                     || SyntaxNode.isType(node, "indented_code_block")
                     || SyntaxNode.isType(node, "html_block")
+                    || SyntaxNode.isType(node, "minus_metadata")
+                    || SyntaxNode.isType(node, "plus_metadata")
                 {
                     return false
                 }
@@ -311,12 +445,37 @@ final class ConcealmentLiveTests: XCTestCase {
                 }
             }
 
-            let containedInInline = inlineContainerRanges.contains { container in
-                span.ownerNodeRange.lowerBound >= container.lowerBound
-                    && span.ownerNodeRange.upperBound <= container.upperBound
-            }
-            if !containedInInline {
-                violations.singleLineAndParagraphViolations += 1
+            if !span.kind.isBlockLevel {
+                let containedInInline = inlineContainerRanges.contains { container in
+                    span.ownerNodeRange.lowerBound >= container.lowerBound
+                        && span.ownerNodeRange.upperBound <= container.upperBound
+                }
+                if !containedInInline {
+                    violations.singleLineAndParagraphViolations += 1
+                }
+            } else {
+                let matchesBlockDescriptor: Bool
+                switch span.kind {
+                case .listMarker:
+                    matchesBlockDescriptor = plan.listItems.contains { item in
+                        item.markerKind.isUnordered
+                            && !item.hasTaskCheckbox
+                            && item.prefixRange == span.ownerNodeRange
+                    }
+                case .taskListMarker:
+                    matchesBlockDescriptor = plan.taskCheckboxes.contains { task in
+                        task.markerPrefixRange == span.ownerNodeRange
+                    }
+                case .thematicBreak:
+                    matchesBlockDescriptor = plan.thematicBreaks.contains { rule in
+                        rule.range == span.ownerNodeRange
+                    }
+                default:
+                    matchesBlockDescriptor = false
+                }
+                if !matchesBlockDescriptor {
+                    violations.singleLineAndParagraphViolations += 1
+                }
             }
 
             if lower < previousConcealedEnd {

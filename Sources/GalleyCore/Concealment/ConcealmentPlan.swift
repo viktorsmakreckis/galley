@@ -13,6 +13,11 @@ public struct ConcealmentPlan: Sendable, Equatable {
     public let semanticSpans: [SemanticSpan]
     public let hangingMarkers: [HangingMarginMarker]
     public let fencedCodeBlocks: [FencedCodeBlockDescriptor]
+    public let listItems: [ListItemDescriptor]
+    public let taskCheckboxes: [TaskCheckboxDescriptor]
+    public let thematicBreaks: [ThematicBreakDescriptor]
+    public let pipeTables: [PipeTableDescriptor]
+    public let frontmatter: FrontmatterDescriptor?
     public let atomicSkipRanges: [AtomicSkipRange]
     public let strippedProse: StrippedProseProjection
 
@@ -27,7 +32,12 @@ public struct ConcealmentPlan: Sendable, Equatable {
         hangingMarkers: [HangingMarginMarker],
         fencedCodeBlocks: [FencedCodeBlockDescriptor],
         atomicSkipRanges: [AtomicSkipRange],
-        strippedProse: StrippedProseProjection
+        strippedProse: StrippedProseProjection,
+        listItems: [ListItemDescriptor] = [],
+        taskCheckboxes: [TaskCheckboxDescriptor] = [],
+        thematicBreaks: [ThematicBreakDescriptor] = [],
+        pipeTables: [PipeTableDescriptor] = [],
+        frontmatter: FrontmatterDescriptor? = nil
     ) {
         self.viewportUTF8Range = viewportUTF8Range
         self.viewportUTF16Range = viewportUTF16Range
@@ -38,6 +48,11 @@ public struct ConcealmentPlan: Sendable, Equatable {
         self.semanticSpans = semanticSpans
         self.hangingMarkers = hangingMarkers
         self.fencedCodeBlocks = fencedCodeBlocks
+        self.listItems = listItems
+        self.taskCheckboxes = taskCheckboxes
+        self.thematicBreaks = thematicBreaks
+        self.pipeTables = pipeTables
+        self.frontmatter = frontmatter
         self.atomicSkipRanges = atomicSkipRanges
         self.strippedProse = strippedProse
     }
@@ -258,6 +273,19 @@ private struct BlockSymbols: Sendable {
     let thematicBreak: TSSymbol
     let paragraph: TSSymbol
     let inline: TSSymbol
+    let list: TSSymbol
+    let listItem: TSSymbol
+    let listMarkerMinus: TSSymbol
+    let listMarkerPlus: TSSymbol
+    let listMarkerStar: TSSymbol
+    let listMarkerDot: TSSymbol
+    let listMarkerParenthesis: TSSymbol
+    let taskListMarkerUnchecked: TSSymbol
+    let taskListMarkerChecked: TSSymbol
+    let pipeTable: TSSymbol
+    let pipeTableHeader: TSSymbol
+    let pipeTableDelimiterRow: TSSymbol
+    let pipeTableRow: TSSymbol
     let pipeTableCell: TSSymbol
 
     private init() {
@@ -306,7 +334,29 @@ private struct BlockSymbols: Sendable {
         self.thematicBreak = lookup("thematic_break")
         self.paragraph = lookup("paragraph")
         self.inline = lookup("inline")
+        self.list = lookup("list")
+        self.listItem = lookup("list_item")
+        self.listMarkerMinus = lookup("list_marker_minus")
+        self.listMarkerPlus = lookup("list_marker_plus")
+        self.listMarkerStar = lookup("list_marker_star")
+        self.listMarkerDot = lookup("list_marker_dot")
+        self.listMarkerParenthesis = lookup("list_marker_parenthesis")
+        self.taskListMarkerUnchecked = lookup("task_list_marker_unchecked")
+        self.taskListMarkerChecked = lookup("task_list_marker_checked")
+        self.pipeTable = lookup("pipe_table")
+        self.pipeTableHeader = lookup("pipe_table_header")
+        self.pipeTableDelimiterRow = lookup("pipe_table_delimiter_row")
+        self.pipeTableRow = lookup("pipe_table_row")
         self.pipeTableCell = lookup("pipe_table_cell")
+    }
+
+    @inline(__always)
+    func isListMarker(_ symbol: TSSymbol) -> Bool {
+        symbol == listMarkerMinus
+            || symbol == listMarkerPlus
+            || symbol == listMarkerStar
+            || symbol == listMarkerDot
+            || symbol == listMarkerParenthesis
     }
 
     @inline(__always)
@@ -337,6 +387,8 @@ private struct InlineSymbols: Sendable {
     let linkText: TSSymbol
     let image: TSSymbol
     let imageDescription: TSSymbol
+    let uriAutolink: TSSymbol
+    let emailAutolink: TSSymbol
     let backslashEscape: TSSymbol
 
     private init() {
@@ -372,6 +424,8 @@ private struct InlineSymbols: Sendable {
         self.linkText = lookup("link_text")
         self.image = lookup("image")
         self.imageDescription = lookup("image_description")
+        self.uriAutolink = lookup("uri_autolink")
+        self.emailAutolink = lookup("email_autolink")
         self.backslashEscape = lookup("backslash_escape")
     }
 }
@@ -409,6 +463,11 @@ private struct PlanBuilder {
     private var hangingMarkers: [HangingMarginMarker] = []
     private var blockquoteFragments: [RawBlockquoteMarkerFragment] = []
     private var fencedCodeBlocks: [FencedCodeBlockDescriptor] = []
+    private var listItems: [ListItemDescriptor] = []
+    private var taskCheckboxes: [TaskCheckboxDescriptor] = []
+    private var thematicBreaks: [ThematicBreakDescriptor] = []
+    private var pipeTables: [PipeTableDescriptor] = []
+    private var frontmatter: FrontmatterDescriptor?
 
     init(
         engine: DualGrammarEngine,
@@ -515,8 +574,43 @@ private struct PlanBuilder {
             return lhs.markerRange.lowerBound < rhs.markerRange.lowerBound
         }
 
-        fencedCodeBlocks.sort { lhs, rhs in
-            lhs.fullRange.lowerBound < rhs.fullRange.lowerBound
+        if fencedCodeBlocks.count > 1 {
+            fencedCodeBlocks.sort { lhs, rhs in
+                lhs.fullRange.lowerBound < rhs.fullRange.lowerBound
+            }
+        }
+
+        if listItems.count > 1 {
+            listItems.sort { lhs, rhs in
+                if lhs.line != rhs.line {
+                    return lhs.line < rhs.line
+                }
+                return lhs.prefixRange.lowerBound < rhs.prefixRange.lowerBound
+            }
+        }
+
+        if taskCheckboxes.count > 1 {
+            taskCheckboxes.sort { lhs, rhs in
+                if lhs.line != rhs.line {
+                    return lhs.line < rhs.line
+                }
+                return lhs.bracketRange.lowerBound < rhs.bracketRange.lowerBound
+            }
+        }
+
+        if thematicBreaks.count > 1 {
+            thematicBreaks.sort { lhs, rhs in
+                if lhs.line != rhs.line {
+                    return lhs.line < rhs.line
+                }
+                return lhs.range.lowerBound < rhs.range.lowerBound
+            }
+        }
+
+        if pipeTables.count > 1 {
+            pipeTables.sort { lhs, rhs in
+                lhs.fullRange.lowerBound < rhs.fullRange.lowerBound
+            }
         }
 
         semanticSpans.sort { lhs, rhs in
@@ -545,7 +639,12 @@ private struct PlanBuilder {
             hangingMarkers: hangingMarkers,
             fencedCodeBlocks: fencedCodeBlocks,
             atomicSkipRanges: atomicSkipRanges,
-            strippedProse: strippedProse
+            strippedProse: strippedProse,
+            listItems: listItems,
+            taskCheckboxes: taskCheckboxes,
+            thematicBreaks: thematicBreaks,
+            pipeTables: pipeTables,
+            frontmatter: frontmatter
         )
     }
 
@@ -572,16 +671,33 @@ private struct PlanBuilder {
             handleFencedCodeBlock(node)
             return false
         }
+        if symbol == blockSymbols.listItem {
+            handleListItem(node)
+            return true
+        }
+        if symbol == blockSymbols.thematicBreak {
+            handleThematicBreak(node)
+            return false
+        }
+        if symbol == blockSymbols.pipeTable {
+            handlePipeTable(node)
+            return false
+        }
+        if symbol == blockSymbols.minusMetadata {
+            handleFrontmatter(node, kind: .yaml)
+            return false
+        }
+        if symbol == blockSymbols.plusMetadata {
+            handleFrontmatter(node, kind: .toml)
+            return false
+        }
         if symbol == blockSymbols.inline || symbol == blockSymbols.pipeTableCell {
             handleInlineContainer(node)
             return false
         }
         if symbol == blockSymbols.indentedCodeBlock
             || symbol == blockSymbols.htmlBlock
-            || symbol == blockSymbols.minusMetadata
-            || symbol == blockSymbols.plusMetadata
             || symbol == blockSymbols.linkReferenceDefinition
-            || symbol == blockSymbols.thematicBreak
         {
             collectDirectBlockContinuations(in: node)
             return false
@@ -897,6 +1013,658 @@ private struct PlanBuilder {
         }
     }
 
+    private mutating func handleListItem(_ node: TSNode) {
+        var markerNode: TSNode?
+        var markerSymbol: TSSymbol = 0
+        var taskMarkerNode: TSNode?
+        var isTaskChecked = false
+        var firstParagraphNode: TSNode?
+        var firstContentNode: TSNode?
+
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            let sym = ts_node_symbol(child)
+            if markerNode == nil, blockSymbols.isListMarker(sym) {
+                markerNode = child
+                markerSymbol = sym
+            } else if taskMarkerNode == nil && sym == blockSymbols.taskListMarkerUnchecked {
+                taskMarkerNode = child
+                isTaskChecked = false
+            } else if taskMarkerNode == nil && sym == blockSymbols.taskListMarkerChecked {
+                taskMarkerNode = child
+                isTaskChecked = true
+            } else if sym == blockSymbols.blockContinuation {
+                continue
+            } else if firstContentNode == nil {
+                firstContentNode = child
+                if sym == blockSymbols.paragraph {
+                    firstParagraphNode = child
+                }
+            }
+        }
+
+        guard let marker = markerNode else {
+            return
+        }
+
+        let fullStart = Int(ts_node_start_byte(node))
+        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: Int(ts_node_end_byte(node)))
+        guard fullStart < fullEnd,
+              mapper.intersectsViewport(startByte: fullStart, endByte: fullEnd),
+              let fullUTF16 = mapper.utf16Range(forByteStart: fullStart, end: fullEnd)
+        else {
+            return
+        }
+
+        let rawMarkerStart = Int(ts_node_start_byte(marker))
+        let rawMarkerEnd = trimTrailingLineBreak(startByte: rawMarkerStart, endByte: Int(ts_node_end_byte(marker)))
+        guard rawMarkerStart < rawMarkerEnd else {
+            return
+        }
+
+        var trimmedMarkerStart = rawMarkerStart
+        var trimmedMarkerEnd = rawMarkerEnd
+        while trimmedMarkerStart < trimmedMarkerEnd,
+              let byte = mapper.byte(at: trimmedMarkerStart),
+              Self.isSpaceOrTab(byte)
+        {
+            trimmedMarkerStart += 1
+        }
+        while trimmedMarkerEnd > trimmedMarkerStart,
+              let byte = mapper.byte(at: trimmedMarkerEnd - 1),
+              Self.isSpaceOrTab(byte)
+        {
+            trimmedMarkerEnd -= 1
+        }
+        if trimmedMarkerStart >= trimmedMarkerEnd {
+            trimmedMarkerStart = rawMarkerStart
+            trimmedMarkerEnd = rawMarkerEnd
+        }
+
+        let listPrefixStart = resolveBlockContentStartAfterPrefix(
+            from: trimmedMarkerStart,
+            fallbackStart: rawMarkerStart
+        )
+        let prefixEnd = rawMarkerEnd
+        guard listPrefixStart < prefixEnd,
+              let markerUTF16 = mapper.utf16Range(forByteStart: trimmedMarkerStart, end: trimmedMarkerEnd),
+              let prefixUTF16 = mapper.utf16Range(forByteStart: listPrefixStart, end: prefixEnd)
+        else {
+            return
+        }
+
+        let markerKind: ListMarkerKind
+        if markerSymbol == blockSymbols.listMarkerMinus {
+            markerKind = .unordered(.minus)
+        } else if markerSymbol == blockSymbols.listMarkerPlus {
+            markerKind = .unordered(.plus)
+        } else if markerSymbol == blockSymbols.listMarkerStar {
+            markerKind = .unordered(.star)
+        } else if markerSymbol == blockSymbols.listMarkerDot {
+            markerKind = .ordered(
+                number: parseOrderedListNumber(startByte: trimmedMarkerStart, endByte: trimmedMarkerEnd),
+                delimiter: .dot
+            )
+        } else {
+            markerKind = .ordered(
+                number: parseOrderedListNumber(startByte: trimmedMarkerStart, endByte: trimmedMarkerEnd),
+                delimiter: .parenthesis
+            )
+        }
+
+        let depth = listNestingDepth(for: node)
+        let line = DocumentLineIndex(ts_node_start_point(marker).row)
+
+        let isMarkerRevealed: Bool
+        var contentFloorByte = prefixEnd
+        var contentFallbackAnchor = prefixUTF16.upperBound
+        var itemTextByteRange: Range<Int>?
+        var itemTextUTF16: UTF16Range?
+
+        if let taskMarker = taskMarkerNode {
+            let rawTaskStart = Int(ts_node_start_byte(taskMarker))
+            let rawTaskEnd = trimTrailingLineBreak(
+                startByte: rawTaskStart,
+                endByte: Int(ts_node_end_byte(taskMarker))
+            )
+            var bracketStart = rawTaskStart
+            var bracketEnd = rawTaskEnd
+            while bracketStart < bracketEnd,
+                  let byte = mapper.byte(at: bracketStart),
+                  Self.isSpaceOrTab(byte)
+            {
+                bracketStart += 1
+            }
+            while bracketEnd > bracketStart,
+                  let byte = mapper.byte(at: bracketEnd - 1),
+                  Self.isSpaceOrTab(byte)
+            {
+                bracketEnd -= 1
+            }
+            if bracketStart >= bracketEnd {
+                bracketStart = rawTaskStart
+                bracketEnd = rawTaskEnd
+            }
+
+            var taskPrefixEnd = bracketEnd
+            if let nextByte = mapper.byte(at: taskPrefixEnd), Self.isSpaceOrTab(nextByte) {
+                taskPrefixEnd += 1
+            }
+            contentFloorByte = max(contentFloorByte, taskPrefixEnd)
+
+            if let paragraph = firstParagraphNode,
+               let textBytes = inlineContentByteRange(of: paragraph, floorByte: taskPrefixEnd),
+               let utf16 = mapper.utf16Range(forByteStart: textBytes.lowerBound, end: textBytes.upperBound)
+            {
+                itemTextByteRange = textBytes
+                itemTextUTF16 = utf16
+            }
+
+            let isOrdered = !markerKind.isUnordered
+            if isOrdered {
+                emitClippedSemanticSpan(
+                    startByte: trimmedMarkerStart,
+                    endByte: trimmedMarkerEnd,
+                    kind: .orderedListMarker
+                )
+            }
+
+            let taskPrefixStart = isOrdered ? bracketStart : listPrefixStart
+            let orderedPrefixColumnCount = isOrdered ? max(0, bracketStart - listPrefixStart) : 0
+
+            if bracketStart < bracketEnd,
+               taskPrefixStart < taskPrefixEnd,
+               let bracketUTF16 = mapper.utf16Range(forByteStart: bracketStart, end: bracketEnd),
+               let taskPrefixUTF16 = mapper.utf16Range(forByteStart: taskPrefixStart, end: taskPrefixEnd)
+            {
+                let taskRevealed = isSelectionActive(for: taskPrefixUTF16)
+                emitBlockDelimiter(
+                    rawRange: taskPrefixStart..<taskPrefixEnd,
+                    kind: .taskListMarker,
+                    role: .delimiterRun,
+                    ownerNodeRange: taskPrefixUTF16,
+                    isActive: taskRevealed
+                )
+                if isTaskChecked, let textBytes = itemTextByteRange {
+                    emitClippedSemanticSpan(
+                        startByte: textBytes.lowerBound,
+                        endByte: textBytes.upperBound,
+                        kind: .completedTaskItem
+                    )
+                }
+                taskCheckboxes.append(
+                    TaskCheckboxDescriptor(
+                        line: line,
+                        depth: depth,
+                        isChecked: isTaskChecked,
+                        bracketRange: bracketUTF16,
+                        markerPrefixRange: taskPrefixUTF16,
+                        itemTextRange: itemTextUTF16,
+                        isRevealed: taskRevealed,
+                        isOrderedList: isOrdered,
+                        orderedPrefixColumnCount: orderedPrefixColumnCount
+                    )
+                )
+                isMarkerRevealed = isOrdered ? true : taskRevealed
+                contentFallbackAnchor = taskPrefixUTF16.upperBound
+            } else {
+                isMarkerRevealed = true
+            }
+        } else {
+            if let paragraph = firstParagraphNode,
+               let textBytes = inlineContentByteRange(of: paragraph, floorByte: prefixEnd),
+               let utf16 = mapper.utf16Range(forByteStart: textBytes.lowerBound, end: textBytes.upperBound)
+            {
+                itemTextByteRange = textBytes
+                itemTextUTF16 = utf16
+            }
+
+            if markerKind.isUnordered {
+                let revealed = isSelectionActive(for: prefixUTF16)
+                emitBlockDelimiter(
+                    rawRange: listPrefixStart..<prefixEnd,
+                    kind: .listMarker,
+                    role: .delimiterRun,
+                    ownerNodeRange: prefixUTF16,
+                    isActive: revealed
+                )
+                isMarkerRevealed = revealed
+            } else {
+                emitClippedSemanticSpan(
+                    startByte: trimmedMarkerStart,
+                    endByte: trimmedMarkerEnd,
+                    kind: .orderedListMarker
+                )
+                isMarkerRevealed = true
+            }
+        }
+
+        let contentUTF16: UTF16Range
+        if let itemTextUTF16 {
+            contentUTF16 = itemTextUTF16
+        } else if let contentNode = firstContentNode {
+            let cStart = max(contentFloorByte, Int(ts_node_start_byte(contentNode)))
+            let cEnd = max(cStart, trimTrailingLineBreak(startByte: cStart, endByte: Int(ts_node_end_byte(contentNode))))
+            contentUTF16 = mapper.utf16Range(forByteStart: cStart, end: cEnd)
+                ?? UTF16Range(emptyAt: contentFallbackAnchor)
+        } else {
+            contentUTF16 = UTF16Range(emptyAt: contentFallbackAnchor)
+        }
+
+        listItems.append(
+            ListItemDescriptor(
+                line: line,
+                depth: depth,
+                markerKind: markerKind,
+                fullRange: fullUTF16,
+                markerRange: markerUTF16,
+                prefixRange: prefixUTF16,
+                contentRange: contentUTF16,
+                isMarkerRevealed: isMarkerRevealed,
+                hasTaskCheckbox: taskMarkerNode != nil
+            )
+        )
+    }
+
+    private func inlineContentByteRange(of paragraphNode: TSNode, floorByte: Int) -> Range<Int>? {
+        var targetNode = paragraphNode
+        let childCount = ts_node_named_child_count(paragraphNode)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(paragraphNode, index)
+            if ts_node_symbol(child) == blockSymbols.inline {
+                targetNode = child
+                break
+            }
+        }
+        let start = max(floorByte, Int(ts_node_start_byte(targetNode)))
+        let end = trimTrailingLineBreak(startByte: start, endByte: Int(ts_node_end_byte(targetNode)))
+        guard start < end else {
+            return nil
+        }
+        return start..<end
+    }
+
+    private func listNestingDepth(for listItemNode: TSNode) -> Int {
+        var depth = 0
+        var current = ts_node_parent(listItemNode)
+        while !ts_node_is_null(current) {
+            if ts_node_symbol(current) == blockSymbols.list {
+                depth += 1
+            }
+            current = ts_node_parent(current)
+        }
+        return max(1, depth)
+    }
+
+    private func parseOrderedListNumber(startByte: Int, endByte: Int) -> Int {
+        var number = 0
+        var foundDigit = false
+        var idx = startByte
+        while idx < endByte, let byte = mapper.byte(at: idx) {
+            if byte >= 0x30 && byte <= 0x39 {
+                number = number &* 10 &+ Int(byte - 0x30)
+                foundDigit = true
+            } else if foundDigit {
+                break
+            }
+            idx += 1
+        }
+        return foundDigit ? number : 1
+    }
+
+    private func resolveBlockContentStartAfterPrefix(from targetStart: Int, fallbackStart: Int) -> Int {
+        var cursor = targetStart
+        while cursor > 0, let prev = mapper.byte(at: cursor - 1), Self.isSpaceOrTab(prev) {
+            cursor -= 1
+        }
+        if cursor == 0 {
+            return 0
+        }
+        guard let preceding = mapper.byte(at: cursor - 1) else {
+            return fallbackStart
+        }
+        if Self.isLineBreak(preceding) {
+            return cursor
+        }
+        if preceding == 0x3E {
+            if cursor < targetStart, let afterGT = mapper.byte(at: cursor), Self.isSpaceOrTab(afterGT) {
+                return cursor + 1
+            }
+            return cursor
+        }
+        return fallbackStart
+    }
+
+    private mutating func handleThematicBreak(_ node: TSNode) {
+        collectDirectBlockContinuations(in: node)
+
+        var rawStart = Int(ts_node_start_byte(node))
+        let trimmedEnd = trimTrailingLineBreak(startByte: rawStart, endByte: Int(ts_node_end_byte(node)))
+        guard rawStart < trimmedEnd else {
+            return
+        }
+
+        while rawStart < trimmedEnd {
+            var scan = rawStart
+            while scan < trimmedEnd, let b = mapper.byte(at: scan), Self.isSpaceOrTab(b) {
+                scan += 1
+            }
+            if scan < trimmedEnd, mapper.byte(at: scan) == 0x3E {
+                rawStart = scan + 1
+                if rawStart < trimmedEnd, let after = mapper.byte(at: rawStart), Self.isSpaceOrTab(after) {
+                    rawStart += 1
+                }
+            } else {
+                break
+            }
+        }
+
+        let contentStart = resolveBlockContentStartAfterPrefix(from: rawStart, fallbackStart: rawStart)
+        guard contentStart < trimmedEnd,
+              mapper.intersectsViewport(startByte: contentStart, endByte: trimmedEnd),
+              let contentUTF16 = mapper.utf16Range(forByteStart: contentStart, end: trimmedEnd)
+        else {
+            return
+        }
+
+        let active = isSelectionActive(for: contentUTF16)
+        let line = DocumentLineIndex(ts_node_start_point(node).row)
+        thematicBreaks.append(
+            ThematicBreakDescriptor(
+                line: line,
+                range: contentUTF16,
+                isRevealed: active
+            )
+        )
+        emitBlockDelimiter(
+            rawRange: contentStart..<trimmedEnd,
+            kind: .thematicBreak,
+            role: .delimiterRun,
+            ownerNodeRange: contentUTF16,
+            isActive: active
+        )
+    }
+
+    private mutating func handlePipeTable(_ node: TSNode) {
+        let fullStart = Int(ts_node_start_byte(node))
+        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: Int(ts_node_end_byte(node)))
+        guard fullStart < fullEnd,
+              mapper.intersectsViewport(startByte: fullStart, endByte: fullEnd),
+              let fullUTF16 = mapper.utf16Range(forByteStart: fullStart, end: fullEnd)
+        else {
+            return
+        }
+
+        var headerRowRange: UTF16Range?
+        var delimiterRowRange: UTF16Range?
+        var pipeDelimiterRanges: [UTF16Range] = []
+
+        let childCount = ts_node_named_child_count(node)
+        for index in 0..<childCount {
+            let child = ts_node_named_child(node, index)
+            let sym = ts_node_symbol(child)
+            if sym == blockSymbols.blockContinuation {
+                collectBlockquoteMarker(from: child)
+                continue
+            }
+
+            let rowStart = Int(ts_node_start_byte(child))
+            let rowEnd = trimTrailingLineBreak(startByte: rowStart, endByte: Int(ts_node_end_byte(child)))
+            let rowVisible = mapper.intersectsViewport(startByte: rowStart, endByte: max(rowStart, Int(ts_node_end_byte(child))))
+
+            if sym == blockSymbols.pipeTableHeader {
+                if rowStart < rowEnd {
+                    headerRowRange = mapper.utf16Range(forByteStart: rowStart, end: rowEnd)
+                    if rowVisible {
+                        emitClippedSemanticSpan(startByte: rowStart, endByte: rowEnd, kind: .pipeTableHeader)
+                    }
+                }
+                if rowVisible {
+                    collectPipeTableRow(child, parseCells: true, pipeRanges: &pipeDelimiterRanges)
+                }
+            } else if sym == blockSymbols.pipeTableDelimiterRow {
+                if rowStart < rowEnd {
+                    delimiterRowRange = mapper.utf16Range(forByteStart: rowStart, end: rowEnd)
+                    if rowVisible {
+                        emitClippedSemanticSpan(startByte: rowStart, endByte: rowEnd, kind: .pipeTableDelimiterRow)
+                    }
+                }
+                if rowVisible {
+                    collectPipeTableRow(child, parseCells: false, pipeRanges: &pipeDelimiterRanges)
+                }
+            } else if sym == blockSymbols.pipeTableRow {
+                if rowVisible {
+                    collectPipeTableRow(child, parseCells: true, pipeRanges: &pipeDelimiterRanges)
+                }
+            }
+        }
+
+        guard let resolvedHeaderRange = headerRowRange else {
+            return
+        }
+
+        pipeTables.append(
+            PipeTableDescriptor(
+                fullRange: fullUTF16,
+                headerRowRange: resolvedHeaderRange,
+                delimiterRowRange: delimiterRowRange,
+                pipeDelimiterRanges: pipeDelimiterRanges
+            )
+        )
+    }
+
+    private mutating func collectPipeTableRow(
+        _ rowNode: TSNode,
+        parseCells: Bool,
+        pipeRanges: inout [UTF16Range]
+    ) {
+        let count = ts_node_child_count(rowNode)
+        for index in 0..<count {
+            let child = ts_node_child(rowNode, index)
+            let cStart = Int(ts_node_start_byte(child))
+            let cEnd = Int(ts_node_end_byte(child))
+            guard cStart < cEnd else {
+                continue
+            }
+            if !ts_node_is_named(child) {
+                if cEnd == cStart + 1,
+                   mapper.byte(at: cStart) == 0x7C,
+                   let clipped = mapper.clipToViewport(startByte: cStart, endByte: cEnd),
+                   let pipeUTF16 = mapper.utf16Range(forByteStart: clipped.lowerBound, end: clipped.upperBound),
+                   !pipeUTF16.isEmpty
+                {
+                    semanticSpans.append(SemanticSpan(range: pipeUTF16, kind: .pipeTablePipe))
+                    pipeRanges.append(pipeUTF16)
+                }
+            } else {
+                let sym = ts_node_symbol(child)
+                if sym == blockSymbols.blockContinuation {
+                    collectBlockquoteMarker(from: child)
+                } else if parseCells && sym == blockSymbols.pipeTableCell
+                    && mapper.intersectsViewport(startByte: cStart, endByte: cEnd)
+                {
+                    handleInlineContainer(child)
+                }
+            }
+        }
+    }
+
+    private mutating func handleFrontmatter(_ node: TSNode, kind: FrontmatterKind) {
+        let fullStart = Int(ts_node_start_byte(node))
+        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: Int(ts_node_end_byte(node)))
+        guard fullStart < fullEnd,
+              mapper.intersectsViewport(startByte: fullStart, endByte: fullEnd),
+              let fullUTF16 = mapper.utf16Range(forByteStart: fullStart, end: fullEnd),
+              let slice = mapper.sliceBytes(startByte: fullStart, endByte: fullEnd)
+        else {
+            return
+        }
+
+        let baseShift = fullStart - slice.startIndex
+        var lineBounds: [(start: Int, end: Int)] = []
+        var lineStart = slice.startIndex
+        var cursor = slice.startIndex
+        while cursor <= slice.endIndex {
+            let atEnd = cursor == slice.endIndex
+            if atEnd || slice[cursor] == 0x0A {
+                var lineEnd = cursor
+                if lineEnd > lineStart && slice[lineEnd - 1] == 0x0D {
+                    lineEnd -= 1
+                }
+                lineBounds.append((lineStart, lineEnd))
+                lineStart = cursor + 1
+            }
+            cursor += 1
+        }
+
+        guard let firstLine = lineBounds.first,
+              firstLine.start < firstLine.end,
+              let openingFenceUTF16 = mapper.utf16Range(
+                  forByteStart: baseShift + firstLine.start,
+                  end: baseShift + firstLine.end
+              )
+        else {
+            return
+        }
+        emitClippedSemanticSpan(
+            startByte: baseShift + firstLine.start,
+            endByte: baseShift + firstLine.end,
+            kind: .frontmatterFence
+        )
+
+        var closingFenceUTF16: UTF16Range?
+        var interiorEndIndex = lineBounds.count
+        if lineBounds.count > 1, let lastLine = lineBounds.last, lastLine.start < lastLine.end {
+            var trimStart = lastLine.start
+            var trimEnd = lastLine.end
+            while trimStart < trimEnd && Self.isSpaceOrTab(slice[trimStart]) {
+                trimStart += 1
+            }
+            while trimEnd > trimStart && Self.isSpaceOrTab(slice[trimEnd - 1]) {
+                trimEnd -= 1
+            }
+            let isClosingFence: Bool
+            if trimEnd - trimStart >= 3 {
+                let b0 = slice[trimStart]
+                let b1 = slice[trimStart + 1]
+                let b2 = slice[trimStart + 2]
+                switch kind {
+                case .yaml:
+                    isClosingFence = (b0 == 0x2D && b1 == 0x2D && b2 == 0x2D)
+                        || (b0 == 0x2E && b1 == 0x2E && b2 == 0x2E)
+                case .toml:
+                    isClosingFence = (b0 == 0x2B && b1 == 0x2B && b2 == 0x2B)
+                }
+            } else {
+                isClosingFence = false
+            }
+
+            if isClosingFence {
+                closingFenceUTF16 = mapper.utf16Range(
+                    forByteStart: baseShift + lastLine.start,
+                    end: baseShift + lastLine.end
+                )
+                emitClippedSemanticSpan(
+                    startByte: baseShift + lastLine.start,
+                    endByte: baseShift + lastLine.end,
+                    kind: .frontmatterFence
+                )
+                interiorEndIndex = lineBounds.count - 1
+            }
+        }
+
+        var keyRanges: [UTF16Range] = []
+        if interiorEndIndex > 1 {
+            for lineIdx in 1..<interiorEndIndex {
+                let line = lineBounds[lineIdx]
+                var firstNonSpace = line.start
+                var lastNonSpaceEnd = line.end
+                while firstNonSpace < lastNonSpaceEnd && Self.isSpaceOrTab(slice[firstNonSpace]) {
+                    firstNonSpace += 1
+                }
+                while lastNonSpaceEnd > firstNonSpace && Self.isSpaceOrTab(slice[lastNonSpaceEnd - 1]) {
+                    lastNonSpaceEnd -= 1
+                }
+                guard firstNonSpace < lastNonSpaceEnd else {
+                    continue
+                }
+
+                let firstByte = slice[firstNonSpace]
+                if firstByte == 0x23 {
+                    continue
+                }
+
+                var keyEndSliceIndex: Int?
+                switch kind {
+                case .yaml:
+                    if firstByte == 0x2D
+                        && (firstNonSpace + 1 == lastNonSpaceEnd || Self.isSpaceOrTab(slice[firstNonSpace + 1]))
+                    {
+                        continue
+                    }
+                    var idx = firstNonSpace
+                    while idx < lastNonSpaceEnd {
+                        if slice[idx] == 0x3A
+                            && (idx + 1 == lastNonSpaceEnd || Self.isSpaceOrTab(slice[idx + 1]))
+                        {
+                            var trimmedEnd = idx
+                            while trimmedEnd > firstNonSpace && Self.isSpaceOrTab(slice[trimmedEnd - 1]) {
+                                trimmedEnd -= 1
+                            }
+                            if trimmedEnd > firstNonSpace {
+                                keyEndSliceIndex = trimmedEnd
+                            }
+                            break
+                        }
+                        idx += 1
+                    }
+
+                case .toml:
+                    if firstByte == 0x5B && slice[lastNonSpaceEnd - 1] == 0x5D {
+                        keyEndSliceIndex = lastNonSpaceEnd
+                    } else {
+                        var idx = firstNonSpace
+                        while idx < lastNonSpaceEnd {
+                            let byte = slice[idx]
+                            if byte == 0x23 {
+                                break
+                            }
+                            if byte == 0x3D {
+                                var trimmedEnd = idx
+                                while trimmedEnd > firstNonSpace && Self.isSpaceOrTab(slice[trimmedEnd - 1]) {
+                                    trimmedEnd -= 1
+                                }
+                                if trimmedEnd > firstNonSpace {
+                                    keyEndSliceIndex = trimmedEnd
+                                }
+                                break
+                            }
+                            idx += 1
+                        }
+                    }
+                }
+
+                if let keyEnd = keyEndSliceIndex {
+                    let absKeyStart = baseShift + firstNonSpace
+                    let absKeyEnd = baseShift + keyEnd
+                    emitClippedSemanticSpan(startByte: absKeyStart, endByte: absKeyEnd, kind: .frontmatterKey)
+                    if let keyUTF16 = mapper.utf16Range(forByteStart: absKeyStart, end: absKeyEnd) {
+                        keyRanges.append(keyUTF16)
+                    }
+                }
+            }
+        }
+
+        frontmatter = FrontmatterDescriptor(
+            kind: kind,
+            fullRange: fullUTF16,
+            openingFenceRange: openingFenceUTF16,
+            closingFenceRange: closingFenceUTF16,
+            keyRanges: keyRanges
+        )
+    }
+
     private mutating func collectDirectBlockContinuations(in node: TSNode) {
         let childCount = ts_node_named_child_count(node)
         guard childCount > 0 else {
@@ -1131,6 +1899,11 @@ private struct PlanBuilder {
         let symbol = ts_node_symbol(node)
 
         if symbol == inlineSymbols.backslashEscape {
+            handleBackslashEscapeNode(node, allowedRanges: allowedRanges)
+            return
+        }
+        if symbol == inlineSymbols.uriAutolink || symbol == inlineSymbols.emailAutolink {
+            handleAutolinkNode(node, allowedRanges: allowedRanges)
             return
         }
         if symbol == inlineSymbols.emphasis {
@@ -1467,6 +2240,58 @@ private struct PlanBuilder {
         visitInlineChildren(of: desc, allowedRanges: allowedRanges, inheritedActivationRange: nil)
     }
 
+    private mutating func handleAutolinkNode(_ node: TSNode, allowedRanges: [Range<Int>]) {
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard nodeEnd - nodeStart >= 3,
+              mapper.byte(at: nodeStart) == 0x3C,
+              mapper.byte(at: nodeEnd - 1) == 0x3E,
+              let ownerUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd)
+        else {
+            return
+        }
+
+        let active = isSelectionActive(for: ownerUTF16)
+        emitDelimiter(
+            rawRange: nodeStart..<(nodeStart + 1),
+            kind: .autolinkOpening,
+            role: .openingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitDelimiter(
+            rawRange: (nodeEnd - 1)..<nodeEnd,
+            kind: .autolinkClosing,
+            role: .closingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+        emitClippedSemanticSpan(startByte: nodeStart + 1, endByte: nodeEnd - 1, kind: .link)
+    }
+
+    private mutating func handleBackslashEscapeNode(_ node: TSNode, allowedRanges: [Range<Int>]) {
+        let nodeStart = Int(ts_node_start_byte(node))
+        let nodeEnd = Int(ts_node_end_byte(node))
+        guard nodeEnd - nodeStart >= 2,
+              mapper.byte(at: nodeStart) == 0x5C,
+              let ownerUTF16 = mapper.utf16Range(forByteStart: nodeStart, end: nodeEnd)
+        else {
+            return
+        }
+
+        let active = isSelectionActive(for: ownerUTF16)
+        emitDelimiter(
+            rawRange: nodeStart..<(nodeStart + 1),
+            kind: .backslashEscape,
+            role: .openingDelimiter,
+            ownerNodeRange: ownerUTF16,
+            isActive: active,
+            allowedRanges: allowedRanges
+        )
+    }
+
     private mutating func visitInteriorChildren(
         of parent: TSNode,
         interiorStartIndex: UInt32,
@@ -1569,6 +2394,23 @@ private struct PlanBuilder {
             closingRange: closeStart..<closeEnd,
             firstInteriorChildIndex: adjustedFirstInterior,
             lastInteriorChildIndex: clampedLastInterior
+        )
+    }
+
+    private mutating func emitBlockDelimiter(
+        rawRange: Range<Int>,
+        kind: ConcealedDelimiterKind,
+        role: AtomicSkipRole,
+        ownerNodeRange: UTF16Range,
+        isActive: Bool
+    ) {
+        emitDelimiter(
+            rawRange: rawRange,
+            kind: kind,
+            role: role,
+            ownerNodeRange: ownerNodeRange,
+            isActive: isActive,
+            allowedRanges: [rawRange]
         )
     }
 

@@ -113,15 +113,29 @@ final class ConcealmentTests: XCTestCase {
         let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
 
         let concealedTokens = plan.concealedSpans.map { (sliceUTF16(markdown, range: $0.range), $0.kind) }
-        XCTAssertEqual(concealedTokens.count, 4)
-        XCTAssertEqual(concealedTokens[0].0, "**")
-        XCTAssertEqual(concealedTokens[0].1, .strongEmphasis)
-        XCTAssertEqual(concealedTokens[1].0, "**")
-        XCTAssertEqual(concealedTokens[1].1, .strongEmphasis)
-        XCTAssertEqual(concealedTokens[2].0, "`")
-        XCTAssertEqual(concealedTokens[2].1, .codeSpan)
-        XCTAssertEqual(concealedTokens[3].0, "`")
-        XCTAssertEqual(concealedTokens[3].1, .codeSpan)
+        let nonEscapeTokens = concealedTokens.filter { $0.1 != .backslashEscape }
+        let escapeTokens = concealedTokens.filter { $0.1 == .backslashEscape }
+
+        XCTAssertEqual(nonEscapeTokens.count, 4)
+        XCTAssertEqual(nonEscapeTokens[0].0, "**")
+        XCTAssertEqual(nonEscapeTokens[0].1, .strongEmphasis)
+        XCTAssertEqual(nonEscapeTokens[1].0, "**")
+        XCTAssertEqual(nonEscapeTokens[1].1, .strongEmphasis)
+        XCTAssertEqual(nonEscapeTokens[2].0, "`")
+        XCTAssertEqual(nonEscapeTokens[2].1, .codeSpan)
+        XCTAssertEqual(nonEscapeTokens[3].0, "`")
+        XCTAssertEqual(nonEscapeTokens[3].1, .codeSpan)
+
+        XCTAssertEqual(escapeTokens.count, 12)
+        XCTAssertTrue(escapeTokens.allSatisfy { $0.0 == "\\" })
+
+        let frontmatter = try XCTUnwrap(plan.frontmatter)
+        XCTAssertEqual(frontmatter.kind, .yaml)
+        for span in plan.concealedSpans {
+            let overlapsFrontmatter = span.range.lowerBound < frontmatter.fullRange.upperBound
+                && span.range.upperBound > frontmatter.fullRange.lowerBound
+            XCTAssertFalse(overlapsFrontmatter, "Frontmatter must never contain concealed Markdown spans")
+        }
 
         XCTAssertTrue(plan.hangingMarkers.isEmpty)
         XCTAssertTrue(plan.strippedProse.proseText.contains("[TODO]"))
@@ -129,6 +143,11 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertTrue(plan.strippedProse.proseText.contains("![shortcut]"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("[](https://empty.test)"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("![](https://empty.img)"))
+        XCTAssertTrue(
+            plan.strippedProse.proseText.contains(
+                "Escapes *star* _under_ `tick` ~~tilde~~ [brackets](https://example.com)."
+            )
+        )
         XCTAssertTrue(plan.strippedProse.proseText.contains("*not* **bold** ~~del~~ [link](https://example.com)"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("# Fenced heading"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("**fenced bold**"))
@@ -645,5 +664,585 @@ final class ConcealmentTests: XCTestCase {
         let alignedPlan = ConcealmentPlan.build(engine: engine, viewport: midViewport, selection: nil, chromeMode: .technicalIDE)
         XCTAssertLessThan(alignedPlan.viewportUTF8Range.lowerBound.rawValue, midScalarByte)
         XCTAssertEqual(alignedPlan.strippedProse.proseText, "👩‍👩‍👧‍👦 tail")
+    }
+
+    func testTier1UnorderedAndOrderedNestedLists() throws {
+        let markdown = """
+        - **bold** root
+          * level two
+            + level three
+        1. first ordered
+           2) nested ordered
+
+        > - quoted item
+        >   - nested quoted
+        """
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        XCTAssertEqual(plan.listItems.count, 7)
+        XCTAssertEqual(plan.listItems.map(\.depth), [1, 2, 3, 1, 2, 1, 2])
+        XCTAssertEqual(
+            plan.listItems.map(\.markerKind),
+            [
+                .unordered(.minus),
+                .unordered(.star),
+                .unordered(.plus),
+                .ordered(number: 1, delimiter: .dot),
+                .ordered(number: 2, delimiter: .parenthesis),
+                .unordered(.minus),
+                .unordered(.minus),
+            ]
+        )
+        XCTAssertTrue(plan.listItems.allSatisfy { !$0.hasTaskCheckbox })
+        XCTAssertEqual(
+            plan.listItems.map { sliceUTF16(markdown, range: $0.markerRange) },
+            ["-", "*", "+", "1.", "2)", "-", "-"]
+        )
+        XCTAssertEqual(
+            plan.listItems.map { sliceUTF16(markdown, range: $0.prefixRange) },
+            ["- ", "  * ", "    + ", "1. ", "   2) ", "- ", "  - "]
+        )
+
+        let listConcealed = plan.concealedSpans.filter { $0.kind == .listMarker }
+        XCTAssertEqual(listConcealed.count, 5)
+        XCTAssertTrue(listConcealed.allSatisfy { $0.kind.isBlockLevel })
+        XCTAssertEqual(
+            listConcealed.map { sliceUTF16(markdown, range: $0.range) },
+            ["- ", "  * ", "    + ", "- ", "  - "]
+        )
+
+        let orderedSemantic = plan.semanticSpans.filter { $0.kind == .orderedListMarker }
+        XCTAssertEqual(orderedSemantic.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "2)"])
+
+        for marker in plan.hangingMarkers {
+            for span in plan.concealedSpans {
+                let overlaps = span.range.lowerBound < marker.prefixRange.upperBound
+                    && span.range.upperBound > marker.prefixRange.lowerBound
+                XCTAssertFalse(overlaps, "List concealed span overlapped blockquote hanging marker")
+            }
+        }
+
+        let levelTwoItem = plan.listItems[1]
+        let revealedPlan = ConcealmentPlan.build(
+            engine: engine,
+            selection: UTF16Range(emptyAt: levelTwoItem.markerRange.lowerBound),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertFalse(revealedPlan.listItems[0].isMarkerRevealed)
+        XCTAssertTrue(revealedPlan.listItems[1].isMarkerRevealed)
+        XCTAssertFalse(revealedPlan.listItems[2].isMarkerRevealed)
+        XCTAssertTrue(revealedPlan.listItems[3].isMarkerRevealed)
+        XCTAssertEqual(
+            revealedPlan.revealedDelimiterSpans.map { sliceUTF16(markdown, range: $0.range) },
+            ["  * "]
+        )
+        XCTAssertEqual(revealedPlan.concealedSpans.filter { $0.kind == .listMarker }.count, 4)
+
+        let proseLines = plan.strippedProse.proseText.components(separatedBy: "\n")
+        XCTAssertEqual(proseLines[0], "bold root")
+        XCTAssertEqual(proseLines[1], "level two")
+        XCTAssertEqual(proseLines[2], "level three")
+        XCTAssertEqual(proseLines[3], "1. first ordered")
+        XCTAssertEqual(proseLines[4], "   2) nested ordered")
+        XCTAssertEqual(proseLines[6], "> quoted item")
+        XCTAssertEqual(proseLines[7], "> nested quoted")
+
+        assertSymmetricAtomicSteps(markdown: markdown, plan: plan)
+    }
+
+    func testTier1GFMTaskLists() throws {
+        let markdown = """
+        - [ ] Open item
+        - [x] Done parent
+          - [X] Nested done
+          - [ ] Nested open
+        1. [ ] Ordered open
+        2) [X] Ordered done
+
+        > - [x] Quoted done
+        """
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        XCTAssertEqual(plan.taskCheckboxes.count, 7)
+        XCTAssertEqual(plan.listItems.count, 7)
+        XCTAssertTrue(plan.listItems.allSatisfy(\.hasTaskCheckbox))
+        XCTAssertTrue(plan.concealedSpans.filter { $0.kind == .listMarker }.isEmpty)
+
+        let taskDelimiters = plan.concealedSpans.filter { $0.kind == .taskListMarker }
+        XCTAssertEqual(taskDelimiters.count, 7)
+        XCTAssertEqual(
+            taskDelimiters.map { sliceUTF16(markdown, range: $0.range) },
+            ["- [ ] ", "- [x] ", "  - [X] ", "  - [ ] ", "[ ] ", "[X] ", "- [x] "]
+        )
+
+        XCTAssertEqual(plan.taskCheckboxes.map(\.isChecked), [false, true, true, false, false, true, true])
+        XCTAssertEqual(plan.taskCheckboxes.map(\.depth), [1, 1, 2, 2, 1, 1, 1])
+        XCTAssertEqual(plan.taskCheckboxes.map(\.isOrderedList), [false, false, false, false, true, true, false])
+        XCTAssertEqual(plan.taskCheckboxes.map(\.orderedPrefixColumnCount), [0, 0, 0, 0, 3, 3, 0])
+        XCTAssertEqual(
+            plan.taskCheckboxes.map { sliceUTF16(markdown, range: $0.bracketRange) },
+            ["[ ]", "[x]", "[X]", "[ ]", "[ ]", "[X]", "[x]"]
+        )
+        XCTAssertTrue(plan.taskCheckboxes.allSatisfy { $0.bracketRange.length == 3 })
+        XCTAssertEqual(
+            plan.taskCheckboxes.compactMap { $0.itemTextRange.map { sliceUTF16(markdown, range: $0) } },
+            ["Open item", "Done parent", "Nested done", "Nested open", "Ordered open", "Ordered done", "Quoted done"]
+        )
+
+        let completedSpans = plan.semanticSpans.filter { $0.kind == .completedTaskItem }
+        XCTAssertEqual(
+            completedSpans.map { sliceUTF16(markdown, range: $0.range) },
+            ["Done parent", "Nested done", "Ordered done", "Quoted done"]
+        )
+
+        let orderedSpans = plan.semanticSpans.filter { $0.kind == .orderedListMarker }
+        XCTAssertEqual(orderedSpans.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "2)"])
+
+        let proseLines = plan.strippedProse.proseText.components(separatedBy: "\n")
+        XCTAssertEqual(proseLines[0], "Open item")
+        XCTAssertEqual(proseLines[1], "Done parent")
+        XCTAssertEqual(proseLines[2], "Nested done")
+        XCTAssertEqual(proseLines[3], "Nested open")
+        XCTAssertEqual(proseLines[4], "1. Ordered open")
+        XCTAssertEqual(proseLines[5], "2) Ordered done")
+        XCTAssertEqual(proseLines[7], "> Quoted done")
+
+        let doneParent = plan.taskCheckboxes[1]
+        let revealedPlan = ConcealmentPlan.build(
+            engine: engine,
+            selection: UTF16Range(emptyAt: doneParent.bracketRange.lowerBound),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertTrue(revealedPlan.taskCheckboxes[1].isRevealed)
+        XCTAssertTrue(revealedPlan.listItems[1].isMarkerRevealed)
+        XCTAssertFalse(revealedPlan.taskCheckboxes[0].isRevealed)
+        XCTAssertEqual(
+            revealedPlan.revealedDelimiterSpans.map { sliceUTF16(markdown, range: $0.range) },
+            ["- [x] "]
+        )
+        XCTAssertEqual(
+            revealedPlan.strippedProse.proseText.components(separatedBy: "\n")[1],
+            "- [x] Done parent"
+        )
+
+        assertSymmetricAtomicSteps(markdown: markdown, plan: plan)
+    }
+
+    func testTier1ThematicBreaks() throws {
+        let markdown = """
+        Above
+
+        ---
+
+        ***
+
+        ___
+
+        - - -
+
+        > ---
+
+        Setext Heading
+        ---
+        """
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        XCTAssertEqual(plan.thematicBreaks.count, 5)
+        XCTAssertEqual(
+            plan.thematicBreaks.map { sliceUTF16(markdown, range: $0.range) },
+            ["---", "***", "___", "- - -", "---"]
+        )
+        XCTAssertTrue(plan.thematicBreaks.allSatisfy { !$0.isRevealed })
+
+        let concealedBreaks = plan.concealedSpans.filter { $0.kind == .thematicBreak }
+        XCTAssertEqual(concealedBreaks.count, 5)
+        XCTAssertTrue(concealedBreaks.allSatisfy { $0.kind.isBlockLevel })
+
+        for marker in plan.hangingMarkers {
+            for span in concealedBreaks {
+                let overlaps = span.range.lowerBound < marker.prefixRange.upperBound
+                    && span.range.upperBound > marker.prefixRange.lowerBound
+                XCTAssertFalse(overlaps)
+            }
+        }
+
+        let firstBreak = plan.thematicBreaks[0]
+        for pos in firstBreak.range.lowerBound.rawValue...firstBreak.range.upperBound.rawValue {
+            let activePlan = ConcealmentPlan.build(
+                engine: engine,
+                selection: try caret(pos),
+                chromeMode: .technicalIDE
+            )
+            XCTAssertTrue(activePlan.thematicBreaks[0].isRevealed)
+            XCTAssertFalse(activePlan.thematicBreaks[1].isRevealed)
+            XCTAssertEqual(activePlan.revealedDelimiterSpans.map { sliceUTF16(markdown, range: $0.range) }, ["---"])
+            XCTAssertEqual(activePlan.concealedSpans.filter { $0.kind == .thematicBreak }.count, 4)
+        }
+
+        let proseLines = plan.strippedProse.proseText.components(separatedBy: "\n")
+        XCTAssertEqual(proseLines[2], "")
+        XCTAssertEqual(proseLines[4], "")
+        XCTAssertEqual(proseLines[10], "> ")
+
+        assertSymmetricAtomicSteps(markdown: markdown, plan: plan)
+    }
+
+    func testTier1PipeTables() throws {
+        let markdown = """
+        | Key | Value |
+        | :--- | ---: |
+        | **bold** | a \\| b |
+
+        Name | Detail
+        --- | ---
+        *italic* | `code`
+
+        > | Q1 | Q2 |
+        > | - | - |
+        > | [link](https://example.com) | 2 |
+        """
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        XCTAssertEqual(plan.pipeTables.count, 3)
+
+        let table1 = plan.pipeTables[0]
+        XCTAssertEqual(sliceUTF16(markdown, range: table1.headerRowRange), "| Key | Value |")
+        XCTAssertEqual(
+            table1.delimiterRowRange.map { sliceUTF16(markdown, range: $0) },
+            "| :--- | ---: |"
+        )
+        XCTAssertEqual(table1.pipeDelimiterRanges.count, 9)
+        XCTAssertTrue(table1.pipeDelimiterRanges.allSatisfy { sliceUTF16(markdown, range: $0) == "|" })
+
+        let table2 = plan.pipeTables[1]
+        XCTAssertEqual(sliceUTF16(markdown, range: table2.headerRowRange), "Name | Detail")
+        XCTAssertEqual(table2.delimiterRowRange.map { sliceUTF16(markdown, range: $0) }, "--- | ---")
+        XCTAssertEqual(table2.pipeDelimiterRanges.count, 3)
+
+        let table3 = plan.pipeTables[2]
+        XCTAssertEqual(table3.pipeDelimiterRanges.count, 9)
+
+        let headerSpans = plan.semanticSpans.filter { $0.kind == .pipeTableHeader }
+        let delimiterSpans = plan.semanticSpans.filter { $0.kind == .pipeTableDelimiterRow }
+        let pipeSpans = plan.semanticSpans.filter { $0.kind == .pipeTablePipe }
+        XCTAssertEqual(headerSpans.count, 3)
+        XCTAssertEqual(delimiterSpans.count, 3)
+        XCTAssertEqual(pipeSpans.count, 21)
+
+        let concealedPairs = plan.concealedSpans.map { (sliceUTF16(markdown, range: $0.range), $0.kind) }
+        XCTAssertEqual(
+            concealedPairs.map(\.0),
+            ["**", "**", "\\", "*", "*", "`", "`", "[", "](https://example.com)"]
+        )
+        XCTAssertEqual(
+            concealedPairs.map(\.1),
+            [
+                .strongEmphasis,
+                .strongEmphasis,
+                .backslashEscape,
+                .emphasis,
+                .emphasis,
+                .codeSpan,
+                .codeSpan,
+                .linkOpening,
+                .linkClosing,
+            ]
+        )
+        XCTAssertTrue(plan.strippedProse.proseText.contains("| bold | a | b |"))
+        XCTAssertTrue(plan.strippedProse.proseText.contains("italic | code"))
+        XCTAssertTrue(plan.strippedProse.proseText.contains("> | link | 2 |"))
+    }
+
+    func testTier1YAMLAndTOMLFrontmatter() throws {
+        let yamlMarkdown = """
+        ---
+        title: **Literal Bold**
+        # comment: ignored
+        url: https://example.com
+        author:
+          name: <user@example.com>
+        tags:
+          - item: ignored
+        escaped : \\*literal\\*
+        ---
+
+        Body **bold** text
+        """
+        let yamlEngine = DualGrammarEngine(yamlMarkdown, stabilize: false)
+        let yamlPlan = ConcealmentPlan.build(engine: yamlEngine, selection: nil, chromeMode: .technicalIDE)
+
+        let yamlFM = try XCTUnwrap(yamlPlan.frontmatter)
+        XCTAssertEqual(yamlFM.kind, .yaml)
+        XCTAssertEqual(sliceUTF16(yamlMarkdown, range: yamlFM.openingFenceRange), "---")
+        XCTAssertEqual(yamlFM.closingFenceRange.map { sliceUTF16(yamlMarkdown, range: $0) }, "---")
+        XCTAssertEqual(
+            yamlFM.keyRanges.map { sliceUTF16(yamlMarkdown, range: $0) },
+            ["title", "url", "author", "name", "tags", "escaped"]
+        )
+
+        let yamlFenceSpans = yamlPlan.semanticSpans.filter { $0.kind == .frontmatterFence }
+        let yamlKeySpans = yamlPlan.semanticSpans.filter { $0.kind == .frontmatterKey }
+        XCTAssertEqual(yamlFenceSpans.count, 2)
+        XCTAssertEqual(yamlKeySpans.count, 6)
+
+        XCTAssertEqual(yamlPlan.concealedSpans.count, 2)
+        for span in yamlPlan.concealedSpans {
+            XCTAssertGreaterThanOrEqual(span.range.lowerBound, yamlFM.fullRange.upperBound)
+        }
+        XCTAssertTrue(yamlPlan.strippedProse.proseText.contains("title: **Literal Bold**"))
+        XCTAssertTrue(yamlPlan.strippedProse.proseText.contains("Body bold text"))
+
+        let tomlMarkdown = """
+        +++
+        title = "**Literal**"
+        # ignored = true
+        [author]
+        name = "<user@example.com>" # trailing comment
+        [[links]]
+        href = "https://example.com"
+        +++
+
+        Body *italic*
+        """
+        let tomlEngine = DualGrammarEngine(tomlMarkdown, stabilize: false)
+        let tomlPlan = ConcealmentPlan.build(engine: tomlEngine, selection: nil, chromeMode: .technicalIDE)
+
+        let tomlFM = try XCTUnwrap(tomlPlan.frontmatter)
+        XCTAssertEqual(tomlFM.kind, .toml)
+        XCTAssertEqual(sliceUTF16(tomlMarkdown, range: tomlFM.openingFenceRange), "+++")
+        XCTAssertEqual(tomlFM.closingFenceRange.map { sliceUTF16(tomlMarkdown, range: $0) }, "+++")
+        XCTAssertEqual(
+            tomlFM.keyRanges.map { sliceUTF16(tomlMarkdown, range: $0) },
+            ["title", "[author]", "name", "[[links]]", "href"]
+        )
+
+        XCTAssertEqual(tomlPlan.concealedSpans.count, 2)
+        for span in tomlPlan.concealedSpans {
+            XCTAssertGreaterThanOrEqual(span.range.lowerBound, tomlFM.fullRange.upperBound)
+        }
+        XCTAssertTrue(tomlPlan.strippedProse.proseText.contains("title = \"**Literal**\""))
+        XCTAssertTrue(tomlPlan.strippedProse.proseText.contains("Body italic"))
+    }
+
+    func testTier1AutolinksAndBackslashEscapes() throws {
+        let markdown = "Visit <https://example.com/a> or <user@example.com> with \\* \\_ \\[ \\] \\\\ \\` end."
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        let pairs = plan.concealedSpans.map { (sliceUTF16(markdown, range: $0.range), $0.kind) }
+        XCTAssertEqual(
+            pairs.map(\.0),
+            ["<", ">", "<", ">", "\\", "\\", "\\", "\\", "\\", "\\"]
+        )
+        XCTAssertEqual(
+            pairs.map(\.1),
+            [
+                .autolinkOpening,
+                .autolinkClosing,
+                .autolinkOpening,
+                .autolinkClosing,
+                .backslashEscape,
+                .backslashEscape,
+                .backslashEscape,
+                .backslashEscape,
+                .backslashEscape,
+                .backslashEscape,
+            ]
+        )
+        XCTAssertTrue(plan.concealedSpans.allSatisfy { !$0.kind.isBlockLevel })
+
+        let linkSpans = plan.semanticSpans.filter { $0.kind == .link }
+        XCTAssertEqual(
+            linkSpans.map { sliceUTF16(markdown, range: $0.range) },
+            ["https://example.com/a", "user@example.com"]
+        )
+
+        XCTAssertEqual(
+            plan.strippedProse.proseText,
+            "Visit https://example.com/a or user@example.com with * _ [ ] \\ ` end."
+        )
+
+        let uriOwner = plan.concealedSpans[0].ownerNodeRange
+        for pos in [uriOwner.lowerBound.rawValue, uriOwner.lowerBound.rawValue + 5, uriOwner.upperBound.rawValue] {
+            let active = ConcealmentPlan.build(engine: engine, selection: try caret(pos), chromeMode: .technicalIDE)
+            XCTAssertEqual(
+                active.revealedDelimiterSpans.map { sliceUTF16(markdown, range: $0.range) },
+                ["<", ">"]
+            )
+            XCTAssertTrue(active.strippedProse.proseText.contains("<https://example.com/a>"))
+        }
+
+        let escapeOwner = plan.concealedSpans[4].ownerNodeRange
+        XCTAssertEqual(sliceUTF16(markdown, range: escapeOwner), "\\*")
+        for pos in escapeOwner.lowerBound.rawValue...escapeOwner.upperBound.rawValue {
+            let active = ConcealmentPlan.build(engine: engine, selection: try caret(pos), chromeMode: .technicalIDE)
+            XCTAssertEqual(
+                active.revealedDelimiterSpans.map { sliceUTF16(markdown, range: $0.range) },
+                ["\\"]
+            )
+            XCTAssertTrue(active.strippedProse.proseText.contains("\\*"))
+        }
+
+        assertSymmetricAtomicSteps(markdown: markdown, plan: plan)
+    }
+
+    func testTier1PartialViewportClippingAndCRLF() throws {
+        let markdown = [
+            "---",
+            "title: CRLF Test",
+            "---",
+            "",
+            "- parent",
+            "  - [x] nested done <https://example.com>",
+            "  - [ ] nested open \\*star\\*",
+            "",
+            "---",
+            "",
+            "| A | B |",
+            "| - | - |",
+            "| **x** | y |",
+            "",
+        ].joined(separator: "\r\n")
+
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let fullPlan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        for span in fullPlan.concealedSpans {
+            let text = sliceUTF16(markdown, range: span.range)
+            XCTAssertFalse(text.contains("\r"), "Concealed span must not contain CR: \(text)")
+            XCTAssertFalse(text.contains("\n"), "Concealed span must not contain LF: \(text)")
+        }
+
+        let line5 = try XCTUnwrap(DocumentLineIndex(exact: 5))
+        let line11 = try XCTUnwrap(DocumentLineIndex(exact: 11))
+        let partialPlan = ConcealmentPlan.build(
+            engine: engine,
+            lineRange: line5...line11,
+            selection: nil,
+            chromeMode: .technicalIDE
+        )
+
+        for span in partialPlan.concealedSpans {
+            XCTAssertGreaterThanOrEqual(span.range.lowerBound, partialPlan.viewportUTF16Range.lowerBound)
+            XCTAssertLessThanOrEqual(span.range.upperBound, partialPlan.viewportUTF16Range.upperBound)
+            let text = sliceUTF16(markdown, range: span.range)
+            XCTAssertFalse(text.contains("\r"))
+            XCTAssertFalse(text.contains("\n"))
+        }
+
+        let nestedTasks = partialPlan.taskCheckboxes
+        XCTAssertEqual(nestedTasks.count, 2)
+        XCTAssertEqual(nestedTasks.map(\.depth), [2, 2])
+        XCTAssertEqual(partialPlan.thematicBreaks.count, 1)
+        XCTAssertEqual(partialPlan.pipeTables.count, 1)
+        XCTAssertEqual(partialPlan.pipeTables[0].pipeDelimiterRanges.count, 6)
+
+        let partialProse = partialPlan.strippedProse
+        XCTAssertEqual(partialProse.proseUTF16Length, partialProse.proseText.utf16.count)
+        for p in 0...partialProse.proseUTF16Length {
+            let po = try utf16Offset(p)
+            XCTAssertEqual(
+                partialProse.proseOffset(for: partialProse.sourceOffset(forProseOffset: po, preferAfterHidden: false)),
+                po
+            )
+            XCTAssertEqual(
+                partialProse.proseOffset(for: partialProse.sourceOffset(forProseOffset: po, preferAfterHidden: true)),
+                po
+            )
+        }
+    }
+
+    func testTier1EdgeCasesEmptyItemsSameLineNestingAndAdjacentDelimiters() throws {
+        let markdown = """
+        ---
+        key: value
+        ---
+
+        -
+        - - same line nested
+        - ---
+
+        >- tight quote list
+        >---
+
+          ***
+
+        **<https://example.com>** and \\\\*ital*
+        """
+        let engine = DualGrammarEngine(markdown, stabilize: false)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+
+        let fm = try XCTUnwrap(plan.frontmatter)
+        XCTAssertEqual(fm.kind, .yaml)
+        XCTAssertEqual(fm.closingFenceRange.map { sliceUTF16(markdown, range: $0) }, "---")
+        XCTAssertEqual(fm.keyRanges.map { sliceUTF16(markdown, range: $0) }, ["key"])
+
+        var prevEnd = UTF16CodeUnitOffset.zero
+        for span in plan.concealedSpans {
+            XCTAssertGreaterThanOrEqual(span.range.lowerBound, prevEnd)
+            XCTAssertLessThan(span.range.lowerBound, span.range.upperBound)
+            prevEnd = span.range.upperBound
+            for marker in plan.hangingMarkers {
+                let overlaps = span.range.lowerBound < marker.prefixRange.upperBound
+                    && span.range.upperBound > marker.prefixRange.lowerBound
+                XCTAssertFalse(overlaps, "Concealed span overlapped hanging marker on tight quote")
+            }
+        }
+
+        let indentedBreak = try XCTUnwrap(plan.thematicBreaks.first { sliceUTF16(markdown, range: $0.range) == "  ***" })
+        let col0Plan = ConcealmentPlan.build(
+            engine: engine,
+            selection: UTF16Range(emptyAt: indentedBreak.range.lowerBound),
+            chromeMode: .technicalIDE
+        )
+        let revealedBreak = try XCTUnwrap(col0Plan.thematicBreaks.first { $0.line == indentedBreak.line })
+        XCTAssertTrue(revealedBreak.isRevealed)
+
+        XCTAssertTrue(plan.strippedProse.proseText.contains("https://example.com and \\ital"))
+        assertSymmetricAtomicSteps(markdown: markdown, plan: plan)
+
+        let emptyItem = try XCTUnwrap(plan.listItems.first)
+        XCTAssertTrue(emptyItem.contentRange.isEmpty)
+    }
+
+    private func assertSymmetricAtomicSteps(markdown: String, plan: ConcealmentPlan, file: StaticString = #filePath, line: UInt = #line) {
+        let totalUTF16 = markdown.utf16.count
+        var forwardStops: [Int] = [0]
+        var cursor = 0
+        while cursor < totalUTF16 {
+            let nextIdx = markdown.index(after: String.Index(utf16Offset: cursor, in: markdown))
+            let proposedRaw = nextIdx.utf16Offset(in: markdown)
+            guard let proposed = UTF16CodeUnitOffset(exact: proposedRaw) else {
+                XCTFail("Invalid proposed offset \(proposedRaw)", file: file, line: line)
+                return
+            }
+            let resolved = plan.resolveAtomicStep(proposed: proposed, direction: .forward)
+            XCTAssertNil(plan.atomicSkipRange(containing: resolved), file: file, line: line)
+            XCTAssertGreaterThan(resolved.rawValue, cursor, file: file, line: line)
+            cursor = resolved.rawValue
+            forwardStops.append(cursor)
+        }
+
+        var backwardStops: [Int] = [totalUTF16]
+        cursor = totalUTF16
+        while cursor > 0 {
+            let prevIdx = markdown.index(before: String.Index(utf16Offset: cursor, in: markdown))
+            let proposedRaw = prevIdx.utf16Offset(in: markdown)
+            guard let proposed = UTF16CodeUnitOffset(exact: proposedRaw) else {
+                XCTFail("Invalid proposed offset \(proposedRaw)", file: file, line: line)
+                return
+            }
+            let resolved = plan.resolveAtomicStep(proposed: proposed, direction: .backward)
+            XCTAssertNil(plan.atomicSkipRange(containing: resolved), file: file, line: line)
+            XCTAssertLessThan(resolved.rawValue, cursor, file: file, line: line)
+            cursor = resolved.rawValue
+            backwardStops.append(cursor)
+        }
+
+        XCTAssertEqual(forwardStops, backwardStops.reversed(), file: file, line: line)
     }
 }

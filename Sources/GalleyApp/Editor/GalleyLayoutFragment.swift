@@ -28,13 +28,70 @@ public enum FencedCodeFragmentChrome: Sendable, Equatable {
     }
 }
 
+public enum BlockSurfaceChrome: Sendable, Equatable {
+    case fencedCode(FencedCodeFragmentChrome)
+    case pipeTable(position: BlockEdgePosition, isHeader: Bool, isDelimiter: Bool)
+    case frontmatter(position: BlockEdgePosition, kind: FrontmatterKind)
+    case thematicBreak
+}
+
+public enum ListLineOrnament: Sendable, Equatable {
+    case unorderedBullet(depth: Int, bullet: UnorderedListBullet)
+    case taskCheckbox(depth: Int, isChecked: Bool, bracketRange: UTF16Range, orderedPrefixColumns: Int)
+}
+
+public struct TaskCheckboxHitTarget: Sendable, Equatable {
+    public let bracketRange: UTF16Range
+    public let isChecked: Bool
+    public let visualRect: CGRect
+    public let hitRect: CGRect
+
+    public init(
+        bracketRange: UTF16Range,
+        isChecked: Bool,
+        visualRect: CGRect,
+        hitRect: CGRect
+    ) {
+        self.bracketRange = bracketRange
+        self.isChecked = isChecked
+        self.visualRect = visualRect
+        self.hitRect = hitRect
+    }
+}
+
 public struct GalleyFragmentDecoration: Sendable, Equatable {
     public let hangingMarker: HangingMarginMarker?
     public let isActiveLine: Bool
     public let blockquoteDepth: Int
-    public let fencedCodeChrome: FencedCodeFragmentChrome?
+    public let blockSurface: BlockSurfaceChrome?
+    public let listOrnament: ListLineOrnament?
     public let theme: GalleyEditorTheme
     public let containerWidth: CGFloat
+
+    public var fencedCodeChrome: FencedCodeFragmentChrome? {
+        if case .fencedCode(let chrome) = blockSurface {
+            return chrome
+        }
+        return nil
+    }
+
+    public init(
+        hangingMarker: HangingMarginMarker?,
+        isActiveLine: Bool,
+        blockquoteDepth: Int,
+        blockSurface: BlockSurfaceChrome?,
+        listOrnament: ListLineOrnament? = nil,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat
+    ) {
+        self.hangingMarker = hangingMarker
+        self.isActiveLine = isActiveLine
+        self.blockquoteDepth = blockquoteDepth
+        self.blockSurface = blockSurface
+        self.listOrnament = listOrnament
+        self.theme = theme
+        self.containerWidth = containerWidth
+    }
 
     public init(
         hangingMarker: HangingMarginMarker?,
@@ -44,12 +101,15 @@ public struct GalleyFragmentDecoration: Sendable, Equatable {
         theme: GalleyEditorTheme,
         containerWidth: CGFloat
     ) {
-        self.hangingMarker = hangingMarker
-        self.isActiveLine = isActiveLine
-        self.blockquoteDepth = blockquoteDepth
-        self.fencedCodeChrome = fencedCodeChrome
-        self.theme = theme
-        self.containerWidth = containerWidth
+        self.init(
+            hangingMarker: hangingMarker,
+            isActiveLine: isActiveLine,
+            blockquoteDepth: blockquoteDepth,
+            blockSurface: fencedCodeChrome.map(BlockSurfaceChrome.fencedCode),
+            listOrnament: nil,
+            theme: theme,
+            containerWidth: containerWidth
+        )
     }
 
     public static func plain(
@@ -60,7 +120,8 @@ public struct GalleyFragmentDecoration: Sendable, Equatable {
             hangingMarker: nil,
             isActiveLine: false,
             blockquoteDepth: 0,
-            fencedCodeChrome: nil,
+            blockSurface: nil,
+            listOrnament: nil,
             theme: theme,
             containerWidth: containerWidth
         )
@@ -85,27 +146,86 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         fatalError("init(coder:) is not supported")
     }
 
-    public override var topMargin: CGFloat {
-        guard let chrome = decoration.fencedCodeChrome else {
-            return super.topMargin
+    public var taskCheckboxHitTarget: TaskCheckboxHitTarget? {
+        guard case .taskCheckbox(let depth, let isChecked, let bracketRange, let orderedPrefixColumns) = decoration.listOrnament else {
+            return nil
         }
-        switch chrome.position {
-        case .single, .first:
-            return decoration.theme.fencedCodeVerticalPadding
-        case .middle, .last:
-            return 0
+        let visualRect = checkboxVisualRect(
+            depth: depth,
+            orderedPrefixColumns: orderedPrefixColumns,
+            at: .zero
+        )
+        return TaskCheckboxHitTarget(
+            bracketRange: bracketRange,
+            isChecked: isChecked,
+            visualRect: visualRect,
+            hitRect: visualRect.insetBy(dx: -3, dy: -3)
+        )
+    }
+
+    public func taskCheckboxContainerHitRect() -> CGRect? {
+        guard let target = taskCheckboxHitTarget else {
+            return nil
+        }
+        return target.hitRect.offsetBy(
+            dx: layoutFragmentFrame.origin.x,
+            dy: layoutFragmentFrame.origin.y
+        )
+    }
+
+    public override var topMargin: CGFloat {
+        switch decoration.blockSurface {
+        case .fencedCode(let chrome):
+            switch chrome.position {
+            case .single, .first:
+                return decoration.theme.fencedCodeVerticalPadding
+            case .middle, .last:
+                return 0
+            }
+        case .pipeTable(let position, _, _):
+            switch position {
+            case .single, .first:
+                return decoration.theme.tableVerticalPadding
+            case .middle, .last:
+                return 0
+            }
+        case .frontmatter(let position, _):
+            switch position {
+            case .single, .first:
+                return decoration.theme.frontmatterVerticalPadding
+            case .middle, .last:
+                return 0
+            }
+        case .thematicBreak, .none:
+            return super.topMargin
         }
     }
 
     public override var bottomMargin: CGFloat {
-        guard let chrome = decoration.fencedCodeChrome else {
+        switch decoration.blockSurface {
+        case .fencedCode(let chrome):
+            switch chrome.position {
+            case .single, .last:
+                return decoration.theme.fencedCodeVerticalPadding
+            case .first, .middle:
+                return 0
+            }
+        case .pipeTable(let position, _, _):
+            switch position {
+            case .single, .last:
+                return decoration.theme.tableVerticalPadding
+            case .first, .middle:
+                return 0
+            }
+        case .frontmatter(let position, _):
+            switch position {
+            case .single, .last:
+                return decoration.theme.frontmatterVerticalPadding
+            case .first, .middle:
+                return 0
+            }
+        case .thematicBreak, .none:
             return super.bottomMargin
-        }
-        switch chrome.position {
-        case .single, .last:
-            return decoration.theme.fencedCodeVerticalPadding
-        case .first, .middle:
-            return 0
         }
     }
 
@@ -113,6 +233,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         var bounds = super.renderingSurfaceBounds
         let height = max(bounds.height, decoratedContentHeight)
         let columnOffsetX = -layoutFragmentFrame.origin.x
+        let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
 
         if decoration.hangingMarker != nil {
             let gutterRect = CGRect(
@@ -125,33 +246,71 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         if decoration.blockquoteDepth > 0 {
-            let barSpanWidth = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
             let barRect = CGRect(
                 x: columnOffsetX,
                 y: bounds.minY,
-                width: barSpanWidth,
+                width: blockquoteOffset,
                 height: height
             )
             bounds = bounds.union(barRect)
         }
 
-        if decoration.fencedCodeChrome != nil {
-            let cardWidth = max(bounds.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+        switch decoration.blockSurface {
+        case .fencedCode, .pipeTable, .frontmatter:
+            let totalWidth = max(bounds.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+            let cardWidth = max(0, totalWidth - blockquoteOffset)
             let cardRect = CGRect(
-                x: columnOffsetX - 1,
+                x: columnOffsetX + blockquoteOffset - 1,
                 y: bounds.minY - 1,
                 width: cardWidth + 2,
                 height: height + 2
             )
             bounds = bounds.union(cardRect)
+
+        case .thematicBreak:
+            let totalWidth = max(bounds.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+            let ruleRect = CGRect(
+                x: columnOffsetX + blockquoteOffset,
+                y: bounds.minY,
+                width: max(0, totalWidth - blockquoteOffset),
+                height: height
+            )
+            bounds = bounds.union(ruleRect)
+
+        case .none:
+            break
+        }
+
+        switch decoration.listOrnament {
+        case .unorderedBullet(let depth, _):
+            let center = bulletCenterPoint(depth: depth, at: .zero)
+            let extent = max(decoration.theme.listBulletRadius, 2.5) + 2.0
+            let bulletRect = CGRect(
+                x: center.x - extent,
+                y: center.y - extent,
+                width: extent * 2,
+                height: extent * 2
+            )
+            bounds = bounds.union(bulletRect)
+
+        case .taskCheckbox(let depth, _, _, let orderedPrefixColumns):
+            let boxRect = checkboxVisualRect(
+                depth: depth,
+                orderedPrefixColumns: orderedPrefixColumns,
+                at: .zero
+            )
+            bounds = bounds.union(boxRect.insetBy(dx: -2, dy: -2))
+
+        case .none:
+            break
         }
 
         return bounds
     }
 
     public override func draw(at renderingOrigin: CGPoint, in context: CGContext) {
-        if let chrome = decoration.fencedCodeChrome {
-            drawFencedCodeChrome(chrome, at: renderingOrigin, in: context)
+        if let surface = decoration.blockSurface {
+            drawBlockSurface(surface, at: renderingOrigin, in: context)
         }
 
         if decoration.blockquoteDepth > 0 {
@@ -159,6 +318,10 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         super.draw(at: renderingOrigin, in: context)
+
+        if let ornament = decoration.listOrnament {
+            drawListOrnament(ornament, at: renderingOrigin, in: context)
+        }
 
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -182,32 +345,114 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         return layoutFragmentFrame.height
     }
 
-    private func drawFencedCodeChrome(
-        _ chrome: FencedCodeFragmentChrome,
+    private func drawBlockSurface(
+        _ surface: BlockSurfaceChrome,
         at origin: CGPoint,
         in context: CGContext
     ) {
         let theme = decoration.theme
+        switch surface {
+        case .fencedCode(let chrome):
+            let position = chrome.position
+            let roundTop = position == .single || position == .first
+            let roundBottom = position == .single || position == .last
+            guard let rect = drawRoundedCard(
+                position: position,
+                fillColor: theme.fencedCodeBackgroundColor,
+                borderColor: theme.fencedCodeBorderColor,
+                cornerRadius: theme.fencedCodeCornerRadius,
+                topBleed: roundTop ? 0 : 0.5,
+                bottomBleed: roundBottom ? 0 : 0.5,
+                drawBottomSeparator: false,
+                at: origin,
+                in: context
+            ) else {
+                return
+            }
+
+            if roundTop, let language = chrome.language, !language.isEmpty {
+                let badgeText = NSAttributedString(
+                    string: language,
+                    attributes: [
+                        .font: theme.languageBadgeFont,
+                        .foregroundColor: theme.fencedCodeLanguageBadgeColor
+                    ]
+                )
+                let ctLine = CTLineCreateWithAttributedString(badgeText)
+                let badgeWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+                let badgeX = rect.maxX - theme.fencedCodeHorizontalInset - badgeWidth
+                let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender + 4)
+                drawCTLine(ctLine, at: CGPoint(x: badgeX, y: baselineY), in: context)
+            }
+
+        case .pipeTable(let position, let isHeader, let isDelimiter):
+            let roundTop = position == .single || position == .first
+            let roundBottom = position == .single || position == .last
+            let drawHeaderSeparator = isHeader && position == .first
+            _ = drawRoundedCard(
+                position: position,
+                fillColor: isHeader ? theme.tableHeaderBackgroundColor : theme.tableBackgroundColor,
+                borderColor: theme.tableBorderColor,
+                cornerRadius: theme.tableCornerRadius,
+                topBleed: (roundTop || isDelimiter) ? 0 : 0.5,
+                bottomBleed: (roundBottom || drawHeaderSeparator) ? 0 : 0.5,
+                drawBottomSeparator: drawHeaderSeparator,
+                at: origin,
+                in: context
+            )
+
+        case .frontmatter(let position, _):
+            let roundTop = position == .single || position == .first
+            let roundBottom = position == .single || position == .last
+            _ = drawRoundedCard(
+                position: position,
+                fillColor: theme.frontmatterBackgroundColor,
+                borderColor: theme.frontmatterBorderColor,
+                cornerRadius: theme.frontmatterCornerRadius,
+                topBleed: roundTop ? 0 : 0.5,
+                bottomBleed: roundBottom ? 0 : 0.5,
+                drawBottomSeparator: false,
+                at: origin,
+                in: context
+            )
+
+        case .thematicBreak:
+            drawThematicBreakRule(at: origin, in: context)
+        }
+    }
+
+    @discardableResult
+    private func drawRoundedCard(
+        position: BlockEdgePosition,
+        fillColor: NSColor,
+        borderColor: NSColor,
+        cornerRadius: CGFloat,
+        topBleed: CGFloat,
+        bottomBleed: CGFloat,
+        drawBottomSeparator: Bool,
+        at origin: CGPoint,
+        in context: CGContext
+    ) -> CGRect? {
+        let theme = decoration.theme
         let columnOriginX = origin.x - layoutFragmentFrame.origin.x
-        let width = max(layoutFragmentFrame.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+        let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * theme.blockquoteIndent
+        let totalWidth = max(layoutFragmentFrame.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+        let width = max(0, totalWidth - blockquoteOffset)
         let height = decoratedContentHeight
         guard width > 0, height > 0 else {
-            return
+            return nil
         }
 
-        let position = chrome.position
         let roundTop = position == .single || position == .first
         let roundBottom = position == .single || position == .last
 
-        let topBleed: CGFloat = roundTop ? 0 : 0.5
-        let bottomBleed: CGFloat = roundBottom ? 0 : 0.5
         let rect = CGRect(
-            x: columnOriginX,
+            x: columnOriginX + blockquoteOffset,
             y: origin.y - topBleed,
             width: width,
             height: height + topBleed + bottomBleed
         )
-        let radius = min(theme.fencedCodeCornerRadius, min(width, height) * 0.5)
+        let radius = min(cornerRadius, min(width, height) * 0.5)
 
         let fillPath = Self.cardPath(
             in: rect,
@@ -216,7 +461,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
 
         context.saveGState()
-        context.setFillColor(theme.fencedCodeBackgroundColor.cgColor)
+        context.setFillColor(fillColor.cgColor)
         context.addPath(fillPath)
         context.fillPath()
 
@@ -231,7 +476,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         let strokeRadius = min(radius, min(borderRect.width, borderRect.height) * 0.5)
 
-        context.setStrokeColor(theme.fencedCodeBorderColor.cgColor)
+        context.setStrokeColor(borderColor.cgColor)
         context.setLineWidth(1.0)
 
         let borderPath = CGMutablePath()
@@ -276,24 +521,203 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             )
             borderPath.addLine(to: CGPoint(x: borderRect.maxX, y: borderRect.minY))
         }
+
+        if drawBottomSeparator {
+            let sepY = origin.y + height - 0.5
+            borderPath.move(to: CGPoint(x: borderRect.minX, y: sepY))
+            borderPath.addLine(to: CGPoint(x: borderRect.maxX, y: sepY))
+        }
+
         context.addPath(borderPath)
         context.strokePath()
         context.restoreGState()
 
-        if roundTop, let language = chrome.language, !language.isEmpty {
-            let badgeText = NSAttributedString(
-                string: language,
-                attributes: [
-                    .font: theme.languageBadgeFont,
-                    .foregroundColor: theme.fencedCodeLanguageBadgeColor
-                ]
-            )
-            let ctLine = CTLineCreateWithAttributedString(badgeText)
-            let badgeWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
-            let badgeX = rect.maxX - theme.fencedCodeHorizontalInset - badgeWidth
-            let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender + 4)
-            drawCTLine(ctLine, at: CGPoint(x: badgeX, y: baselineY), in: context)
+        return rect
+    }
+
+    private func drawThematicBreakRule(at origin: CGPoint, in context: CGContext) {
+        let theme = decoration.theme
+        let columnOriginX = origin.x - layoutFragmentFrame.origin.x
+        let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * theme.blockquoteIndent
+        let totalWidth = max(layoutFragmentFrame.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
+        let startX = columnOriginX + blockquoteOffset
+        let endX = columnOriginX + totalWidth
+        let height = decoratedContentHeight
+        guard endX > startX, height > 0 else {
+            return
         }
+
+        let ruleY = origin.y + floor(height * 0.5) + 0.5
+        context.saveGState()
+        context.setStrokeColor(theme.thematicBreakColor.cgColor)
+        context.setLineWidth(theme.thematicBreakThickness)
+        context.move(to: CGPoint(x: startX, y: ruleY))
+        context.addLine(to: CGPoint(x: endX, y: ruleY))
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    private func drawListOrnament(
+        _ ornament: ListLineOrnament,
+        at origin: CGPoint,
+        in context: CGContext
+    ) {
+        let theme = decoration.theme
+        switch ornament {
+        case .unorderedBullet(let depth, _):
+            let center = bulletCenterPoint(depth: depth, at: origin)
+            let radius = theme.listBulletRadius
+            context.saveGState()
+            switch depth % 3 {
+            case 1:
+                let circleRect = CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                context.setFillColor(theme.listBulletColor.cgColor)
+                context.fillEllipse(in: circleRect)
+
+            case 2:
+                let circleRect = CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                context.setStrokeColor(theme.listBulletColor.cgColor)
+                context.setLineWidth(1.25)
+                context.strokeEllipse(in: circleRect)
+
+            default:
+                let side: CGFloat = 4.5
+                let squareRect = CGRect(
+                    x: center.x - side * 0.5,
+                    y: center.y - side * 0.5,
+                    width: side,
+                    height: side
+                )
+                let squarePath = CGPath(
+                    roundedRect: squareRect,
+                    cornerWidth: 1.0,
+                    cornerHeight: 1.0,
+                    transform: nil
+                )
+                context.setFillColor(theme.listBulletColor.cgColor)
+                context.addPath(squarePath)
+                context.fillPath()
+            }
+            context.restoreGState()
+
+        case .taskCheckbox(let depth, let isChecked, _, let orderedPrefixColumns):
+            let boxRect = checkboxVisualRect(
+                depth: depth,
+                orderedPrefixColumns: orderedPrefixColumns,
+                at: origin
+            )
+            let cornerRadius = min(theme.taskCheckboxCornerRadius, boxRect.width * 0.5)
+            context.saveGState()
+            if isChecked {
+                let fillPath = CGPath(
+                    roundedRect: boxRect,
+                    cornerWidth: cornerRadius,
+                    cornerHeight: cornerRadius,
+                    transform: nil
+                )
+                context.setFillColor(theme.checkboxCheckedFillColor.cgColor)
+                context.addPath(fillPath)
+                context.fillPath()
+
+                let checkPath = CGMutablePath()
+                checkPath.move(to: CGPoint(
+                    x: boxRect.minX + boxRect.width * 0.23,
+                    y: boxRect.minY + boxRect.height * 0.52
+                ))
+                checkPath.addLine(to: CGPoint(
+                    x: boxRect.minX + boxRect.width * 0.43,
+                    y: boxRect.minY + boxRect.height * 0.72
+                ))
+                checkPath.addLine(to: CGPoint(
+                    x: boxRect.minX + boxRect.width * 0.78,
+                    y: boxRect.minY + boxRect.height * 0.30
+                ))
+                context.setStrokeColor(theme.checkboxCheckmarkColor.cgColor)
+                context.setLineWidth(1.6)
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                context.addPath(checkPath)
+                context.strokePath()
+            } else {
+                let strokeRect = boxRect.insetBy(dx: 0.625, dy: 0.625)
+                let strokeRadius = max(0, cornerRadius - 0.5)
+                let boxPath = CGPath(
+                    roundedRect: strokeRect,
+                    cornerWidth: strokeRadius,
+                    cornerHeight: strokeRadius,
+                    transform: nil
+                )
+                context.setFillColor(theme.checkboxUncheckedFillColor.cgColor)
+                context.addPath(boxPath)
+                context.fillPath()
+
+                context.setStrokeColor(theme.checkboxBorderColor.cgColor)
+                context.setLineWidth(1.25)
+                context.addPath(boxPath)
+                context.strokePath()
+            }
+            context.restoreGState()
+        }
+    }
+
+    private func bulletCenterPoint(depth: Int, at origin: CGPoint) -> CGPoint {
+        let theme = decoration.theme
+        let columnOriginX = origin.x - layoutFragmentFrame.origin.x
+        let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * theme.blockquoteIndent
+        let centerX = columnOriginX + blockquoteOffset + CGFloat(depth) * theme.listIndentStep - 11.0
+        let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.bodyFont.ascender)
+        let centerY = baselineY - theme.bodyFont.xHeight * 0.5
+        return CGPoint(x: centerX, y: centerY)
+    }
+
+    private func checkboxVisualRect(
+        depth: Int,
+        orderedPrefixColumns: Int,
+        at origin: CGPoint
+    ) -> CGRect {
+        let theme = decoration.theme
+        let columnOriginX = origin.x - layoutFragmentFrame.origin.x
+        let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * theme.blockquoteIndent
+        let size = theme.taskCheckboxSize
+
+        let boxX: CGFloat
+        if orderedPrefixColumns > 0 {
+            let firstLineHeadIndent = resolvedFirstLineHeadIndent(
+                fallback: blockquoteOffset + CGFloat(max(0, depth - 1)) * theme.listIndentStep
+            )
+            boxX = columnOriginX + firstLineHeadIndent
+                + CGFloat(orderedPrefixColumns) * theme.listMarkerCharAdvance + 2.0
+        } else {
+            boxX = columnOriginX + blockquoteOffset + CGFloat(depth) * theme.listIndentStep - 11.0 - size * 0.5
+        }
+
+        let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.bodyFont.ascender)
+        let centerY = baselineY - theme.bodyFont.xHeight * 0.5
+        return CGRect(x: boxX, y: centerY - size * 0.5, width: size, height: size)
+    }
+
+    private func resolvedFirstLineHeadIndent(fallback: CGFloat) -> CGFloat {
+        if let paragraph = textElement as? NSTextParagraph,
+           paragraph.attributedString.length > 0,
+           let style = paragraph.attributedString.attribute(
+               .paragraphStyle,
+               at: 0,
+               effectiveRange: nil
+           ) as? NSParagraphStyle
+        {
+            return style.firstLineHeadIndent
+        }
+        return fallback
     }
 
     private func drawBlockquoteBars(
