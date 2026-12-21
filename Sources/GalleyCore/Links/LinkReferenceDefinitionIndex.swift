@@ -11,9 +11,6 @@ public struct LinkReferenceDefinition: Sendable, Equatable {
 }
 
 /// Every link reference definition (`[label]: destination "title"`) in a document, by label.
-///
-/// `EditorDocumentState` owns the live one: it builds it when a document loads and calls
-/// `update(after:in:)` for each edit, so a lookup never has to walk the document.
 public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
     private struct Entry: Sendable, Equatable {
         var startByte: Int
@@ -26,7 +23,7 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
     private var definitionsByLabel: [String: LinkReferenceDefinition]
 
     public init(engine: DualGrammarEngine) {
-        entries = Self.scan(engine, startByte: 0, endByte: engine.buffer.byteCount)
+        entries = Self.entriesTouching(startByte: 0, endByte: engine.buffer.byteCount, in: engine)
         definitionsByLabel = Dictionary(
             entries.map { ($0.label, $0.definition) },
             uniquingKeysWith: { first, _ in first }
@@ -41,8 +38,6 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         definitionsByLabel[LinkMarkup.normalizedLabel(rawLabel)]
     }
 
-    /// Rescans only the edited bytes and the blocks whose structure the edit changed. Definitions
-    /// after them keep their content and move by the size of the edit.
     public mutating func update(after result: EngineEditResult, in engine: DualGrammarEngine) {
         let oldRange = result.bridgeEdit.oldByteRange
         let newRange = result.bridgeEdit.newByteRange
@@ -63,7 +58,7 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         }
 
         let stale = entries[firstStale..<firstMoved]
-        let fresh = Self.scan(engine, startByte: start, endByte: end)
+        let fresh = Self.entriesTouching(startByte: start, endByte: end, in: engine)
         let changesLookup = !stale.elementsEqual(fresh) {
             $0.label == $1.label && $0.definition == $1.definition
         }
@@ -81,8 +76,7 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         }
     }
 
-    /// Definitions that overlap or touch `startByte...endByte`, in document order.
-    private static func scan(_ engine: DualGrammarEngine, startByte: Int, endByte: Int) -> [Entry] {
+    private static func entriesTouching(startByte: Int, endByte: Int, in engine: DualGrammarEngine) -> [Entry] {
         guard let lower = UTF8ByteOffset(exact: max(0, startByte - 1)),
               let upper = UTF8ByteOffset(exact: endByte + 1),
               let window = UTF8ByteRange(lowerBound: lower, upperBound: upper)
@@ -134,7 +128,6 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
 }
 
 private extension Array {
-    /// First index whose element satisfies `belongsInSecondPartition`, for an array already partitioned by it.
     func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Int {
         var low = 0
         var high = count

@@ -114,7 +114,6 @@ public struct PipeTableLayoutSnapshot: @unchecked Sendable, Equatable {
 
 struct PipeTableHit: Equatable {
     let nearestOffset: Int
-    /// `nil` over cell padding, borders and blank space.
     let characterOffset: Int?
 }
 

@@ -27,7 +27,6 @@ final class LinksTests: XCTestCase {
         return range
     }
 
-    /// Every character of `source` resolves to `target`, and the characters around it don't.
     private func assertLink(
         _ source: String,
         in text: String,
@@ -50,8 +49,6 @@ final class LinksTests: XCTestCase {
     private func web(_ string: String) -> ResolvedLinkTarget {
         .externalURL(URL(string: string)!)
     }
-
-    // MARK: Destinations
 
     func testDestinationsResolveToURLsAnchorsAndFiles() {
         let cases: [(String, ResolvedLinkTarget?)] = [
@@ -84,8 +81,6 @@ final class LinksTests: XCTestCase {
             XCTAssertEqual(LinkTargetResolver.target(forDestination: destination), expected, "'\(destination)'")
         }
     }
-
-    // MARK: Link syntax
 
     func testInlineLinks() {
         assertLink("[a](b.md)", in: "See [a](b.md).", leadsTo: .relativeFile(path: "b.md", anchor: nil))
@@ -165,8 +160,6 @@ final class LinksTests: XCTestCase {
         XCTAssertNotNil(Document("[a](b.md)").link(at: 8))
     }
 
-    // MARK: Anchors
-
     func testAnchorsUseTheOutlineSlugs() {
         let symbols = DocumentSymbolExtractor.extract(
             from: DualGrammarEngine("# Setup\n\n## Setup\n\n## Café & *Bar*\n\n## Setup\n")
@@ -182,8 +175,6 @@ final class LinksTests: XCTestCase {
         XCTAssertNil(line("setup-3"))
         XCTAssertNil(line("missing"))
     }
-
-    // MARK: Index upkeep
 
     func testEditsKeepTheIndexCurrent() throws {
         var document = Document("See [a].\n\n[a]: one.md\n[a]: two.md\n")

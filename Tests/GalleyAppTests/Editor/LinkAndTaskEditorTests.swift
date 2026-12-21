@@ -50,7 +50,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
             return range
         }
 
-        /// The drawn frame of one character, in view coordinates. Null for the second half of a pair.
         func frame(at offset: Int) -> CGRect {
             controller.selectionFrames(for: NSRange(location: offset, length: 1)).first ?? .null
         }
@@ -67,7 +66,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
             return textView.galleyTextLayoutManager.textLayoutFragment(for: location) as! GalleyLayoutFragment
         }
 
-        /// The first point on a rendered table row that is on a link to `target`.
         func tableTextPoint(onRowOf needle: String, target: String) -> NSPoint? {
             let y = fragment(of: needle).layoutFragmentFrame.midY + textView.textContainerOrigin.y
             return stride(from: CGFloat(0), to: textView.bounds.width, by: 2)
@@ -142,8 +140,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
             layout()
         }
     }
-
-    // MARK: Hit testing
 
     func testEveryDrawnCharacterOfALinkHitsItAndItsSurroundingsDoNot() {
         let editor = Editor("""
@@ -245,8 +241,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertNil(editor.textView.link(atViewPoint: NSPoint(x: frame.midX, y: y - frame.height)))
     }
 
-    // MARK: Clicks on links
-
     func testCommandClickFollowsOnReleaseAndLeavesTheCaretAlone() {
         let editor = Editor("Top\n\nSee [guide](a.md#x) now\n")
         let link = editor.center(of: "guide")
@@ -312,8 +306,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertEqual(editor.followed, [.relativeFile(path: "b.md", anchor: nil)])
     }
 
-    // MARK: Hover cursor
-
     func testThePointingHandFollowsTheCommandKeyThePointerAndTheKeyWindow() {
         let editor = Editor("Top\n\nSee [guide](a.md) and [undefined] now\n")
         let link = editor.center(of: "guide")
@@ -358,8 +350,6 @@ final class LinkAndTaskEditorTests: XCTestCase {
         move(link, .command)
         assertHand(false, "hover in a window that is not key")
     }
-
-    // MARK: Checkboxes
 
     func testClickingACheckboxReplacesOneCharacterAndNothingElse() {
         let source = [

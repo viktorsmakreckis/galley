@@ -536,8 +536,7 @@ public enum UnsavedChangesChoice: Sendable, Equatable {
     case cancel
 }
 
-/// Asks what to do with unsaved edits before another file replaces them. `fileName` is `nil` for text
-/// that was never saved to a file, which can't be answered with `.save`.
+/// `fileName` is `nil` for text that was never saved to a file. Don't answer that with `.save`.
 public typealias UnsavedChangesPrompt = @MainActor (
     _ controller: MainWindowController,
     _ fileName: String?,
@@ -845,15 +844,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    /// Opens `fileURL` in the active workspace, or in its own workspace when it lies outside.
-    ///
-    /// `onOpened` runs once the file is on screen. That is before this returns, unless the open
-    /// document has unsaved edits and the user is asked about them first.
+    /// `onOpened` runs before this returns, unless the open document has unsaved edits. Then it runs
+    /// after the user answers, and not at all when they cancel.
     public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
         if let rootURL = activeWorkspace?.workspaceRootURL,
            let relativePath = relativePath(for: fileURL, under: rootURL)
         {
-            try loadIntoActiveWorkspace(
+            try loadAfterAskingAboutUnsavedEdits(
                 fileURL,
                 relativePath: relativePath,
                 visitTimestamp: Date().timeIntervalSinceReferenceDate,
@@ -879,7 +876,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         guard let rootURL = activeWorkspace?.workspaceRootURL else {
             return
         }
-        try loadIntoActiveWorkspace(
+        try loadAfterAskingAboutUnsavedEdits(
             rootURL.appendingPathComponent(relativePath).standardizedFileURL,
             relativePath: relativePath,
             visitTimestamp: visitTimestamp,
@@ -887,8 +884,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         )
     }
 
-    /// Replaces the open document. Unsaved edits are saved or given up only when the user says so.
-    private func loadIntoActiveWorkspace(
+    private func loadAfterAskingAboutUnsavedEdits(
         _ fileURL: URL,
         relativePath: String,
         visitTimestamp: TimeInterval,
@@ -897,7 +893,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         guard let session = activeWorkspace, case .warm(let stack) = session.residency else {
             return
         }
-        let load = { [weak self] in
+        let loadNow = { [weak self] in
             guard let self, session === self.activeWorkspace else {
                 return
             }
@@ -912,7 +908,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
 
         guard isDocumentDirty else {
-            try load()
+            try loadNow()
             return
         }
         if activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
@@ -928,15 +924,14 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                         guard let self, session === self.activeWorkspace else {
                             return
                         }
-                        // Asks again when the user typed while the file was being written.
-                        try self.loadIntoActiveWorkspace(
+                        try self.loadAfterAskingAboutUnsavedEdits(
                             fileURL,
                             relativePath: relativePath,
                             visitTimestamp: visitTimestamp,
                             onOpened: onOpened
                         )
                     case .discard:
-                        try load()
+                        try loadNow()
                     case .cancel:
                         break
                     }

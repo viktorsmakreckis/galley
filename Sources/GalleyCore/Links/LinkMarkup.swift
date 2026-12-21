@@ -1,15 +1,12 @@
 import CTreeSitter
 import Foundation
 
-/// Decodes the raw source of link labels, destinations and titles. Shared by the rich-text
-/// extractor, the reference index and the link resolver so all three read a link the same way.
 enum LinkMarkup {
     struct Segment {
         let startByte: Int
         let bytes: [UInt8]
     }
 
-    /// Source bytes of a block node, without the `> ` or indentation of its continuation lines.
     static func segments(of node: TSNode, in buffer: UTF8GapBuffer) -> [Segment] {
         var segments: [Segment] = []
         var cursor = Int(ts_node_start_byte(node))
@@ -36,7 +33,6 @@ enum LinkMarkup {
         String(decoding: segments(of: node, in: buffer).flatMap(\.bytes), as: UTF8.self)
     }
 
-    /// Source text of an inline node, limited to the `included` ranges of its inline tree.
     static func text(of node: TSNode, in buffer: UTF8GapBuffer, within included: [UTF8ByteRange]) -> String {
         let start = Int(ts_node_start_byte(node))
         let end = Int(ts_node_end_byte(node))

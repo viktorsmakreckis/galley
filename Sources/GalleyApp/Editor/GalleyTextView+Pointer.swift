@@ -1,7 +1,6 @@
 import AppKit
 import GalleyCore
 
-/// What a click acts on instead of placing the caret.
 enum PointerTarget: Equatable {
     case link(ResolvedLink)
     case taskCheckbox(TaskCheckboxHitTarget)
@@ -23,15 +22,13 @@ extension GalleyTextView {
         }
     }
 
-    /// The link whose drawn text is under `viewPoint`. The blank space after a line that ends in a
-    /// link is not the link.
     func link(atViewPoint viewPoint: NSPoint) -> ResolvedLink? {
         let point = containerPoint(for: viewPoint)
         guard let fragment = galleyTextLayoutManager.textLayoutFragment(for: point) as? GalleyLayoutFragment else {
             return nil
         }
         if fragment.isRenderedTableRow {
-            return fragment.renderedTableTextUTF16Offset(atContainerPoint: point)
+            return fragment.renderedTableCharacterUTF16Offset(underContainerPoint: point)
                 .flatMap(documentState.link(atUTF16Offset:))
         }
 
@@ -68,7 +65,6 @@ extension GalleyTextView {
         return fragment.taskCheckboxHitTarget
     }
 
-    /// The link the caret is in or right after.
     var linkAtCaret: ResolvedLink? {
         let selection = selectedRange()
         if let link = documentState.link(atUTF16Offset: selection.location) {

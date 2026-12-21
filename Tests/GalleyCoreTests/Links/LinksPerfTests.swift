@@ -2,8 +2,6 @@ import Foundation
 import XCTest
 @testable import GalleyCore
 
-/// `hostile_50k.md` has no reference links, so these runs add 2,000 definitions and 2,000 uses of
-/// them, spread over the whole file.
 final class LinksPerfTests: XCTestCase {
     private static let referenceCount = 2_000
     private static let lookupsPerTrial = 2_000
@@ -11,9 +9,8 @@ final class LinksPerfTests: XCTestCase {
 
     private struct Corpus {
         let engine: DualGrammarEngine
-        /// A UTF-16 offset inside each kind of link, near the text an edit goes into.
-        let referenceLinks: [Int]
-        let inlineLinks: [Int]
+        let referenceLinkOffsets: [Int]
+        let inlineLinkOffsets: [Int]
     }
 
     private func requireBenchmarkMode() throws {
@@ -57,8 +54,8 @@ final class LinksPerfTests: XCTestCase {
         }
         return Corpus(
             engine: engine,
-            referenceLinks: offsets(of: "[reference "),
-            inlineLinks: offsets(of: "](https://galley.local/")
+            referenceLinkOffsets: offsets(of: "[reference "),
+            inlineLinkOffsets: offsets(of: "](https://galley.local/")
         )
     }
 
@@ -90,8 +87,8 @@ final class LinksPerfTests: XCTestCase {
         return (value, Double(elapsed.components.seconds) * 1_000 + Double(elapsed.components.attoseconds) / 1e15)
     }
 
-    private func resolve(_ offset: Int, _ corpus: Corpus, _ index: LinkReferenceDefinitionIndex) throws -> ResolvedLink? {
-        LinkTargetResolver.link(at: try XCTUnwrap(UTF16CodeUnitOffset(exact: offset)), in: corpus.engine, references: index)
+    private func resolve(_ offset: Int, _ engine: DualGrammarEngine, _ index: LinkReferenceDefinitionIndex) throws -> ResolvedLink? {
+        LinkTargetResolver.link(at: try XCTUnwrap(UTF16CodeUnitOffset(exact: offset)), in: engine, references: index)
     }
 
     func testLookupLatency() throws {
@@ -99,30 +96,25 @@ final class LinksPerfTests: XCTestCase {
         let corpus = try makeCorpus()
         let index = LinkReferenceDefinitionIndex(engine: corpus.engine)
         XCTAssertEqual(index.count, Self.referenceCount)
-        XCTAssertEqual(corpus.referenceLinks.count, Self.referenceCount)
+        XCTAssertEqual(corpus.referenceLinkOffsets.count, Self.referenceCount)
 
-        for (name, offsets) in [("reference", corpus.referenceLinks), ("inline", corpus.inlineLinks)] {
+        for (name, offsets) in [("reference", corpus.referenceLinkOffsets), ("inline", corpus.inlineLinkOffsets)] {
             for isWarm in [false, true] {
                 var samples: [[Double]] = []
                 var errors = 0
                 var checksum = BenchRunner.fnvOffsetBasis
                 for trial in 0..<6 {
-                    // A new engine has an empty inline-tree cache, so every first lookup parses its paragraph.
-                    let trialCorpus = isWarm
-                        ? corpus
-                        : Corpus(
-                            engine: DualGrammarEngine(utf8Bytes: Array(corpus.engine.buffer.fullString().utf8)),
-                            referenceLinks: [],
-                            inlineLinks: []
-                        )
+                    let engine = isWarm
+                        ? corpus.engine
+                        : DualGrammarEngine(utf8Bytes: Array(corpus.engine.buffer.fullString().utf8))
                     let targets = isWarm ? Array(offsets.prefix(500)) : offsets
                     var trialSamples: [Double] = []
                     if isWarm {
-                        for offset in targets { _ = try resolve(offset, trialCorpus, index) }
+                        for offset in targets { _ = try resolve(offset, engine, index) }
                     }
                     for lookup in 0..<Self.lookupsPerTrial {
                         let offset = targets[lookup % targets.count]
-                        let (link, milliseconds) = try timed { try resolve(offset, trialCorpus, index) }
+                        let (link, milliseconds) = try timed { try resolve(offset, engine, index) }
                         trialSamples.append(milliseconds)
                         errors += link == nil ? 1 : 0
                         checksum = BenchRunner.combineChecksum(checksum, with: UInt64(link?.range.length ?? 0))
@@ -154,13 +146,12 @@ final class LinksPerfTests: XCTestCase {
             var lookupSamples: [Double] = []
             var updateSamples: [Double] = []
             for step in 0..<400 {
-                let offset = corpus.referenceLinks[(step * 5 + trial) % corpus.referenceLinks.count]
-                // Types into the link's own text, so its paragraph has to be parsed again.
+                let offset = corpus.referenceLinkOffsets[(step * 5 + trial) % corpus.referenceLinkOffsets.count]
                 let caret = try XCTUnwrap(UTF16Range(nsRange: NSRange(location: offset + 3, length: 0)))
                 let result = try XCTUnwrap(corpus.engine.applyEdit(utf16Range: caret, replacement: "x"))
                 updateSamples.append(timed { index.update(after: result, in: corpus.engine) }.milliseconds)
 
-                let (link, milliseconds) = try timed { try resolve(offset, corpus, index) }
+                let (link, milliseconds) = try timed { try resolve(offset, corpus.engine, index) }
                 lookupSamples.append(milliseconds)
                 errors += link == nil ? 1 : 0
                 checksum = BenchRunner.combineChecksum(checksum, with: UInt64(link?.range.length ?? 0))
@@ -183,7 +174,6 @@ final class LinksPerfTests: XCTestCase {
         XCTAssertLessThanOrEqual(update.p99Milliseconds, Self.budgetMilliseconds)
     }
 
-    /// What the editor would pay per edit if it threw the index away instead of updating it.
     func testFullIndexBuild() throws {
         try requireBenchmarkMode()
         let corpus = try makeCorpus()

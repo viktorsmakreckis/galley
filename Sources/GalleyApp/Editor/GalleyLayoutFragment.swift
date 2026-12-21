@@ -191,13 +191,11 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
     }
 
-    /// The source offset nearest to a point in a rendered row. Any point in the row has one.
     public func hitTestRenderedTableUTF16Offset(atContainerPoint containerPoint: CGPoint) -> Int? {
         hitTestRenderedTable(atContainerPoint: containerPoint).map { $0.nearestOffset + offsetShift }
     }
 
-    /// The source offset of the character drawn under a point in a rendered row, if there is one.
-    func renderedTableTextUTF16Offset(atContainerPoint containerPoint: CGPoint) -> Int? {
+    func renderedTableCharacterUTF16Offset(underContainerPoint containerPoint: CGPoint) -> Int? {
         hitTestRenderedTable(atContainerPoint: containerPoint)?.characterOffset.map { $0 + offsetShift }
     }
 

@@ -48,7 +48,6 @@ final class LinkNavigationEditorTests: XCTestCase {
             try controller.openFile(at: root.appendingPathComponent(path))
         }
 
-        /// Puts the caret in the link with this source text and presses Follow Link.
         func follow(_ source: String) {
             let range = (text as NSString).range(of: source)
             precondition(range.location != NSNotFound, "'\(source)' is not in the text")
@@ -65,7 +64,6 @@ final class LinkNavigationEditorTests: XCTestCase {
             try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
         }
 
-        /// Where the caret is, as the open file and the text of its line.
         var place: String {
             let line = (text as NSString).substring(
                 with: (text as NSString).lineRange(for: NSRange(location: editor.textView.selectedRange().location, length: 0))
@@ -86,7 +84,6 @@ final class LinkNavigationEditorTests: XCTestCase {
         return browser
     }
 
-    /// The unsaved changes answer is handled in a task on the main actor.
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<500 where !condition() {
             try await Task.sleep(for: .milliseconds(10))
@@ -202,8 +199,6 @@ final class LinkNavigationEditorTests: XCTestCase {
             XCTAssertEqual($0 as? LinkFollowError, .noBaseFolder(path: "a.md"))
         }
     }
-
-    // MARK: Unsaved edits
 
     private let linked = ["a.md": "[b](b.md#two) [self](#end)\n\n# End\n", "b.md": "# B\n\n## Two\n"]
 
