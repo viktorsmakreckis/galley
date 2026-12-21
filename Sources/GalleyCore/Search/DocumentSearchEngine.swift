@@ -53,13 +53,14 @@ public enum DocumentSearchEngine {
     /// `Task` is cancelled, so a failed search never yields a partial list.
     ///
     /// Plain-text search is fast enough for the main thread. Run a regular expression in a background
-    /// `Task`: it may use the whole limit, and ICU can only be stopped between backtracking steps, which
-    /// a back-reference such as `(a*)\1` on a line of 100,000 characters stretches to seconds.
+    /// `Task`: an ordinary pattern such as `.*foo.*bar` takes seconds on 50,000 lines, and ICU can only be
+    /// stopped between backtracking steps, which a back-reference such as `(a*)\1` on a line of 100,000
+    /// characters also stretches to seconds.
     public static func search(
         _ query: String,
         options: DocumentSearchOptions = [],
         in buffer: UTF8GapBuffer,
-        timeLimit: Duration = .seconds(1)
+        timeLimit: Duration = .seconds(10)
     ) -> DocumentSearchResult {
         guard !query.isEmpty else {
             return .success([])
