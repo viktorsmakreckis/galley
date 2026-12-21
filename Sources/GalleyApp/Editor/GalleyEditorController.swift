@@ -211,6 +211,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onEffectiveAppearanceDidChange = { [weak self] in
             self?.refreshVisibleAppearance()
         }
+        editorView.onContainerWidthDidChange = { [weak self] newWidth in
+            self?.handleContainerWidthDidChange(newWidth)
+        }
         layoutDelegate.onDidDrawFragment = { [weak self] in
             self?.completeEditToFrameInterval()
         }
@@ -1268,6 +1271,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
         layoutManager.ensureLayout(for: probeRect)
 
+        if let fragment = layoutManager.textLayoutFragment(for: containerPoint) as? GalleyLayoutFragment,
+           let tableHit = fragment.hitTestRenderedTableUTF16Offset(atContainerPoint: containerPoint)
+        {
+            return tableHit
+        }
+
         let docRange = contentStorage.documentRange
         let containerBounds = CGRect(origin: .zero, size: textView.galleyTextContainer.size)
         let selections = layoutManager.textSelectionNavigation.textSelections(
@@ -1700,6 +1709,71 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             restoreScrollY(savedScrollY)
         }
 
+        textView.setNeedsDisplay(textView.visibleRect)
+    }
+
+    private func handleContainerWidthDidChange(_ newWidth: CGFloat) {
+        documentState.tableContainerWidth = newWidth
+        guard syncPhase == .idle else {
+            return
+        }
+        let tables = documentState.currentPlan.pipeTables
+        guard !tables.isEmpty else {
+            return
+        }
+
+        let storage = textView.galleyTextStorage
+        guard storage.length > 0 else {
+            return
+        }
+
+        let viewportUTF16 = documentState.currentPlan.viewportUTF16Range
+        var dirtyRanges: [NSRange] = []
+        dirtyRanges.reserveCapacity(tables.count)
+        for table in tables {
+            let start = max(table.fullRange.lowerBound.rawValue, viewportUTF16.lowerBound.rawValue)
+            let end = min(table.fullRange.upperBound.rawValue, viewportUTF16.upperBound.rawValue)
+            let clampedStart = min(max(0, start), storage.length)
+            let clampedEnd = min(max(clampedStart, end), storage.length)
+            if clampedEnd > clampedStart {
+                dirtyRanges.append(NSRange(location: clampedStart, length: clampedEnd - clampedStart))
+            }
+        }
+
+        let coalesced = Self.coalescedNSRanges(dirtyRanges, maxLength: storage.length)
+        guard !coalesced.isEmpty else {
+            return
+        }
+
+        let savedSelection = textView.selectedRange()
+        let savedScrollY = scrollView.contentView.bounds.origin.y
+
+        let previousPhase = syncPhase
+        syncPhase = .refreshingAttributes
+        storage.beginEditing()
+        for dirty in coalesced {
+            storage.edited(.editedAttributes, range: dirty, changeInLength: 0)
+        }
+        storage.endEditing()
+        syncPhase = previousPhase
+
+        let layoutManager = textView.galleyTextLayoutManager
+        for dirty in coalesced {
+            if let textRange = makeTextRange(for: dirty) {
+                layoutManager.invalidateLayout(for: textRange)
+            }
+        }
+
+        let clampedLoc = min(max(0, savedSelection.location), storage.length)
+        let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
+        let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
+        if textView.selectedRange() != clampedSelection {
+            isUpdatingSelectionProgrammatically = true
+            textView.setSelectedRange(clampedSelection)
+            isUpdatingSelectionProgrammatically = false
+        }
+
+        restoreScrollY(savedScrollY)
         textView.setNeedsDisplay(textView.visibleRect)
     }
 

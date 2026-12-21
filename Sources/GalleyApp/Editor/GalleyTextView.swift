@@ -19,11 +19,13 @@ public final class GalleyTextView: NSTextView {
     internal var onDidChangeText: (() -> Void)?
     internal var onDidDrawFrame: (() -> Void)?
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
+    internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
 
     private unowned let documentState: EditorDocumentState
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
+    private var lastNotifiedContainerWidth: CGFloat = 0
     nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
 
     public init(
@@ -70,6 +72,9 @@ public final class GalleyTextView: NSTextView {
 
         configureEditorDefaults()
         applyTheme(GalleyEditorTheme.theme(for: documentState.chromeMode))
+        let syncedWidth = max(120, galleyTextContainer.size.width)
+        documentState.tableContainerWidth = syncedWidth
+        lastNotifiedContainerWidth = syncedWidth
         lastAppliedEffectiveAppearanceName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         installTextKit2Observers()
     }
@@ -89,6 +94,13 @@ public final class GalleyTextView: NSTextView {
         let targetInset = NSSize(width: theme.leftGutterWidth, height: theme.topBottomInset)
         if textContainerInset != targetInset {
             textContainerInset = targetInset
+        }
+        let availableWidth = bounds.width - targetInset.width * 2
+        if availableWidth >= 120, abs(galleyTextContainer.size.width - availableWidth) >= 0.5 {
+            galleyTextContainer.size = NSSize(width: availableWidth, height: galleyTextContainer.size.height)
+        }
+        if galleyTextContainer.size.width >= 120 {
+            documentState.tableContainerWidth = galleyTextContainer.size.width
         }
         backgroundColor = theme.canvasColor
         drawsBackground = true
@@ -393,8 +405,44 @@ public final class GalleyTextView: NSTextView {
         onDidDrawFrame?()
     }
 
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let currentWidth = galleyTextContainer.size.width
+        guard currentWidth >= 120 else {
+            return
+        }
+        documentState.tableContainerWidth = currentWidth
+        if abs(currentWidth - lastNotifiedContainerWidth) >= 1.0 {
+            lastNotifiedContainerWidth = currentWidth
+            onContainerWidthDidChange?(currentWidth)
+        }
+    }
+
     public override func mouseDown(with event: NSEvent) {
         selectionAnchor = nil
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.clickCount == 1,
+           !modifiers.contains(.shift),
+           !modifiers.contains(.command)
+        {
+            let viewPoint = convert(event.locationInWindow, from: nil)
+            let origin = textContainerOrigin
+            let containerPoint = CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
+            if let fragment = galleyTextLayoutManager.textLayoutFragment(for: containerPoint) as? GalleyLayoutFragment,
+               let hitOffset = fragment.hitTestRenderedTableUTF16Offset(atContainerPoint: containerPoint)
+            {
+                if window?.firstResponder !== self {
+                    window?.makeFirstResponder(self)
+                }
+                let destination = NSRange(location: hitOffset, length: 0)
+                if let onAtomicSelectionChange {
+                    onAtomicSelectionChange(destination)
+                } else {
+                    setSelectedRange(destination)
+                }
+                return
+            }
+        }
         super.mouseDown(with: event)
     }
 

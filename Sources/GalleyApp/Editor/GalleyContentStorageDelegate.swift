@@ -116,6 +116,30 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             )
 
         case .pipeTable:
+            if let paragraphLine,
+               let rowModel = documentState.pipeTableRowRenderModel(
+                   forLine: paragraphLine,
+                   theme: theme,
+                   containerWidth: documentState.tableContainerWidth,
+                   blockquoteDepth: blockContext.blockquoteDepth
+               ),
+               !rowModel.isActive
+            {
+                let collapsedAttributes: [NSAttributedString.Key: Any] = [
+                    .font: theme.concealedFont,
+                    .foregroundColor: NSColor.clear,
+                    .paragraphStyle: theme.collapsedTableRowParagraphStyle(
+                        height: rowModel.collapsedFirstLineHeight,
+                        blockquoteDepth: blockContext.blockquoteDepth
+                    )
+                ]
+                return NSTextParagraph(
+                    attributedString: NSAttributedString(
+                        string: rawText,
+                        attributes: collapsedAttributes
+                    )
+                )
+            }
             applySemanticSpans(
                 plan.semanticSpans,
                 paragraphUTF16: paragraphUTF16,

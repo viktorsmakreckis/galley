@@ -30,7 +30,7 @@ public enum FencedCodeFragmentChrome: Sendable, Equatable {
 
 public enum BlockSurfaceChrome: Sendable, Equatable {
     case fencedCode(FencedCodeFragmentChrome)
-    case pipeTable(position: BlockEdgePosition, isHeader: Bool, isDelimiter: Bool)
+    case pipeTable(PipeTableRowRenderModel)
     case frontmatter(position: BlockEdgePosition, kind: FrontmatterKind)
     case thematicBreak
 }
@@ -173,6 +173,23 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
     }
 
+    public func hitTestRenderedTableUTF16Offset(atContainerPoint containerPoint: CGPoint) -> Int? {
+        guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
+            return nil
+        }
+        let localPoint = CGPoint(
+            x: containerPoint.x - layoutFragmentFrame.origin.x,
+            y: containerPoint.y - layoutFragmentFrame.origin.y
+        )
+        let cardRect = pipeTableCardRect(for: row, at: .zero)
+        return PipeTableLayoutEngine.hitTestUTF16Offset(
+            in: row,
+            cardRect: cardRect,
+            atFragmentPoint: localPoint,
+            theme: decoration.theme
+        )
+    }
+
     public override var topMargin: CGFloat {
         switch decoration.blockSurface {
         case .fencedCode(let chrome):
@@ -182,13 +199,9 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             case .middle, .last:
                 return 0
             }
-        case .pipeTable(let position, _, _):
-            switch position {
-            case .single, .first:
-                return decoration.theme.tableVerticalPadding
-            case .middle, .last:
-                return 0
-            }
+        case .pipeTable(let row):
+            let outerTop = row.isTopOfCard ? decoration.theme.tableOuterVerticalMargin : 0
+            return row.isActive ? outerTop + 4 : outerTop
         case .frontmatter(let position, _):
             switch position {
             case .single, .first:
@@ -210,13 +223,15 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             case .first, .middle:
                 return 0
             }
-        case .pipeTable(let position, _, _):
-            switch position {
-            case .single, .last:
-                return decoration.theme.tableVerticalPadding
-            case .first, .middle:
-                return 0
+        case .pipeTable(let row):
+            let outerBottom = row.isBottomOfCard ? decoration.theme.tableOuterVerticalMargin : 0
+            if row.isActive {
+                return outerBottom + 4
             }
+            guard row.kind != .delimiter else {
+                return outerBottom
+            }
+            return outerBottom + max(0, row.rowHeight - row.collapsedFirstLineHeight)
         case .frontmatter(let position, _):
             switch position {
             case .single, .last:
@@ -256,7 +271,18 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         switch decoration.blockSurface {
-        case .fencedCode, .pipeTable, .frontmatter:
+        case .pipeTable(let row):
+            let minY = min(bounds.minY, 0)
+            let maxY = max(bounds.maxY, decoratedContentHeight)
+            let cardRect = CGRect(
+                x: columnOffsetX + row.blockquoteOffset - 1,
+                y: minY - 1,
+                width: row.tableWidth + 2,
+                height: max(height, maxY - minY) + 2
+            )
+            bounds = bounds.union(cardRect)
+
+        case .fencedCode, .frontmatter:
             let totalWidth = max(bounds.width + layoutFragmentFrame.origin.x, decoration.containerWidth)
             let cardWidth = max(0, totalWidth - blockquoteOffset)
             let cardRect = CGRect(
@@ -309,6 +335,56 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     }
 
     public override func draw(at renderingOrigin: CGPoint, in context: CGContext) {
+        if case .pipeTable(let row) = decoration.blockSurface {
+            let cardRect = pipeTableCardRect(for: row, at: renderingOrigin)
+            PipeTableLayoutEngine.drawRenderedRow(
+                row,
+                cardRect: cardRect,
+                in: context,
+                theme: decoration.theme
+            )
+
+            if decoration.blockquoteDepth > 0 {
+                drawPipeTableBlockquoteBars(
+                    depth: decoration.blockquoteDepth,
+                    row: row,
+                    cardRect: cardRect,
+                    at: renderingOrigin,
+                    in: context
+                )
+            }
+
+            if row.isActive {
+                super.draw(at: renderingOrigin, in: context)
+            }
+
+            if let marker = decoration.hangingMarker {
+                if row.isActive {
+                    drawHangingMarker(marker, at: renderingOrigin, in: context)
+                } else if row.kind != .delimiter {
+                    let padY = row.kind == .header
+                        ? decoration.theme.tableHeaderVerticalPadding
+                        : decoration.theme.tableCellVerticalPadding
+                    let font = row.kind == .header
+                        ? decoration.theme.tableHeaderFont
+                        : decoration.theme.tableBodyFont
+                    drawHangingMarker(
+                        marker,
+                        at: renderingOrigin,
+                        overrideBaselineY: cardRect.minY + padY + font.ascender,
+                        in: context
+                    )
+                }
+            }
+
+            if let delegate = layoutDelegate {
+                MainActor.assumeIsolated {
+                    delegate.recordFragmentDraw()
+                }
+            }
+            return
+        }
+
         if let surface = decoration.blockSurface {
             drawBlockSurface(surface, at: renderingOrigin, in: context)
         }
@@ -332,6 +408,22 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 delegate.recordFragmentDraw()
             }
         }
+    }
+
+    private func pipeTableCardRect(
+        for row: PipeTableRowRenderModel,
+        at origin: CGPoint
+    ) -> CGRect {
+        let leftX = origin.x - layoutFragmentFrame.origin.x + row.blockquoteOffset
+        let outerMargin = decoration.theme.tableOuterVerticalMargin
+        let cardMinY = origin.y + (row.isTopOfCard ? outerMargin : 0)
+        let cardMaxY = origin.y + decoratedContentHeight - (row.isBottomOfCard ? outerMargin : 0)
+        return CGRect(
+            x: leftX,
+            y: cardMinY,
+            width: row.tableWidth,
+            height: max(0, cardMaxY - cardMinY)
+        )
     }
 
     private var decoratedContentHeight: CGFloat {
@@ -363,7 +455,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 cornerRadius: theme.fencedCodeCornerRadius,
                 topBleed: roundTop ? 0 : 0.5,
                 bottomBleed: roundBottom ? 0 : 0.5,
-                drawBottomSeparator: false,
                 at: origin,
                 in: context
             ) else {
@@ -385,21 +476,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 drawCTLine(ctLine, at: CGPoint(x: badgeX, y: baselineY), in: context)
             }
 
-        case .pipeTable(let position, let isHeader, let isDelimiter):
-            let roundTop = position == .single || position == .first
-            let roundBottom = position == .single || position == .last
-            let drawHeaderSeparator = isHeader && position == .first
-            _ = drawRoundedCard(
-                position: position,
-                fillColor: isHeader ? theme.tableHeaderBackgroundColor : theme.tableBackgroundColor,
-                borderColor: theme.tableBorderColor,
-                cornerRadius: theme.tableCornerRadius,
-                topBleed: (roundTop || isDelimiter) ? 0 : 0.5,
-                bottomBleed: (roundBottom || drawHeaderSeparator) ? 0 : 0.5,
-                drawBottomSeparator: drawHeaderSeparator,
-                at: origin,
-                in: context
-            )
+        case .pipeTable:
+            break
 
         case .frontmatter(let position, _):
             let roundTop = position == .single || position == .first
@@ -411,7 +489,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 cornerRadius: theme.frontmatterCornerRadius,
                 topBleed: roundTop ? 0 : 0.5,
                 bottomBleed: roundBottom ? 0 : 0.5,
-                drawBottomSeparator: false,
                 at: origin,
                 in: context
             )
@@ -429,7 +506,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         cornerRadius: CGFloat,
         topBleed: CGFloat,
         bottomBleed: CGFloat,
-        drawBottomSeparator: Bool,
         at origin: CGPoint,
         in context: CGContext
     ) -> CGRect? {
@@ -520,12 +596,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 radius: strokeRadius
             )
             borderPath.addLine(to: CGPoint(x: borderRect.maxX, y: borderRect.minY))
-        }
-
-        if drawBottomSeparator {
-            let sepY = origin.y + height - 0.5
-            borderPath.move(to: CGPoint(x: borderRect.minX, y: sepY))
-            borderPath.addLine(to: CGPoint(x: borderRect.maxX, y: sepY))
         }
 
         context.addPath(borderPath)
@@ -720,6 +790,42 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         return fallback
     }
 
+    private func drawPipeTableBlockquoteBars(
+        depth: Int,
+        row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        at origin: CGPoint,
+        in context: CGContext
+    ) {
+        let theme = decoration.theme
+        let columnOriginX = origin.x - layoutFragmentFrame.origin.x
+        let barMinY = cardRect.minY + (row.isTopOfCard ? 1 : 0)
+        let barMaxY = cardRect.maxY - (row.isBottomOfCard ? 1 : 0)
+        let barHeight = barMaxY - barMinY
+        guard barHeight > 0 else {
+            return
+        }
+
+        context.saveGState()
+        context.setFillColor(theme.blockquoteBarColor.cgColor)
+        let radius = theme.blockquoteBarWidth * 0.5
+        let topRadius = row.isTopOfCard ? radius : 0
+        let bottomRadius = row.isBottomOfCard ? radius : 0
+        for level in 0..<depth {
+            let barX = columnOriginX + CGFloat(level) * theme.blockquoteIndent + 2
+            let barRect = CGRect(
+                x: barX,
+                y: barMinY,
+                width: theme.blockquoteBarWidth,
+                height: barHeight
+            )
+            let barPath = Self.cardPath(in: barRect, topRadius: topRadius, bottomRadius: bottomRadius)
+            context.addPath(barPath)
+            context.fillPath()
+        }
+        context.restoreGState()
+    }
+
     private func drawBlockquoteBars(
         depth: Int,
         at origin: CGPoint,
@@ -758,6 +864,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     private func drawHangingMarker(
         _ marker: HangingMarginMarker,
         at origin: CGPoint,
+        overrideBaselineY: CGFloat? = nil,
         in context: CGContext
     ) {
         guard !marker.displayText.isEmpty else {
@@ -802,7 +909,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         let drawX = columnOriginX - theme.gutterMarkerGap - markerWidth
-        let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
+        let baselineY = overrideBaselineY ?? baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
         drawCTLine(ctLine, at: CGPoint(x: drawX, y: baselineY), in: context)
     }
 

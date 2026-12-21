@@ -285,6 +285,9 @@ private struct BlockSymbols: Sendable {
     let pipeTable: TSSymbol
     let pipeTableHeader: TSSymbol
     let pipeTableDelimiterRow: TSSymbol
+    let pipeTableDelimiterCell: TSSymbol
+    let pipeTableAlignLeft: TSSymbol
+    let pipeTableAlignRight: TSSymbol
     let pipeTableRow: TSSymbol
     let pipeTableCell: TSSymbol
 
@@ -346,6 +349,9 @@ private struct BlockSymbols: Sendable {
         self.pipeTable = lookup("pipe_table")
         self.pipeTableHeader = lookup("pipe_table_header")
         self.pipeTableDelimiterRow = lookup("pipe_table_delimiter_row")
+        self.pipeTableDelimiterCell = lookup("pipe_table_delimiter_cell")
+        self.pipeTableAlignLeft = lookup("pipe_table_align_left")
+        self.pipeTableAlignRight = lookup("pipe_table_align_right")
         self.pipeTableRow = lookup("pipe_table_row")
         self.pipeTableCell = lookup("pipe_table_cell")
     }
@@ -448,6 +454,7 @@ private struct RawBlockquoteMarkerFragment {
 private struct PlanBuilder {
     private static let headingDisplayTexts = ["#", "##", "###", "####", "#####", "######"]
     private static let blockquoteDisplayTexts = [">", "> >", "> > >", "> > > >"]
+    private static let maxMeasuredPipeTableRows = 128
 
     private let engine: DualGrammarEngine
     private let mapper: ViewportUTF16Mapper
@@ -1399,6 +1406,9 @@ private struct PlanBuilder {
         var headerRowRange: UTF16Range?
         var delimiterRowRange: UTF16Range?
         var pipeDelimiterRanges: [UTF16Range] = []
+        var columnAlignments: [PipeTableColumnAlignment] = []
+        var rows: [PipeTableRowDescriptor] = []
+        var rowIndex = 0
 
         let childCount = ts_node_named_child_count(node)
         for index in 0..<childCount {
@@ -1410,8 +1420,9 @@ private struct PlanBuilder {
             }
 
             let rowStart = Int(ts_node_start_byte(child))
-            let rowEnd = trimTrailingLineBreak(startByte: rowStart, endByte: Int(ts_node_end_byte(child)))
-            let rowVisible = mapper.intersectsViewport(startByte: rowStart, endByte: max(rowStart, Int(ts_node_end_byte(child))))
+            let rawRowEnd = Int(ts_node_end_byte(child))
+            let rowEnd = trimTrailingLineBreak(startByte: rowStart, endByte: rawRowEnd)
+            let rowVisible = mapper.intersectsViewport(startByte: rowStart, endByte: max(rowStart, rawRowEnd))
 
             if sym == blockSymbols.pipeTableHeader {
                 if rowStart < rowEnd {
@@ -1420,9 +1431,23 @@ private struct PlanBuilder {
                         emitClippedSemanticSpan(startByte: rowStart, endByte: rowEnd, kind: .pipeTableHeader)
                     }
                 }
-                if rowVisible {
-                    collectPipeTableRow(child, parseCells: true, pipeRanges: &pipeDelimiterRanges)
+                let cells = collectPipeTableDataRow(
+                    child,
+                    isVisible: rowVisible,
+                    pipeRanges: &pipeDelimiterRanges
+                )
+                if let rowUTF16 = pipeTableRowRange(for: child, rowStart: rowStart, rowEnd: rowEnd) {
+                    rows.append(
+                        PipeTableRowDescriptor(
+                            line: DocumentLineIndex(ts_node_start_point(child).row),
+                            kind: .header,
+                            range: rowUTF16,
+                            cells: cells,
+                            isActive: isSelectionActive(for: rowUTF16)
+                        )
+                    )
                 }
+                rowIndex += 1
             } else if sym == blockSymbols.pipeTableDelimiterRow {
                 if rowStart < rowEnd {
                     delimiterRowRange = mapper.utf16Range(forByteStart: rowStart, end: rowEnd)
@@ -1430,13 +1455,43 @@ private struct PlanBuilder {
                         emitClippedSemanticSpan(startByte: rowStart, endByte: rowEnd, kind: .pipeTableDelimiterRow)
                     }
                 }
-                if rowVisible {
-                    collectPipeTableRow(child, parseCells: false, pipeRanges: &pipeDelimiterRanges)
+                columnAlignments = collectPipeTableDelimiterRow(
+                    child,
+                    isVisible: rowVisible,
+                    pipeRanges: &pipeDelimiterRanges
+                )
+                if let rowUTF16 = pipeTableRowRange(for: child, rowStart: rowStart, rowEnd: rowEnd) {
+                    rows.append(
+                        PipeTableRowDescriptor(
+                            line: DocumentLineIndex(ts_node_start_point(child).row),
+                            kind: .delimiter,
+                            range: rowUTF16,
+                            cells: [],
+                            isActive: isSelectionActive(for: rowUTF16)
+                        )
+                    )
                 }
+                rowIndex += 1
             } else if sym == blockSymbols.pipeTableRow {
-                if rowVisible {
-                    collectPipeTableRow(child, parseCells: true, pipeRanges: &pipeDelimiterRanges)
+                if rowVisible || rowIndex < Self.maxMeasuredPipeTableRows {
+                    let cells = collectPipeTableDataRow(
+                        child,
+                        isVisible: rowVisible,
+                        pipeRanges: &pipeDelimiterRanges
+                    )
+                    if let rowUTF16 = pipeTableRowRange(for: child, rowStart: rowStart, rowEnd: rowEnd) {
+                        rows.append(
+                            PipeTableRowDescriptor(
+                                line: DocumentLineIndex(ts_node_start_point(child).row),
+                                kind: .body,
+                                range: rowUTF16,
+                                cells: cells,
+                                isActive: isSelectionActive(for: rowUTF16)
+                            )
+                        )
+                    }
                 }
+                rowIndex += 1
             }
         }
 
@@ -1449,26 +1504,27 @@ private struct PlanBuilder {
                 fullRange: fullUTF16,
                 headerRowRange: resolvedHeaderRange,
                 delimiterRowRange: delimiterRowRange,
-                pipeDelimiterRanges: pipeDelimiterRanges
+                pipeDelimiterRanges: pipeDelimiterRanges,
+                columnAlignments: columnAlignments,
+                rows: rows
             )
         )
     }
 
-    private mutating func collectPipeTableRow(
+    private mutating func collectPipeTableDelimiterRow(
         _ rowNode: TSNode,
-        parseCells: Bool,
+        isVisible: Bool,
         pipeRanges: inout [UTF16Range]
-    ) {
+    ) -> [PipeTableColumnAlignment] {
+        var alignments: [PipeTableColumnAlignment] = []
         let count = ts_node_child_count(rowNode)
         for index in 0..<count {
             let child = ts_node_child(rowNode, index)
             let cStart = Int(ts_node_start_byte(child))
             let cEnd = Int(ts_node_end_byte(child))
-            guard cStart < cEnd else {
-                continue
-            }
             if !ts_node_is_named(child) {
-                if cEnd == cStart + 1,
+                if isVisible,
+                   cEnd == cStart + 1,
                    mapper.byte(at: cStart) == 0x7C,
                    let clipped = mapper.clipToViewport(startByte: cStart, endByte: cEnd),
                    let pipeUTF16 = mapper.utf16Range(forByteStart: clipped.lowerBound, end: clipped.upperBound),
@@ -1480,14 +1536,210 @@ private struct PlanBuilder {
             } else {
                 let sym = ts_node_symbol(child)
                 if sym == blockSymbols.blockContinuation {
-                    collectBlockquoteMarker(from: child)
-                } else if parseCells && sym == blockSymbols.pipeTableCell
-                    && mapper.intersectsViewport(startByte: cStart, endByte: cEnd)
-                {
-                    handleInlineContainer(child)
+                    if isVisible && cStart < cEnd {
+                        collectBlockquoteMarker(from: child)
+                    }
+                } else if sym == blockSymbols.pipeTableDelimiterCell {
+                    var alignLeft = false
+                    var alignRight = false
+                    let cellChildCount = ts_node_named_child_count(child)
+                    for cellIdx in 0..<cellChildCount {
+                        let marker = ts_node_named_child(child, cellIdx)
+                        let markerSymbol = ts_node_symbol(marker)
+                        if markerSymbol == blockSymbols.pipeTableAlignLeft {
+                            alignLeft = true
+                        } else if markerSymbol == blockSymbols.pipeTableAlignRight {
+                            alignRight = true
+                        }
+                    }
+                    switch (alignLeft, alignRight) {
+                    case (true, true):
+                        alignments.append(.center)
+                    case (true, false):
+                        alignments.append(.left)
+                    case (false, true):
+                        alignments.append(.right)
+                    case (false, false):
+                        alignments.append(.none)
+                    }
                 }
             }
         }
+        return alignments
+    }
+
+    private mutating func collectPipeTableDataRow(
+        _ rowNode: TSNode,
+        isVisible: Bool,
+        pipeRanges: inout [UTF16Range]
+    ) -> [PipeTableCellDescriptor] {
+        var cells: [PipeTableCellDescriptor] = []
+        var previousPipeEnd: Int?
+        var sawCellSincePipe = false
+
+        collectPipeTableDataChildren(
+            of: rowNode,
+            isVisible: isVisible,
+            pipeRanges: &pipeRanges,
+            cells: &cells,
+            previousPipeEnd: &previousPipeEnd,
+            sawCellSincePipe: &sawCellSincePipe
+        )
+        return cells
+    }
+
+    private mutating func collectPipeTableDataChildren(
+        of parentNode: TSNode,
+        isVisible: Bool,
+        pipeRanges: inout [UTF16Range],
+        cells: inout [PipeTableCellDescriptor],
+        previousPipeEnd: inout Int?,
+        sawCellSincePipe: inout Bool
+    ) {
+        let count = ts_node_child_count(parentNode)
+        for index in 0..<count {
+            let child = ts_node_child(parentNode, index)
+            let cStart = Int(ts_node_start_byte(child))
+            let cEnd = Int(ts_node_end_byte(child))
+            if !ts_node_is_named(child) {
+                if cEnd == cStart + 1 && mapper.byte(at: cStart) == 0x7C {
+                    recordPipeTableDataPipe(
+                        startByte: cStart,
+                        endByte: cEnd,
+                        isVisible: isVisible,
+                        pipeRanges: &pipeRanges,
+                        cells: &cells,
+                        previousPipeEnd: &previousPipeEnd,
+                        sawCellSincePipe: &sawCellSincePipe
+                    )
+                }
+            } else {
+                let sym = ts_node_symbol(child)
+                if sym == blockSymbols.blockContinuation {
+                    if isVisible && cStart < cEnd {
+                        collectBlockquoteMarker(from: child)
+                    }
+                } else if sym == blockSymbols.pipeTableCell {
+                    sawCellSincePipe = true
+                    if let cellDescriptor = makePipeTableCellDescriptor(startByte: cStart, endByte: cEnd) {
+                        cells.append(cellDescriptor)
+                    }
+                    if isVisible
+                        && cStart < cEnd
+                        && mapper.intersectsViewport(startByte: cStart, endByte: cEnd)
+                    {
+                        handleInlineContainer(child)
+                    }
+                } else if ts_node_is_error(child) {
+                    if ts_node_child_count(child) > 0 {
+                        collectPipeTableDataChildren(
+                            of: child,
+                            isVisible: isVisible,
+                            pipeRanges: &pipeRanges,
+                            cells: &cells,
+                            previousPipeEnd: &previousPipeEnd,
+                            sawCellSincePipe: &sawCellSincePipe
+                        )
+                    } else if cStart < cEnd {
+                        var byteOffset = cStart
+                        while byteOffset < cEnd {
+                            if mapper.byte(at: byteOffset) == 0x7C {
+                                recordPipeTableDataPipe(
+                                    startByte: byteOffset,
+                                    endByte: byteOffset + 1,
+                                    isVisible: isVisible,
+                                    pipeRanges: &pipeRanges,
+                                    cells: &cells,
+                                    previousPipeEnd: &previousPipeEnd,
+                                    sawCellSincePipe: &sawCellSincePipe
+                                )
+                            }
+                            byteOffset += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private mutating func recordPipeTableDataPipe(
+        startByte: Int,
+        endByte: Int,
+        isVisible: Bool,
+        pipeRanges: inout [UTF16Range],
+        cells: inout [PipeTableCellDescriptor],
+        previousPipeEnd: inout Int?,
+        sawCellSincePipe: inout Bool
+    ) {
+        if let prevEnd = previousPipeEnd, !sawCellSincePipe {
+            if let emptyCell = makePipeTableCellDescriptor(startByte: prevEnd, endByte: startByte) {
+                cells.append(emptyCell)
+            }
+        }
+        previousPipeEnd = endByte
+        sawCellSincePipe = false
+        if isVisible,
+           let clipped = mapper.clipToViewport(startByte: startByte, endByte: endByte),
+           let pipeUTF16 = mapper.utf16Range(forByteStart: clipped.lowerBound, end: clipped.upperBound),
+           !pipeUTF16.isEmpty
+        {
+            semanticSpans.append(SemanticSpan(range: pipeUTF16, kind: .pipeTablePipe))
+            pipeRanges.append(pipeUTF16)
+        }
+    }
+
+    private func makePipeTableCellDescriptor(startByte: Int, endByte: Int) -> PipeTableCellDescriptor? {
+        let clampedEnd = max(startByte, trimTrailingLineBreak(startByte: startByte, endByte: endByte))
+        guard let rawUTF16 = mapper.utf16Range(forByteStart: startByte, end: clampedEnd) else {
+            return nil
+        }
+        var contentStart = startByte
+        var contentEnd = clampedEnd
+        while contentStart < contentEnd,
+              let byte = mapper.byte(at: contentStart),
+              Self.isSpaceOrTab(byte)
+        {
+            contentStart += 1
+        }
+        while contentEnd > contentStart,
+              let byte = mapper.byte(at: contentEnd - 1),
+              Self.isSpaceOrTab(byte)
+        {
+            contentEnd -= 1
+        }
+        let contentUTF16: UTF16Range
+        if contentStart < contentEnd,
+           let trimmedUTF16 = mapper.utf16Range(forByteStart: contentStart, end: contentEnd)
+        {
+            contentUTF16 = trimmedUTF16
+        } else {
+            contentUTF16 = UTF16Range(emptyAt: rawUTF16.lowerBound)
+        }
+        return PipeTableCellDescriptor(rawRange: rawUTF16, contentRange: contentUTF16)
+    }
+
+    private func pipeTableRowRange(for rowNode: TSNode, rowStart: Int, rowEnd: Int) -> UTF16Range? {
+        guard rowStart < rowEnd else {
+            return nil
+        }
+        var contentStart = rowStart
+        let count = ts_node_named_child_count(rowNode)
+        for index in 0..<count {
+            let child = ts_node_named_child(rowNode, index)
+            if ts_node_symbol(child) == blockSymbols.blockContinuation {
+                let contEnd = Int(ts_node_end_byte(child))
+                if contEnd > contentStart && contEnd <= rowEnd {
+                    contentStart = contEnd
+                }
+            } else {
+                break
+            }
+        }
+        let lineStart = resolveBlockContentStartAfterPrefix(from: contentStart, fallbackStart: contentStart)
+        guard lineStart < rowEnd else {
+            return mapper.utf16Range(forByteStart: rowStart, end: rowEnd)
+        }
+        return mapper.utf16Range(forByteStart: lineStart, end: rowEnd)
     }
 
     private mutating func handleFrontmatter(_ node: TSNode, kind: FrontmatterKind) {

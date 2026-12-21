@@ -244,22 +244,77 @@ public struct ThematicBreakDescriptor: Sendable, Equatable, Hashable {
     }
 }
 
+public enum PipeTableColumnAlignment: Sendable, Equatable, Hashable {
+    case none
+    case left
+    case center
+    case right
+}
+
+public enum PipeTableRowKind: Sendable, Equatable, Hashable {
+    case header
+    case delimiter
+    case body
+}
+
+public struct PipeTableCellDescriptor: Sendable, Equatable, Hashable {
+    public let rawRange: UTF16Range
+    public let contentRange: UTF16Range
+
+    public init(rawRange: UTF16Range, contentRange: UTF16Range) {
+        self.rawRange = rawRange
+        self.contentRange = contentRange
+    }
+}
+
+public struct PipeTableRowDescriptor: Sendable, Equatable, Hashable {
+    public let line: DocumentLineIndex
+    public let kind: PipeTableRowKind
+    public let range: UTF16Range
+    public let cells: [PipeTableCellDescriptor]
+    public let isActive: Bool
+
+    public init(
+        line: DocumentLineIndex,
+        kind: PipeTableRowKind,
+        range: UTF16Range,
+        cells: [PipeTableCellDescriptor],
+        isActive: Bool
+    ) {
+        self.line = line
+        self.kind = kind
+        self.range = range
+        self.cells = cells
+        self.isActive = isActive
+    }
+}
+
 public struct PipeTableDescriptor: Sendable, Equatable, Hashable {
     public let fullRange: UTF16Range
     public let headerRowRange: UTF16Range
     public let delimiterRowRange: UTF16Range?
     public let pipeDelimiterRanges: [UTF16Range]
+    public let columnAlignments: [PipeTableColumnAlignment]
+    public let rows: [PipeTableRowDescriptor]
+
+    public var columnCount: Int {
+        max(rows.first(where: { $0.kind == .header })?.cells.count ?? 0, columnAlignments.count)
+    }
 
     public init(
         fullRange: UTF16Range,
         headerRowRange: UTF16Range,
         delimiterRowRange: UTF16Range?,
-        pipeDelimiterRanges: [UTF16Range]
+        pipeDelimiterRanges: [UTF16Range],
+        columnAlignments: [PipeTableColumnAlignment] = [],
+        rows: [PipeTableRowDescriptor] = []
     ) {
         self.fullRange = fullRange
         self.headerRowRange = headerRowRange
         self.delimiterRowRange = delimiterRowRange
         self.pipeDelimiterRanges = pipeDelimiterRanges
+        self.columnAlignments = columnAlignments
+        self.rows = rows
     }
 }
 

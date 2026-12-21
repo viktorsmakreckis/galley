@@ -48,7 +48,24 @@ public final class EditorDocumentState {
     public private(set) var activeSelection: UTF16Range?
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
     public private(set) var currentPlan: ConcealmentPlan
+    public var tableContainerWidth: CGFloat = 640 {
+        didSet {
+            if abs(tableContainerWidth - lastCachedTableContainerWidth) >= 0.5 {
+                lastCachedTableContainerWidth = tableContainerWidth
+                pipeTableLayoutCache.removeAll(keepingCapacity: true)
+            }
+        }
+    }
 
+    private struct PipeTableLayoutCacheKey: Hashable {
+        let tableFullRange: UTF16Range
+        let chromeMode: EditorChromeMode
+        let roundedContainerWidth: Int
+        let blockquoteDepth: Int
+    }
+
+    private var lastCachedTableContainerWidth: CGFloat = 640
+    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: PipeTableLayoutSnapshot] = [:]
     private var cachedFullAccessibilityProjection: StrippedProseProjection?
     private var cachedFullAccessibilitySelection: UTF16Range?
     private var cachedFullAccessibilityChromeMode: EditorChromeMode?
@@ -232,6 +249,39 @@ public final class EditorDocumentState {
                let lineRange = engine.bridge.lineUTF16Range(for: newLine)
             {
                 dirtyUTF16Ranges.append(lineRange)
+            }
+        }
+
+        if !oldPlan.pipeTables.isEmpty || !newPlan.pipeTables.isEmpty {
+            var oldActiveRows: [DocumentLineIndex: PipeTableRowDescriptor] = [:]
+            for table in oldPlan.pipeTables {
+                for row in table.rows where row.isActive {
+                    oldActiveRows[row.line] = row
+                }
+            }
+            var newActiveRows: [DocumentLineIndex: PipeTableRowDescriptor] = [:]
+            for table in newPlan.pipeTables {
+                for row in table.rows where row.isActive {
+                    newActiveRows[row.line] = row
+                }
+            }
+            for (line, oldRow) in oldActiveRows where newActiveRows[line] == nil {
+                dirtyUTF16Ranges.append(oldRow.range)
+                if oldRow.kind == .delimiter,
+                   let nextLine = DocumentLineIndex(exact: line.rawValue + 1),
+                   let nextRange = engine.bridge.lineUTF16Range(for: nextLine)
+                {
+                    dirtyUTF16Ranges.append(nextRange)
+                }
+            }
+            for (line, newRow) in newActiveRows where oldActiveRows[line] == nil {
+                dirtyUTF16Ranges.append(newRow.range)
+                if newRow.kind == .delimiter,
+                   let nextLine = DocumentLineIndex(exact: line.rawValue + 1),
+                   let nextRange = engine.bridge.lineUTF16Range(for: nextLine)
+                {
+                    dirtyUTF16Ranges.append(nextRange)
+                }
             }
         }
 
@@ -616,7 +666,10 @@ public final class EditorDocumentState {
 
         let blockSurface = resolveBlockSurface(
             paragraphLine: paragraphLine,
-            in: plan
+            in: plan,
+            theme: theme,
+            containerWidth: containerWidth,
+            blockquoteDepth: blockquoteDepth
         )
 
         let isHeadingMarker: Bool
@@ -644,9 +697,83 @@ public final class EditorDocumentState {
         )
     }
 
+    public func pipeTableRowRenderModel(
+        forLine line: DocumentLineIndex,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
+    ) -> PipeTableRowRenderModel? {
+        if !viewportLineRange.contains(line),
+           let lineRange = engine.bridge.lineUTF16Range(for: line)
+        {
+            _ = plan(covering: lineRange)
+        }
+        let activePlan = currentPlan
+        guard !activePlan.pipeTables.isEmpty else {
+            return nil
+        }
+
+        for table in activePlan.pipeTables {
+            let tableStartLine = engine.bridge.lineIndex(for: table.fullRange.lowerBound) ?? .zero
+            let tableLastOffset = table.fullRange.isEmpty
+                ? table.fullRange.lowerBound
+                : (table.fullRange.upperBound.advanced(by: -1) ?? table.fullRange.lowerBound)
+            let tableEndLine = engine.bridge.lineIndex(for: tableLastOffset) ?? tableStartLine
+
+            if line < tableStartLine {
+                break
+            }
+            guard line <= tableEndLine else {
+                continue
+            }
+            return pipeTableRowRenderModel(
+                forTable: table,
+                line: line,
+                in: activePlan,
+                theme: theme,
+                containerWidth: containerWidth,
+                blockquoteDepth: blockquoteDepth
+            )
+        }
+        return nil
+    }
+
+    private func pipeTableRowRenderModel(
+        forTable table: PipeTableDescriptor,
+        line: DocumentLineIndex,
+        in plan: ConcealmentPlan,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
+    ) -> PipeTableRowRenderModel? {
+        let clampedDepth = max(0, blockquoteDepth)
+        let key = PipeTableLayoutCacheKey(
+            tableFullRange: table.fullRange,
+            chromeMode: theme.chromeMode,
+            roundedContainerWidth: Int(floor(containerWidth)),
+            blockquoteDepth: clampedDepth
+        )
+        if let cached = pipeTableLayoutCache[key] {
+            return cached.rowsByLine[line]
+        }
+        let snapshot = PipeTableLayoutEngine.buildSnapshot(
+            table: table,
+            plan: plan,
+            engine: engine,
+            theme: theme,
+            containerWidth: containerWidth,
+            blockquoteDepth: clampedDepth
+        )
+        pipeTableLayoutCache[key] = snapshot
+        return snapshot.rowsByLine[line]
+    }
+
     private func resolveBlockSurface(
         paragraphLine: DocumentLineIndex,
-        in plan: ConcealmentPlan
+        in plan: ConcealmentPlan,
+        theme: GalleyEditorTheme,
+        containerWidth: CGFloat,
+        blockquoteDepth: Int
     ) -> BlockSurfaceChrome? {
         if let frontmatter = plan.frontmatter {
             let fmStartLine = engine.bridge.lineIndex(for: frontmatter.fullRange.lowerBound) ?? .zero
@@ -682,18 +809,17 @@ public final class EditorDocumentState {
                 continue
             }
 
-            let position = Self.edgePosition(
+            if let rowModel = pipeTableRowRenderModel(
+                forTable: table,
                 line: paragraphLine,
-                firstLine: tableStartLine,
-                lastLine: tableEndLine
-            )
-            let headerLine = engine.bridge.lineIndex(for: table.headerRowRange.lowerBound)
-            let delimiterLine = table.delimiterRowRange.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
-            return .pipeTable(
-                position: position,
-                isHeader: headerLine == paragraphLine,
-                isDelimiter: delimiterLine == paragraphLine
-            )
+                in: plan,
+                theme: theme,
+                containerWidth: containerWidth,
+                blockquoteDepth: blockquoteDepth
+            ) {
+                return .pipeTable(rowModel)
+            }
+            return nil
         }
 
         for thematicBreak in plan.thematicBreaks {
@@ -816,6 +942,7 @@ public final class EditorDocumentState {
     }
 
     private func rebuildCurrentPlan() {
+        pipeTableLayoutCache.removeAll(keepingCapacity: true)
         currentPlan = ConcealmentPlan.build(
             engine: engine,
             lineRange: viewportLineRange,
@@ -1152,11 +1279,42 @@ public final class EditorDocumentState {
             shiftedPipes.append(shiftedPipe)
         }
 
+        var shiftedRows: [PipeTableRowDescriptor] = []
+        shiftedRows.reserveCapacity(table.rows.count)
+        for row in table.rows {
+            guard let shiftedRowRange = shift(row.range, past: editRange, delta: delta) else {
+                return nil
+            }
+            var shiftedCells: [PipeTableCellDescriptor] = []
+            shiftedCells.reserveCapacity(row.cells.count)
+            for cell in row.cells {
+                guard let shiftedRaw = shift(cell.rawRange, past: editRange, delta: delta),
+                      let shiftedContent = shift(cell.contentRange, past: editRange, delta: delta)
+                else {
+                    return nil
+                }
+                shiftedCells.append(
+                    PipeTableCellDescriptor(rawRange: shiftedRaw, contentRange: shiftedContent)
+                )
+            }
+            shiftedRows.append(
+                PipeTableRowDescriptor(
+                    line: row.line,
+                    kind: row.kind,
+                    range: shiftedRowRange,
+                    cells: shiftedCells,
+                    isActive: row.isActive
+                )
+            )
+        }
+
         return PipeTableDescriptor(
             fullRange: fullRange,
             headerRowRange: headerRowRange,
             delimiterRowRange: delimiterRowRange,
-            pipeDelimiterRanges: shiftedPipes
+            pipeDelimiterRanges: shiftedPipes,
+            columnAlignments: table.columnAlignments,
+            rows: shiftedRows
         )
     }
 

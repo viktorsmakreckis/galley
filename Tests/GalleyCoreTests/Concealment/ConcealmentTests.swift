@@ -917,14 +917,59 @@ final class ConcealmentTests: XCTestCase {
         )
         XCTAssertEqual(table1.pipeDelimiterRanges.count, 9)
         XCTAssertTrue(table1.pipeDelimiterRanges.allSatisfy { sliceUTF16(markdown, range: $0) == "|" })
+        XCTAssertEqual(table1.columnAlignments, [.left, .right])
+        XCTAssertEqual(table1.columnCount, 2)
+        XCTAssertEqual(table1.rows.count, 3)
+        XCTAssertEqual(table1.rows.map(\.kind), [.header, .delimiter, .body])
+        XCTAssertEqual(table1.rows.map(\.line.rawValue), [0, 1, 2])
+        XCTAssertEqual(
+            table1.rows[0].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["Key", "Value"]
+        )
+        XCTAssertTrue(table1.rows[1].cells.isEmpty)
+        XCTAssertEqual(
+            table1.rows[2].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["**bold**", "a \\| b"]
+        )
+        XCTAssertTrue(table1.rows.allSatisfy { !$0.isActive })
 
         let table2 = plan.pipeTables[1]
         XCTAssertEqual(sliceUTF16(markdown, range: table2.headerRowRange), "Name | Detail")
         XCTAssertEqual(table2.delimiterRowRange.map { sliceUTF16(markdown, range: $0) }, "--- | ---")
         XCTAssertEqual(table2.pipeDelimiterRanges.count, 3)
+        XCTAssertEqual(table2.columnAlignments, [.none, .none])
+        XCTAssertEqual(table2.columnCount, 2)
+        XCTAssertEqual(table2.rows.count, 3)
+        XCTAssertEqual(table2.rows.map(\.kind), [.header, .delimiter, .body])
+        XCTAssertEqual(table2.rows.map(\.line.rawValue), [4, 5, 6])
+        XCTAssertEqual(
+            table2.rows[0].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["Name", "Detail"]
+        )
+        XCTAssertEqual(
+            table2.rows[2].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["*italic*", "`code`"]
+        )
 
         let table3 = plan.pipeTables[2]
         XCTAssertEqual(table3.pipeDelimiterRanges.count, 9)
+        XCTAssertEqual(table3.columnAlignments, [.none, .none])
+        XCTAssertEqual(table3.columnCount, 2)
+        XCTAssertEqual(table3.rows.count, 3)
+        XCTAssertEqual(table3.rows.map(\.kind), [.header, .delimiter, .body])
+        XCTAssertEqual(table3.rows.map(\.line.rawValue), [8, 9, 10])
+        XCTAssertEqual(
+            table3.rows.map { sliceUTF16(markdown, range: $0.range) },
+            ["| Q1 | Q2 |", "| - | - |", "| [link](https://example.com) | 2 |"]
+        )
+        XCTAssertEqual(
+            table3.rows[0].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["Q1", "Q2"]
+        )
+        XCTAssertEqual(
+            table3.rows[2].cells.map { sliceUTF16(markdown, range: $0.contentRange) },
+            ["[link](https://example.com)", "2"]
+        )
 
         let headerSpans = plan.semanticSpans.filter { $0.kind == .pipeTableHeader }
         let delimiterSpans = plan.semanticSpans.filter { $0.kind == .pipeTableDelimiterRow }
@@ -955,6 +1000,159 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertTrue(plan.strippedProse.proseText.contains("| bold | a | b |"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("italic | code"))
         XCTAssertTrue(plan.strippedProse.proseText.contains("> | link | 2 |"))
+
+        let gridMarkdown = """
+        Outside before
+
+        | Left | Center | Right |
+        | :--- | :---: | ---: |
+        | a |  | c |
+        | Escaped \\| pipe |   mid   | z |
+        | x || w |
+
+          | Indented A | Indented B |
+          | --- | --- |
+          | 1 | 2 |
+
+        Outside after
+        """
+        let gridEngine = DualGrammarEngine(gridMarkdown, stabilize: false)
+        let gridBaseline = ConcealmentPlan.build(engine: gridEngine, selection: nil, chromeMode: .technicalIDE)
+        XCTAssertEqual(gridBaseline.pipeTables.count, 2)
+
+        let alignedTable = gridBaseline.pipeTables[0]
+        XCTAssertEqual(alignedTable.columnAlignments, [.left, .center, .right])
+        XCTAssertEqual(alignedTable.columnCount, 3)
+        XCTAssertEqual(alignedTable.rows.count, 5)
+        XCTAssertEqual(alignedTable.rows.map(\.kind), [.header, .delimiter, .body, .body, .body])
+        XCTAssertEqual(alignedTable.rows.map(\.line.rawValue), [2, 3, 4, 5, 6])
+        XCTAssertEqual(
+            alignedTable.rows[0].cells.map { sliceUTF16(gridMarkdown, range: $0.contentRange) },
+            ["Left", "Center", "Right"]
+        )
+        XCTAssertTrue(alignedTable.rows[1].cells.isEmpty)
+        XCTAssertEqual(
+            alignedTable.rows[2].cells.map { sliceUTF16(gridMarkdown, range: $0.contentRange) },
+            ["a", "", "c"]
+        )
+        XCTAssertEqual(
+            alignedTable.rows[2].cells[1].contentRange,
+            UTF16Range(emptyAt: alignedTable.rows[2].cells[1].rawRange.lowerBound)
+        )
+        XCTAssertEqual(
+            alignedTable.rows[3].cells.map { sliceUTF16(gridMarkdown, range: $0.contentRange) },
+            ["Escaped \\| pipe", "mid", "z"]
+        )
+        XCTAssertEqual(sliceUTF16(gridMarkdown, range: alignedTable.rows[3].cells[1].rawRange), "mid   ")
+        XCTAssertEqual(
+            alignedTable.rows[4].cells.map { sliceUTF16(gridMarkdown, range: $0.contentRange) },
+            ["x", "", "w"]
+        )
+        XCTAssertEqual(
+            alignedTable.rows[4].cells[1].contentRange,
+            UTF16Range(emptyAt: alignedTable.rows[4].cells[1].rawRange.lowerBound)
+        )
+        XCTAssertTrue(alignedTable.rows.allSatisfy { !$0.isActive })
+
+        let outsideBeforePlan = ConcealmentPlan.build(
+            engine: gridEngine,
+            selection: try caret(0),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertTrue(outsideBeforePlan.pipeTables[0].rows.allSatisfy { !$0.isActive })
+        XCTAssertTrue(outsideBeforePlan.pipeTables[1].rows.allSatisfy { !$0.isActive })
+
+        let outsideAfterPlan = ConcealmentPlan.build(
+            engine: gridEngine,
+            selection: try caret(gridMarkdown.utf16.count),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertTrue(outsideAfterPlan.pipeTables[0].rows.allSatisfy { !$0.isActive })
+        XCTAssertTrue(outsideAfterPlan.pipeTables[1].rows.allSatisfy { !$0.isActive })
+
+        let row2Range = alignedTable.rows[2].range
+        for offset in [
+            row2Range.lowerBound.rawValue,
+            (row2Range.lowerBound.rawValue + row2Range.upperBound.rawValue) / 2,
+            row2Range.upperBound.rawValue,
+        ] {
+            let activeRow2Plan = ConcealmentPlan.build(
+                engine: gridEngine,
+                selection: try caret(offset),
+                chromeMode: .technicalIDE
+            )
+            XCTAssertEqual(
+                activeRow2Plan.pipeTables[0].rows.map(\.isActive),
+                [false, false, true, false, false]
+            )
+        }
+
+        let delimiterCaretPlan = ConcealmentPlan.build(
+            engine: gridEngine,
+            selection: UTF16Range(emptyAt: alignedTable.rows[1].range.lowerBound),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertEqual(
+            delimiterCaretPlan.pipeTables[0].rows.map(\.isActive),
+            [false, true, false, false, false]
+        )
+
+        let multiRowSelection = try utf16Range(
+            alignedTable.rows[1].range.lowerBound.rawValue + 2,
+            alignedTable.rows[3].range.lowerBound.rawValue + 4
+        )
+        let multiRowPlan = ConcealmentPlan.build(
+            engine: gridEngine,
+            selection: multiRowSelection,
+            chromeMode: .technicalIDE
+        )
+        XCTAssertEqual(
+            multiRowPlan.pipeTables[0].rows.map(\.isActive),
+            [false, true, true, true, false]
+        )
+
+        let indentedTable = gridBaseline.pipeTables[1]
+        XCTAssertEqual(indentedTable.columnAlignments, [.none, .none])
+        XCTAssertEqual(
+            sliceUTF16(gridMarkdown, range: indentedTable.rows[0].range),
+            "  | Indented A | Indented B |"
+        )
+        let indentedCol0Plan = ConcealmentPlan.build(
+            engine: gridEngine,
+            selection: UTF16Range(emptyAt: indentedTable.rows[0].range.lowerBound),
+            chromeMode: .technicalIDE
+        )
+        XCTAssertEqual(indentedCol0Plan.pipeTables[1].rows.map(\.isActive), [true, false, false])
+
+        var tallLines = ["| Col A | Col B |", "| :--- | ---: |"]
+        for idx in 1...140 {
+            tallLines.append("| row \(idx) | val \(idx) |")
+        }
+        let tallMarkdown = tallLines.joined(separator: "\n")
+        let tallEngine = DualGrammarEngine(tallMarkdown, stabilize: false)
+        let tallLow = try XCTUnwrap(DocumentLineIndex(exact: 135))
+        let tallHigh = try XCTUnwrap(DocumentLineIndex(exact: 141))
+        let tallPartialPlan = ConcealmentPlan.build(
+            engine: tallEngine,
+            lineRange: tallLow...tallHigh,
+            selection: nil,
+            chromeMode: .technicalIDE
+        )
+        XCTAssertEqual(tallPartialPlan.pipeTables.count, 1)
+        let tallTable = tallPartialPlan.pipeTables[0]
+        XCTAssertEqual(tallTable.columnAlignments, [.left, .right])
+        XCTAssertEqual(tallTable.columnCount, 2)
+        XCTAssertEqual(tallTable.rows.first?.kind, .header)
+        XCTAssertEqual(tallTable.rows.dropFirst().first?.kind, .delimiter)
+        XCTAssertEqual(tallTable.rows.count, 135)
+        XCTAssertEqual(tallTable.rows.last?.line.rawValue, 141)
+        XCTAssertEqual(
+            tallTable.rows.last?.cells.map { sliceUTF16(tallMarkdown, range: $0.contentRange) },
+            ["row 140", "val 140"]
+        )
+        for idx in 1..<tallTable.rows.count {
+            XCTAssertLessThan(tallTable.rows[idx - 1].line, tallTable.rows[idx].line)
+        }
     }
 
     func testTier1YAMLAndTOMLFrontmatter() throws {

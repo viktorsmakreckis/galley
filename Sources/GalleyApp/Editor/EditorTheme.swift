@@ -40,7 +40,10 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let taskCheckboxCornerRadius: CGFloat
     public let thematicBreakThickness: CGFloat
     public let tableHorizontalInset: CGFloat
-    public let tableVerticalPadding: CGFloat
+    public let tableCellHorizontalPadding: CGFloat
+    public let tableCellVerticalPadding: CGFloat
+    public let tableHeaderVerticalPadding: CGFloat
+    public let tableOuterVerticalMargin: CGFloat
     public let tableCornerRadius: CGFloat
     public let frontmatterHorizontalInset: CGFloat
     public let frontmatterVerticalPadding: CGFloat
@@ -77,8 +80,12 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let completedTaskTextColor: NSColor
     public let thematicBreakColor: NSColor
     public let tableBackgroundColor: NSColor
+    public let tableAltRowBackgroundColor: NSColor
     public let tableHeaderBackgroundColor: NSColor
     public let tableBorderColor: NSColor
+    public let tableHeaderBorderColor: NSColor
+    public let tableGridLineColor: NSColor
+    public let tableActiveRowBackgroundColor: NSColor
     public let tablePipeColor: NSColor
     public let tableDelimiterColor: NSColor
     public let frontmatterBackgroundColor: NSColor
@@ -102,6 +109,13 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let tableBoldFont: NSFont
     public let tableItalicFont: NSFont
     public let tableBoldItalicFont: NSFont
+    public let tableBodyFont: NSFont
+    public let tableBodyBoldFont: NSFont
+    public let tableBodyItalicFont: NSFont
+    public let tableBodyBoldItalicFont: NSFont
+    public let tableHeaderFont: NSFont
+    public let tableHeaderItalicFont: NSFont
+    public let tableInlineCodeFont: NSFont
     public let frontmatterFont: NSFont
     public let frontmatterKeyFont: NSFont
     public let gutterMarkerFont: NSFont
@@ -146,8 +160,11 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         taskCheckboxCornerRadius: CGFloat = 3.5,
         thematicBreakThickness: CGFloat = 1.0,
         tableHorizontalInset: CGFloat = 12,
-        tableVerticalPadding: CGFloat = 6,
-        tableCornerRadius: CGFloat = 6,
+        tableCellHorizontalPadding: CGFloat = 12,
+        tableCellVerticalPadding: CGFloat = 8,
+        tableHeaderVerticalPadding: CGFloat = 9,
+        tableOuterVerticalMargin: CGFloat = 8,
+        tableCornerRadius: CGFloat = 8,
         frontmatterHorizontalInset: CGFloat = 14,
         frontmatterVerticalPadding: CGFloat = 8,
         frontmatterCornerRadius: CGFloat = 6,
@@ -169,7 +186,10 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.taskCheckboxCornerRadius = taskCheckboxCornerRadius
         self.thematicBreakThickness = thematicBreakThickness
         self.tableHorizontalInset = tableHorizontalInset
-        self.tableVerticalPadding = tableVerticalPadding
+        self.tableCellHorizontalPadding = tableCellHorizontalPadding
+        self.tableCellVerticalPadding = tableCellVerticalPadding
+        self.tableHeaderVerticalPadding = tableHeaderVerticalPadding
+        self.tableOuterVerticalMargin = tableOuterVerticalMargin
         self.tableCornerRadius = tableCornerRadius
         self.frontmatterHorizontalInset = frontmatterHorizontalInset
         self.frontmatterVerticalPadding = frontmatterVerticalPadding
@@ -205,9 +225,13 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.checkboxCheckmarkColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x0D1117)
         self.completedTaskTextColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x7D8590)
         self.thematicBreakColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x30363D)
-        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: 0xFAFBFD, dark: 0x191D25)
-        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: 0xEEF2F6, dark: 0x222834)
-        self.tableBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
+        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x161A22)
+        self.tableAltRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xF8FAFC, dark: 0x1B2029)
+        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F4F8, dark: 0x212734)
+        self.tableBorderColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x303746)
+        self.tableHeaderBorderColor = ChromePalette.adaptiveColor(light: 0xC4CDD8, dark: 0x3B4457)
+        self.tableGridLineColor = ChromePalette.adaptiveColor(light: 0xE5E9F0, dark: 0x282F3C)
+        self.tableActiveRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xEDF4FD, dark: 0x1F2A3C)
         self.tablePipeColor = ChromePalette.adaptiveColor(light: 0x9CA3AF, dark: 0x58606E)
         self.tableDelimiterColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
         self.frontmatterBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1A1E26)
@@ -251,6 +275,23 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableBoldFont = builtTableBold
         self.tableItalicFont = Self.italicized(codeFont)
         self.tableBoldItalicFont = Self.italicized(builtTableBold)
+
+        let builtTableBody = isMono
+            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            : NSFont.systemFont(ofSize: 13, weight: .regular)
+        let builtTableBodyBold = isMono
+            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+            : NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let builtTableHeader = isMono
+            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+            : NSFont.systemFont(ofSize: 13, weight: .semibold)
+        self.tableBodyFont = builtTableBody
+        self.tableBodyBoldFont = builtTableBodyBold
+        self.tableBodyItalicFont = Self.italicized(builtTableBody)
+        self.tableBodyBoldItalicFont = Self.italicized(builtTableBodyBold)
+        self.tableHeaderFont = builtTableHeader
+        self.tableHeaderItalicFont = Self.italicized(builtTableHeader)
+        self.tableInlineCodeFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
         let builtFrontmatterFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
         self.frontmatterFont = builtFrontmatterFont
@@ -468,6 +509,34 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         }
     }
 
+    public func tableCellFont(traits: GalleyFontTraits, isHeader: Bool) -> NSFont {
+        if isHeader {
+            return traits.contains(.italic) ? tableHeaderItalicFont : tableHeaderFont
+        }
+        switch traits.rawValue & 0x3 {
+        case GalleyFontTraits.bold.rawValue:
+            return tableBodyBoldFont
+        case GalleyFontTraits.italic.rawValue:
+            return tableBodyItalicFont
+        case (GalleyFontTraits.bold.rawValue | GalleyFontTraits.italic.rawValue):
+            return tableBodyBoldItalicFont
+        default:
+            return tableBodyFont
+        }
+    }
+
+    public func collapsedTableRowParagraphStyle(height: CGFloat, blockquoteDepth: Int) -> NSParagraphStyle {
+        let clampedHeight = max(1.0, height)
+        let indent = CGFloat(max(0, blockquoteDepth)) * blockquoteIndent
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = clampedHeight
+        style.maximumLineHeight = clampedHeight
+        style.lineHeightMultiple = 0
+        style.firstLineHeadIndent = indent
+        style.headIndent = indent
+        return style.copy() as! NSParagraphStyle
+    }
+
     public func headingParagraphStyle(level: Int) -> NSParagraphStyle {
         let clampedIndex = min(max(level - 1, 0), headingParagraphStyles.count - 1)
         return headingParagraphStyles[clampedIndex]
@@ -603,7 +672,10 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             && lhs.taskCheckboxCornerRadius == rhs.taskCheckboxCornerRadius
             && lhs.thematicBreakThickness == rhs.thematicBreakThickness
             && lhs.tableHorizontalInset == rhs.tableHorizontalInset
-            && lhs.tableVerticalPadding == rhs.tableVerticalPadding
+            && lhs.tableCellHorizontalPadding == rhs.tableCellHorizontalPadding
+            && lhs.tableCellVerticalPadding == rhs.tableCellVerticalPadding
+            && lhs.tableHeaderVerticalPadding == rhs.tableHeaderVerticalPadding
+            && lhs.tableOuterVerticalMargin == rhs.tableOuterVerticalMargin
             && lhs.tableCornerRadius == rhs.tableCornerRadius
             && lhs.frontmatterHorizontalInset == rhs.frontmatterHorizontalInset
             && lhs.frontmatterVerticalPadding == rhs.frontmatterVerticalPadding

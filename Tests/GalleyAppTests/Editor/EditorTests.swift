@@ -1870,18 +1870,72 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    private func renderFragmentsToBitmapPixels(
+        _ fragments: [GalleyLayoutFragment],
+        appearance: NSAppearance,
+        width: Int = 1000,
+        height: Int = 360
+    ) -> [UInt8] {
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let rendered = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else {
+                return false
+            }
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            appearance.performAsCurrentDrawingAppearance {
+                var drawY: CGFloat = 16
+                for fragment in fragments {
+                    let bounds = fragment.renderingSurfaceBounds
+                    XCTAssertFalse(bounds.isNull)
+                    fragment.draw(at: CGPoint(x: 80, y: drawY), in: ctx)
+                    drawY += max(1, fragment.layoutFragmentFrame.height)
+                }
+            }
+            return true
+        }
+        XCTAssertTrue(rendered, "Failed to allocate bitmap CGContext")
+        return pixels
+    }
+
+    private func pipeTableRowModel(
+        from fragment: GalleyLayoutFragment,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> PipeTableRowRenderModel {
+        guard case .pipeTable(let row) = fragment.decoration.blockSurface else {
+            XCTFail("Expected .pipeTable blockSurface, got \(String(describing: fragment.decoration.blockSurface))", file: file, line: line)
+            throw NSError(domain: "EditorTests", code: 2)
+        }
+        return row
+    }
+
     func testTier1PipeTablesRenderingInlineConcealmentAndInteractiveRows() throws {
         let markdown = """
         Intro
 
         | Key | Value |
         | :--- | ---: |
-        | **bold** | *ital* `code` <https://example.com> a \\| b |
+        | **bold** | *ital* `code` <https://example.com> ~~del~~ a \\| b |
+        | Second | Row |
 
         > | Q1 | Q2 |
         > | - | - |
         > | 1 | 2 |
         """
+        let expectedUTF8 = Array(markdown.utf8)
 
         for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
             let hosted = HostedEditor(chromeMode: mode)
@@ -1897,10 +1951,12 @@ final class EditorTests: XCTestCase {
                 controller.setSelection(NSRange(location: 0, length: 0))
                 hosted.refreshLayout()
 
+                XCTAssertEqual(Array(controller.textView.galleyTextStorage.string.utf8), expectedUTF8)
+
                 let headerLine = try nsRange(of: "| Key | Value |", in: markdown)
-                let keyWord = try nsRange(of: "Key", in: markdown)
                 let delimLine = try nsRange(of: "| :--- | ---: |", in: markdown)
                 let bodyLine = try nsRange(of: "| **bold**", in: markdown)
+                let secondBodyLine = try nsRange(of: "| Second | Row |", in: markdown)
                 let boldWord = try nsRange(of: "bold", in: markdown)
                 let italWord = try nsRange(of: "ital", in: markdown)
                 let codeWord = try nsRange(of: "code", in: markdown)
@@ -1909,44 +1965,123 @@ final class EditorTests: XCTestCase {
                 let quotedHeader = try nsRange(of: "> | Q1 | Q2 |", in: markdown)
 
                 let headerInfo = try paragraphAttributedString(atUTF16Offset: headerLine.location, in: controller)
-                let keyInfo = try paragraphAttributedString(atUTF16Offset: keyWord.location, in: controller)
                 let delimInfo = try paragraphAttributedString(atUTF16Offset: delimLine.location, in: controller)
                 let bodyInfo = try paragraphAttributedString(atUTF16Offset: bodyLine.location, in: controller)
-                let boldInfo = try paragraphAttributedString(atUTF16Offset: boldWord.location, in: controller)
-                let italInfo = try paragraphAttributedString(atUTF16Offset: italWord.location, in: controller)
-                let codeInfo = try paragraphAttributedString(atUTF16Offset: codeWord.location, in: controller)
-                let linkInfo = try paragraphAttributedString(atUTF16Offset: autolinkHost.location, in: controller)
+                let secondBodyInfo = try paragraphAttributedString(atUTF16Offset: secondBodyLine.location, in: controller)
                 let quotedInfo = try paragraphAttributedString(atUTF16Offset: quotedHeader.location, in: controller)
 
-                XCTAssertEqual(headerInfo.fragment.decoration.blockSurface, .pipeTable(position: .first, isHeader: true, isDelimiter: false))
-                XCTAssertEqual(delimInfo.fragment.decoration.blockSurface, .pipeTable(position: .middle, isHeader: false, isDelimiter: true))
-                XCTAssertEqual(bodyInfo.fragment.decoration.blockSurface, .pipeTable(position: .last, isHeader: false, isDelimiter: false))
-                XCTAssertEqual(headerInfo.fragment.topMargin, theme.tableVerticalPadding)
-                XCTAssertEqual(headerInfo.fragment.bottomMargin, 0)
+                let headerRow = try pipeTableRowModel(from: headerInfo.fragment)
+                let delimRow = try pipeTableRowModel(from: delimInfo.fragment)
+                let bodyRow = try pipeTableRowModel(from: bodyInfo.fragment)
+                let secondBodyRow = try pipeTableRowModel(from: secondBodyInfo.fragment)
+                let quotedRow = try pipeTableRowModel(from: quotedInfo.fragment)
+
+                XCTAssertEqual(headerRow.kind, .header)
+                XCTAssertEqual(headerRow.position, .first)
+                XCTAssertFalse(headerRow.isActive)
+                XCTAssertEqual(headerRow.columnWidths.count, 2)
+                XCTAssertEqual(headerRow.columnWidths.reduce(0, +), headerRow.tableWidth, accuracy: 0.01)
+                XCTAssertLessThanOrEqual(headerRow.tableWidth, controller.textView.galleyTextContainer.size.width)
+
+                XCTAssertEqual(delimRow.kind, .delimiter)
+                XCTAssertEqual(delimRow.position, .middle)
+                XCTAssertFalse(delimRow.isActive)
+                XCTAssertEqual(delimRow.rowHeight, 1.0, accuracy: 0.01)
+                XCTAssertLessThanOrEqual(delimInfo.fragment.layoutFragmentFrame.height, 2.0)
+
+                XCTAssertEqual(bodyRow.kind, .body)
+                XCTAssertEqual(bodyRow.bodyRowIndex, 0)
+                XCTAssertEqual(bodyRow.position, .middle)
+                XCTAssertFalse(bodyRow.isActive)
+                XCTAssertEqual(secondBodyRow.kind, .body)
+                XCTAssertEqual(secondBodyRow.bodyRowIndex, 1)
+                XCTAssertEqual(secondBodyRow.position, .last)
+                XCTAssertFalse(secondBodyRow.isActive)
+                XCTAssertTrue(secondBodyRow.hasRenderedRowAbove)
+
+                XCTAssertEqual(headerInfo.fragment.topMargin, theme.tableOuterVerticalMargin)
+                XCTAssertEqual(
+                    headerInfo.fragment.bottomMargin,
+                    max(0, headerRow.rowHeight - headerRow.collapsedFirstLineHeight),
+                    accuracy: 0.01
+                )
+                XCTAssertEqual(
+                    headerInfo.fragment.layoutFragmentFrame.height,
+                    theme.tableOuterVerticalMargin + headerRow.rowHeight,
+                    accuracy: 0.5
+                )
                 XCTAssertEqual(delimInfo.fragment.topMargin, 0)
                 XCTAssertEqual(delimInfo.fragment.bottomMargin, 0)
-                XCTAssertEqual(bodyInfo.fragment.topMargin, 0)
-                XCTAssertEqual(bodyInfo.fragment.bottomMargin, theme.tableVerticalPadding)
+                XCTAssertEqual(secondBodyInfo.fragment.topMargin, 0)
+                XCTAssertEqual(
+                    secondBodyInfo.fragment.bottomMargin,
+                    theme.tableOuterVerticalMargin + max(0, secondBodyRow.rowHeight - secondBodyRow.collapsedFirstLineHeight),
+                    accuracy: 0.01
+                )
+                XCTAssertEqual(
+                    secondBodyInfo.fragment.layoutFragmentFrame.height,
+                    secondBodyRow.rowHeight + theme.tableOuterVerticalMargin,
+                    accuracy: 0.5
+                )
 
                 XCTAssertEqual(quotedInfo.fragment.decoration.blockquoteDepth, 1)
-                XCTAssertEqual(quotedInfo.fragment.decoration.blockSurface, .pipeTable(position: .first, isHeader: true, isDelimiter: false))
+                XCTAssertEqual(quotedRow.kind, .header)
+                XCTAssertEqual(quotedRow.position, .first)
+                XCTAssertEqual(quotedRow.blockquoteOffset, theme.blockquoteIndent, accuracy: 0.01)
 
-                XCTAssertEqual(keyInfo.paragraph.attribute(.font, at: keyInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
-                XCTAssertEqual(headerInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
-                XCTAssertEqual(headerInfo.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
-                XCTAssertEqual(delimInfo.paragraph.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor, theme.tableDelimiterColor)
+                XCTAssertEqual(bodyRow.cells.count, 2)
+                let col0Cell = bodyRow.cells[0]
+                let col1Cell = bodyRow.cells[1]
+                XCTAssertEqual(col0Cell.alignment, .left)
+                XCTAssertEqual(col1Cell.alignment, .right)
+                XCTAssertEqual(col0Cell.displayAttributedString.string, "bold")
+                XCTAssertEqual(col0Cell.displayAttributedString.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableBodyBoldFont)
 
-                XCTAssertEqual(boldInfo.paragraph.attribute(.font, at: boldInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
-                XCTAssertEqual(italInfo.paragraph.attribute(.font, at: italInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableItalicFont)
-                XCTAssertEqual(codeInfo.paragraph.attribute(.font, at: codeInfo.localOffset, effectiveRange: nil) as? NSFont, theme.inlineCodeFont)
-                XCTAssertEqual(linkInfo.paragraph.attribute(.foregroundColor, at: linkInfo.localOffset, effectiveRange: nil) as? NSColor, theme.linkColor)
-                XCTAssertNil(linkInfo.paragraph.attribute(.link, at: linkInfo.localOffset, effectiveRange: nil))
+                let col1Text = col1Cell.displayAttributedString.string
+                XCTAssertTrue(col1Text.contains("ital code https://example.com del a | b"), "Unexpected rendered cell text: \(col1Text)")
+                XCTAssertFalse(col1Text.contains("\\|"))
+                let col1Ital = (col1Text as NSString).range(of: "ital")
+                let col1Code = (col1Text as NSString).range(of: "code")
+                let col1Link = (col1Text as NSString).range(of: "https://example.com")
+                let col1Del = (col1Text as NSString).range(of: "del")
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Ital.location, effectiveRange: nil) as? NSFont, theme.tableBodyItalicFont)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Code.location, effectiveRange: nil) as? NSFont, theme.tableInlineCodeFont)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.inlineCodeBackground, at: col1Code.location, effectiveRange: nil) as? NSColor, theme.inlineCodeBackgroundColor)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(.foregroundColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.underlineColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.strikethroughColor, at: col1Del.location, effectiveRange: nil) as? NSColor, theme.secondaryTextColor)
 
-                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: boldWord.location - 2, length: 2)), 0.05)
+                renderFragmentsToBitmap(
+                    [headerInfo.fragment, delimInfo.fragment, bodyInfo.fragment, secondBodyInfo.fragment, quotedInfo.fragment],
+                    appearance: appearance
+                )
+
+                controller.setSelection(NSRange(location: bodyLine.location + 1, length: 0))
+                hosted.refreshLayout()
+
+                let activeHeaderInfo = try paragraphAttributedString(atUTF16Offset: headerLine.location, in: controller)
+                let activeBodyInfo = try paragraphAttributedString(atUTF16Offset: bodyLine.location, in: controller)
+                let activeSecondInfo = try paragraphAttributedString(atUTF16Offset: secondBodyLine.location, in: controller)
+                XCTAssertFalse(try pipeTableRowModel(from: activeHeaderInfo.fragment).isActive)
+                XCTAssertTrue(try pipeTableRowModel(from: activeBodyInfo.fragment).isActive)
+                XCTAssertFalse(try pipeTableRowModel(from: activeSecondInfo.fragment).isActive)
+
+                let activeBoldInfo = try paragraphAttributedString(atUTF16Offset: boldWord.location, in: controller)
+                let activeItalInfo = try paragraphAttributedString(atUTF16Offset: italWord.location, in: controller)
+                let activeCodeInfo = try paragraphAttributedString(atUTF16Offset: codeWord.location, in: controller)
+                let activeLinkInfo = try paragraphAttributedString(atUTF16Offset: autolinkHost.location, in: controller)
+
+                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
+                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+                XCTAssertEqual(activeBoldInfo.paragraph.attribute(.font, at: activeBoldInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
+                XCTAssertEqual(activeItalInfo.paragraph.attribute(.font, at: activeItalInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableItalicFont)
+                XCTAssertEqual(activeCodeInfo.paragraph.attribute(.font, at: activeCodeInfo.localOffset, effectiveRange: nil) as? NSFont, theme.inlineCodeFont)
+                XCTAssertEqual(activeLinkInfo.paragraph.attribute(.foregroundColor, at: activeLinkInfo.localOffset, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertNil(activeLinkInfo.paragraph.attribute(.link, at: activeLinkInfo.localOffset, effectiveRange: nil))
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escapedPipe.location, length: 1)), 0.05)
 
                 renderFragmentsToBitmap(
-                    [headerInfo.fragment, delimInfo.fragment, bodyInfo.fragment, quotedInfo.fragment],
+                    [activeHeaderInfo.fragment, activeBodyInfo.fragment, activeSecondInfo.fragment],
                     appearance: appearance
                 )
 
@@ -1957,33 +2092,202 @@ final class EditorTests: XCTestCase {
             controller.loadDocument(text: smallTable, stabilize: true)
             hosted.refreshLayout()
             let row2Start = try nsRange(of: "| 1 | 2 |", in: smallTable).location
-            XCTAssertEqual(
-                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
-                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
-            )
+            let initialRow2 = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: row2Start, in: controller)))
+            XCTAssertEqual(initialRow2.position, .last)
+            XCTAssertEqual(initialRow2.kind, .body)
 
             let endOffset = (smallTable as NSString).length
             controller.setSelection(NSRange(location: endOffset, length: 0))
             controller.textView.insertText("\n| 3 | 4 |", replacementRange: NSRange(location: endOffset, length: 0))
             hosted.refreshLayout()
-            XCTAssertEqual(
-                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
-                .pipeTable(position: .middle, isHeader: false, isDelimiter: false)
-            )
+            let updatedRow2 = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: row2Start, in: controller)))
+            XCTAssertEqual(updatedRow2.position, .middle)
             let row3Start = try nsRange(of: "| 3 | 4 |", in: controller.textView.galleyTextStorage.string).location
-            XCTAssertEqual(
-                layoutFragment(atUTF16Offset: row3Start, in: controller)?.decoration.blockSurface,
-                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
-            )
+            let row3Model = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: row3Start, in: controller)))
+            XCTAssertEqual(row3Model.position, .last)
+            XCTAssertTrue(row3Model.isActive)
 
             controller.textView.insertText("", replacementRange: NSRange(location: endOffset, length: 10))
             hosted.refreshLayout()
-            XCTAssertEqual(
-                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
-                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
-            )
+            let revertedRow2 = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: row2Start, in: controller)))
+            XCTAssertEqual(revertedRow2.position, .last)
             assertZeroTextKit1Fallbacks(controller, context: "pipeTable interactive rows mode=\(mode)")
         }
+    }
+
+    func testTier1WideMultiColumnPipeTableGridLayoutHitTestingResizeAndBitmaps() throws {
+        let planURL = Self.repoRootURL
+            .appendingPathComponent("docs")
+            .appendingPathComponent("v1.1")
+            .appendingPathComponent("PLAN.md")
+        let planText = try String(contentsOf: planURL, encoding: .utf8)
+        let tableHeaderNeedle = "| PR | Title | Depends on | Branch base | Review gate | Allowed paths |"
+        let headerRange = try nsRange(of: tableHeaderNeedle, in: planText)
+        let tableSuffix = (planText as NSString).substring(from: headerRange.location)
+        let tableLines = tableSuffix.components(separatedBy: "\n").prefix { $0.hasPrefix("|") }
+        XCTAssertGreaterThanOrEqual(tableLines.count, 10)
+        let markdown = "# Plan Table\n\n" + tableLines.joined(separator: "\n") + "\n"
+        let expectedUTF8 = Array(markdown.utf8)
+
+        let hosted = HostedEditor(size: NSSize(width: 1080, height: 800), chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+
+        let controller = hosted.controller
+        let theme = GalleyEditorTheme.technicalIDE
+        controller.loadDocument(text: markdown, stabilize: true)
+        controller.setSelection(NSRange(location: 0, length: 0))
+        hosted.refreshLayout()
+
+        XCTAssertEqual(Array(controller.textView.galleyTextStorage.string.utf8), expectedUTF8)
+
+        let hdrOffset = try nsRange(of: tableHeaderNeedle, in: markdown).location
+        let delimOffset = try nsRange(of: "| --- | --- | --- | --- | --- | --- |", in: markdown).location
+        let pr17Offset = try nsRange(of: "| `PR-17` |", in: markdown).location
+        let pr18Offset = try nsRange(of: "| `PR-18` |", in: markdown).location
+        let pr19Offset = try nsRange(of: "| `PR-19` |", in: markdown).location
+        let pr20Offset = try nsRange(of: "| `PR-20` |", in: markdown).location
+
+        let hdrFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: hdrOffset, in: controller))
+        let delimFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: delimOffset, in: controller))
+        let pr17Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))
+        let pr18Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr18Offset, in: controller))
+        let pr19Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr19Offset, in: controller))
+        let pr20Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr20Offset, in: controller))
+
+        let hdrRow = try pipeTableRowModel(from: hdrFrag)
+        let delimRow = try pipeTableRowModel(from: delimFrag)
+        let pr17Row = try pipeTableRowModel(from: pr17Frag)
+        let pr18Row = try pipeTableRowModel(from: pr18Frag)
+        let pr19Row = try pipeTableRowModel(from: pr19Frag)
+        let pr20Row = try pipeTableRowModel(from: pr20Frag)
+
+        let containerWidth = controller.textView.galleyTextContainer.size.width
+        XCTAssertEqual(hdrRow.columnWidths.count, 6)
+        XCTAssertEqual(hdrRow.columnWidths.reduce(0, +), hdrRow.tableWidth, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(hdrRow.tableWidth, containerWidth)
+        XCTAssertEqual(pr17Row.columnWidths, hdrRow.columnWidths)
+        XCTAssertEqual(pr19Row.columnWidths, hdrRow.columnWidths)
+        XCTAssertEqual(pr20Row.columnWidths, hdrRow.columnWidths)
+        XCTAssertEqual(pr20Row.bodyRowIndex, 3)
+
+        XCTAssertLessThan(hdrRow.columnWidths[0], 140, "PR column should stay compact")
+        XCTAssertLessThan(hdrRow.columnWidths[4], 140, "Review gate column should stay compact")
+        XCTAssertGreaterThan(hdrRow.columnWidths[5], 200, "Allowed paths column should receive bulk width")
+        XCTAssertGreaterThan(pr17Row.rowHeight, 40, "Wrapped Allowed paths row must expand vertically")
+        XCTAssertGreaterThan(pr18Row.rowHeight, 40)
+
+        XCTAssertEqual(delimRow.rowHeight, 1.0, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(delimFrag.layoutFragmentFrame.height, 2.0)
+
+        let hdrFirstLine = try XCTUnwrap(hdrFrag.textLineFragments.first)
+        let delimFirstLine = try XCTUnwrap(delimFrag.textLineFragments.first)
+        let pr17FirstLine = try XCTUnwrap(pr17Frag.textLineFragments.first)
+        let hdrBaselineY = hdrFrag.layoutFragmentFrame.minY
+            + hdrFirstLine.typographicBounds.origin.y
+            + hdrFirstLine.glyphOrigin.y
+        let delimBaselineY = delimFrag.layoutFragmentFrame.minY
+            + delimFirstLine.typographicBounds.origin.y
+            + delimFirstLine.glyphOrigin.y
+        let pr17BaselineLocalY = pr17FirstLine.typographicBounds.origin.y + pr17FirstLine.glyphOrigin.y
+        XCTAssertGreaterThanOrEqual(
+            delimBaselineY - hdrBaselineY,
+            11.0,
+            "Header line number must clear delimiter line number without gutter overlap"
+        )
+        XCTAssertLessThan(
+            pr17BaselineLocalY,
+            30.0,
+            "Multi-line body row line number must stay top-aligned with first text line"
+        )
+        XCTAssertEqual(
+            pr17Frag.layoutFragmentFrame.height,
+            pr17Row.rowHeight,
+            accuracy: 0.5
+        )
+
+        let origin = controller.textView.textContainerOrigin
+        var colX: CGFloat = 0
+        let clickY = origin.y + pr18Frag.layoutFragmentFrame.minY + min(20, pr18Frag.layoutFragmentFrame.height * 0.5)
+        for col in 0..<4 {
+            let colWidth = pr18Row.columnWidths[col]
+            let viewPoint = NSPoint(x: origin.x + colX + min(colWidth * 0.5, theme.tableCellHorizontalPadding + 14), y: clickY)
+            let hitOffset = try XCTUnwrap(controller.hitTestUTF16Offset(atViewPoint: viewPoint))
+            let expectedRange = pr18Row.cells[col].sourceContentRange
+            XCTAssertGreaterThanOrEqual(hitOffset, expectedRange.lowerBound.rawValue, "col \(col) hit below cell start")
+            XCTAssertLessThanOrEqual(hitOffset, expectedRange.upperBound.rawValue, "col \(col) hit above cell end")
+            colX += colWidth
+        }
+
+        let col2ClickViewPoint = NSPoint(
+            x: origin.x + pr18Row.columnWidths[0] + pr18Row.columnWidths[1] + theme.tableCellHorizontalPadding + 8,
+            y: clickY
+        )
+        let col2WindowPoint = controller.textView.convert(col2ClickViewPoint, to: nil)
+        let clickEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: col2WindowPoint,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: hosted.window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        controller.textView.mouseDown(with: clickEvent)
+        hosted.refreshLayout()
+        let clickedCaret = controller.textView.selectedRange().location
+        let expectedCol2Range = pr18Row.cells[2].sourceContentRange
+        XCTAssertGreaterThanOrEqual(clickedCaret, expectedCol2Range.lowerBound.rawValue)
+        XCTAssertLessThanOrEqual(clickedCaret, expectedCol2Range.upperBound.rawValue)
+        XCTAssertTrue(try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: pr18Offset, in: controller))).isActive)
+        XCTAssertFalse(try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))).isActive)
+
+        controller.setSelection(NSRange(location: 0, length: 0))
+        hosted.refreshLayout()
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let freshHdrFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: hdrOffset, in: controller))
+        let freshDelimFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: delimOffset, in: controller))
+        let freshPr17Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))
+        let freshPr18Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr18Offset, in: controller))
+        let lightPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: light)
+        let darkPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: dark)
+        XCTAssertTrue(lightPixels.contains { $0 != 0 }, "Expected non-empty Light bitmap")
+        XCTAssertTrue(darkPixels.contains { $0 != 0 }, "Expected non-empty Dark bitmap")
+        XCTAssertNotEqual(lightPixels, darkPixels, "Expected distinct Light and Dark table renders")
+
+        controller.setSelection(NSRange(location: pr19Offset + 2, length: 0))
+        hosted.refreshLayout()
+        let revealedHdr = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: hdrOffset, in: controller)))
+        let revealedPr19Info = try paragraphAttributedString(atUTF16Offset: pr19Offset, in: controller)
+        let revealedPr19 = try pipeTableRowModel(from: revealedPr19Info.fragment)
+        let revealedPr20 = try pipeTableRowModel(from: try XCTUnwrap(layoutFragment(atUTF16Offset: pr20Offset, in: controller)))
+        XCTAssertFalse(revealedHdr.isActive)
+        XCTAssertTrue(revealedPr19.isActive)
+        XCTAssertFalse(revealedPr20.isActive)
+        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
+        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+
+        controller.setSelection(NSRange(location: 0, length: 0))
+        hosted.refreshLayout()
+        let wideTableWidth = hdrRow.tableWidth
+        let widePr17Height = pr17Row.rowHeight
+
+        hosted.window.setContentSize(NSSize(width: 720, height: 800))
+        hosted.refreshLayout()
+        let narrowContainerWidth = controller.textView.galleyTextContainer.size.width
+        let narrowPr17Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))
+        let narrowPr17Row = try pipeTableRowModel(from: narrowPr17Frag)
+        XCTAssertLessThan(narrowPr17Row.tableWidth, wideTableWidth)
+        XCTAssertLessThanOrEqual(narrowPr17Row.tableWidth, narrowContainerWidth)
+        XCTAssertEqual(narrowPr17Row.columnWidths.reduce(0, +), narrowPr17Row.tableWidth, accuracy: 0.01)
+        XCTAssertGreaterThan(narrowPr17Row.rowHeight, widePr17Height)
+
+        XCTAssertEqual(Array(controller.textView.galleyTextStorage.string.utf8), expectedUTF8)
+        assertZeroTextKit1Fallbacks(controller, context: "wide 6-column PLAN table after reveal and resize")
     }
 
     func testTier1YAMLAndTOMLFrontmatterRenderingAndStrictIsolation() throws {
@@ -2154,8 +2458,12 @@ final class EditorTests: XCTestCase {
             ("completedTaskTextColor", theme.completedTaskTextColor),
             ("thematicBreakColor", theme.thematicBreakColor),
             ("tableBackgroundColor", theme.tableBackgroundColor),
+            ("tableAltRowBackgroundColor", theme.tableAltRowBackgroundColor),
             ("tableHeaderBackgroundColor", theme.tableHeaderBackgroundColor),
             ("tableBorderColor", theme.tableBorderColor),
+            ("tableHeaderBorderColor", theme.tableHeaderBorderColor),
+            ("tableGridLineColor", theme.tableGridLineColor),
+            ("tableActiveRowBackgroundColor", theme.tableActiveRowBackgroundColor),
             ("tablePipeColor", theme.tablePipeColor),
             ("tableDelimiterColor", theme.tableDelimiterColor),
             ("frontmatterBackgroundColor", theme.frontmatterBackgroundColor),
