@@ -390,4 +390,196 @@ final class ChromePerfTests: XCTestCase {
         XCTAssertTrue(textView.hasEmptyRenderingAttributes())
         XCTAssertLessThanOrEqual(perKeystrokeSummary.p99Milliseconds, 16.0)
     }
+
+    func testHostile50kLine25000AppearanceSwitchPerformance() throws {
+        try XCTSkipUnless(
+            EditorBenchRunner.isBenchmarkModeEnabled,
+            "Set GALLEY_BENCH=1 to run Release Chrome performance benchmarks"
+        )
+
+        let previousAppearance = NSApplication.shared.appearance
+        defer {
+            NSApplication.shared.appearance = previousAppearance
+        }
+
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        NSApplication.shared.appearance = darkAppearance
+
+        let (controller, _) = try makeHostedHostile50kWindow(initialMode: .technicalIDE)
+        defer {
+            controller.stopWatching()
+            controller.window?.orderOut(nil)
+            controller.close()
+        }
+
+        let window = try XCTUnwrap(controller.window)
+        let editor = controller.editorController
+        let textView = editor.textView
+        let clipView = editor.scrollView.contentView
+        let baselineScrollY = clipView.bounds.origin.y
+        let baselineSelection = textView.selectedRange()
+        XCTAssertGreaterThan(baselineScrollY, 10_000.0)
+
+        let switchesPerTrial = 10
+        var perSwitchTotalMs: [Double] = []
+        var applyAppearanceMs: [Double] = []
+        var windowLayoutMs: [Double] = []
+        var windowDisplayMs: [Double] = []
+        var caFlushMs: [Double] = []
+        var applyThemeMs: [Double] = []
+        var markDisplayMs: [Double] = []
+        var darkToLightMs: [Double] = []
+        var lightToDarkMs: [Double] = []
+        perSwitchTotalMs.reserveCapacity(5 * switchesPerTrial)
+        applyAppearanceMs.reserveCapacity(5 * switchesPerTrial)
+        windowLayoutMs.reserveCapacity(5 * switchesPerTrial)
+        windowDisplayMs.reserveCapacity(5 * switchesPerTrial)
+        caFlushMs.reserveCapacity(5 * switchesPerTrial)
+
+        let expectedLightCanvas = ChromePalette.canvasBackground.resolvedColor(for: lightAppearance)
+        let expectedDarkCanvas = ChromePalette.canvasBackground.resolvedColor(for: darkAppearance)
+
+        var runNumber = 0
+        var maxObservedScrollDelta: CGFloat = 0
+
+        let trialSummary = EditorBenchRunner.run(
+            name: "Chrome.hostile_50k.line25000.10_appearance_switches",
+            warmup: 1,
+            trials: 5
+        ) {
+            let isMeasured = runNumber >= 1
+            runNumber += 1
+
+            var checksum = EditorBenchRunner.fnvOffsetBasis
+            var errors = 0
+
+            for step in 0..<switchesPerTrial {
+                autoreleasepool {
+                    let toLight = (step % 2 == 0)
+                    let targetAppearance = toLight ? lightAppearance : darkAppearance
+                    let expectedCanvas = toLight ? expectedLightCanvas : expectedDarkCanvas
+
+                    let t0 = ContinuousClock.now
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    NSApplication.shared.appearance = targetAppearance
+                    CATransaction.commit()
+                    let t1 = ContinuousClock.now
+
+                    window.layoutIfNeeded()
+                    let t2 = ContinuousClock.now
+                    window.displayIfNeeded()
+                    let t3 = ContinuousClock.now
+                    CATransaction.flush()
+                    let t4 = ContinuousClock.now
+
+                    let totalMs = EditorBenchRunner.milliseconds(from: t0.duration(to: t4))
+                    let applyMs = EditorBenchRunner.milliseconds(from: t0.duration(to: t1))
+                    let wLayoutMs = EditorBenchRunner.milliseconds(from: t1.duration(to: t2))
+                    let wDisplayMs = EditorBenchRunner.milliseconds(from: t2.duration(to: t3))
+                    let flushMs = EditorBenchRunner.milliseconds(from: t3.duration(to: t4))
+
+                    let observedScrollY = clipView.bounds.origin.y
+                    let scrollDelta = abs(observedScrollY - baselineScrollY)
+
+                    if isMeasured {
+                        perSwitchTotalMs.append(totalMs)
+                        applyAppearanceMs.append(applyMs)
+                        windowLayoutMs.append(wLayoutMs)
+                        windowDisplayMs.append(wDisplayMs)
+                        caFlushMs.append(flushMs)
+                        let refresh = editor.lastAppearanceRefreshTimings
+                        applyThemeMs.append(refresh.applyThemeMs)
+                        markDisplayMs.append(refresh.markDisplayMs)
+                        if toLight {
+                            darkToLightMs.append(totalMs)
+                        } else {
+                            lightToDarkMs.append(totalMs)
+                        }
+                        maxObservedScrollDelta = max(maxObservedScrollDelta, scrollDelta)
+                    }
+
+                    var colorMatches = false
+                    if let bgCG = controller.chromeRootView.layer?.backgroundColor,
+                       let bgNS = NSColor(cgColor: bgCG)?.usingColorSpace(.sRGB)
+                    {
+                        colorMatches = abs(bgNS.redComponent - expectedCanvas.redComponent) <= 0.015
+                            && abs(bgNS.greenComponent - expectedCanvas.greenComponent) <= 0.015
+                            && abs(bgNS.blueComponent - expectedCanvas.blueComponent) <= 0.015
+                    }
+
+                    if !colorMatches
+                        || scrollDelta > 0.001
+                        || textView.selectedRange() != baselineSelection
+                        || !textView.hasEmptyRenderingAttributes()
+                    {
+                        errors += 1
+                    }
+
+                    checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(toLight ? 1 : 2))
+                    checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(observedScrollY.rounded()))
+                }
+            }
+
+            return EditorBenchTrialOutcome(workItems: switchesPerTrial, checksum: checksum, errorCount: errors)
+        }
+
+        let perSwitchSummary = EditorBenchRunner.summarize(
+            name: "Chrome.hostile_50k.line25000.per_appearance_switch",
+            warmupCount: switchesPerTrial,
+            samplesMilliseconds: perSwitchTotalMs,
+            errorCount: trialSummary.errorCount,
+            workItemCount: perSwitchTotalMs.count,
+            checksum: trialSummary.checksum
+        )
+
+        let applySorted = applyAppearanceMs.sorted()
+        let wLayoutSorted = windowLayoutMs.sorted()
+        let wDisplaySorted = windowDisplayMs.sorted()
+        let caFlushSorted = caFlushMs.sorted()
+        let themeSorted = applyThemeMs.sorted()
+        let markDisplaySorted = markDisplayMs.sorted()
+        let darkToLightSorted = darkToLightMs.sorted()
+        let lightToDarkSorted = lightToDarkMs.sorted()
+        let diagnostics = editor.diagnosticsSnapshot()
+
+        print(trialSummary.formattedSummary)
+        print(perSwitchSummary.formattedSummary)
+        print(
+            String(
+                format: "Appearance switch breakdown (p50 / p99 ms) | applyAppearance=%.3f/%.3f winLayout=%.3f/%.3f winDisplay=%.3f/%.3f caFlush=%.3f/%.3f | editor[theme=%.3f/%.3f markDisplay=%.3f/%.3f] | Dark->Light=%.3f/%.3f Light->Dark=%.3f/%.3f | activeFragments=%d maxScrollDelta=%.4fpt | tk1=%d unsupported=%d emptyRendering=%@",
+                EditorBenchRunner.percentile(applySorted, 0.50),
+                EditorBenchRunner.percentile(applySorted, 0.99),
+                EditorBenchRunner.percentile(wLayoutSorted, 0.50),
+                EditorBenchRunner.percentile(wLayoutSorted, 0.99),
+                EditorBenchRunner.percentile(wDisplaySorted, 0.50),
+                EditorBenchRunner.percentile(wDisplaySorted, 0.99),
+                EditorBenchRunner.percentile(caFlushSorted, 0.50),
+                EditorBenchRunner.percentile(caFlushSorted, 0.99),
+                EditorBenchRunner.percentile(themeSorted, 0.50),
+                EditorBenchRunner.percentile(themeSorted, 0.99),
+                EditorBenchRunner.percentile(markDisplaySorted, 0.50),
+                EditorBenchRunner.percentile(markDisplaySorted, 0.99),
+                EditorBenchRunner.percentile(darkToLightSorted, 0.50),
+                EditorBenchRunner.percentile(darkToLightSorted, 0.99),
+                EditorBenchRunner.percentile(lightToDarkSorted, 0.50),
+                EditorBenchRunner.percentile(lightToDarkSorted, 0.99),
+                diagnostics.activeLayoutFragmentCount,
+                maxObservedScrollDelta,
+                diagnostics.willSwitchToNSLayoutManagerCount,
+                diagnostics.unsupportedAttributeAddedCount,
+                textView.hasEmptyRenderingAttributes() ? "true" : "false"
+            )
+        )
+
+        XCTAssertEqual(trialSummary.errorCount, 0)
+        XCTAssertEqual(perSwitchSummary.errorCount, 0)
+        XCTAssertEqual(perSwitchSummary.workItemCount, 50)
+        XCTAssertLessThanOrEqual(maxObservedScrollDelta, 0.001)
+        XCTAssertEqual(diagnostics.willSwitchToNSLayoutManagerCount, 0)
+        XCTAssertEqual(diagnostics.unsupportedAttributeAddedCount, 0)
+        XCTAssertTrue(textView.hasEmptyRenderingAttributes())
+        XCTAssertLessThanOrEqual(perSwitchSummary.p99Milliseconds, 16.0)
+    }
 }
