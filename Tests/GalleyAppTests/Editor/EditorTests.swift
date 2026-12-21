@@ -1468,4 +1468,1035 @@ final class EditorTests: XCTestCase {
         XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": "true"]))
         XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": " YES "]))
     }
+
+    private func renderFragmentsToBitmap(
+        _ fragments: [GalleyLayoutFragment],
+        appearance: NSAppearance
+    ) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: 800,
+            height: 200,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            XCTFail("Failed to allocate bitmap CGContext")
+            return
+        }
+        appearance.performAsCurrentDrawingAppearance {
+            for fragment in fragments {
+                let bounds = fragment.renderingSurfaceBounds
+                XCTAssertFalse(bounds.isNull)
+                fragment.draw(at: CGPoint(x: 90, y: 20), in: ctx)
+            }
+        }
+    }
+
+    private func paragraphAttributedString(
+        atUTF16Offset offset: Int,
+        in controller: GalleyEditorController,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> (paragraph: NSAttributedString, localOffset: Int, fragment: GalleyLayoutFragment) {
+        let fragment = try XCTUnwrap(
+            layoutFragment(atUTF16Offset: offset, in: controller),
+            "Missing layout fragment at UTF-16 offset \(offset)",
+            file: file,
+            line: line
+        )
+        let paragraph = try XCTUnwrap(
+            fragment.textElement as? NSTextParagraph,
+            "Expected NSTextParagraph at UTF-16 offset \(offset)",
+            file: file,
+            line: line
+        )
+        let contentStorage = controller.textView.galleyContentStorage
+        let docStart = contentStorage.documentRange.location
+        let elemRange = try XCTUnwrap(paragraph.elementRange, file: file, line: line)
+        let elemStart = contentStorage.offset(from: docStart, to: elemRange.location)
+        let localOffset = offset - elemStart
+        XCTAssertGreaterThanOrEqual(localOffset, 0, file: file, line: line)
+        XCTAssertLessThan(localOffset, paragraph.attributedString.length, file: file, line: line)
+        return (paragraph.attributedString, localOffset, fragment)
+    }
+
+    func testTier1UnorderedAndOrderedListsRenderingAndHitTesting() throws {
+        let markdown = """
+        Intro line
+
+        - **bold** root
+          * level two
+            + level three
+        1. first ordered
+           2) nested ordered
+
+        > - quoted item
+        """
+        let expectedUTF8 = Array(markdown.utf8)
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let theme = GalleyEditorTheme.theme(for: mode)
+            controller.loadDocument(text: markdown, stabilize: true)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                XCTAssertEqual(Array(controller.textView.galleyTextStorage.string.utf8), expectedUTF8)
+
+                let rootLine = try nsRange(of: "- **bold** root", in: markdown)
+                let level2Line = try nsRange(of: "  * level two", in: markdown)
+                let level3Line = try nsRange(of: "    + level three", in: markdown)
+                let ord1Line = try nsRange(of: "1. first ordered", in: markdown)
+                let ord2Line = try nsRange(of: "   2) nested ordered", in: markdown)
+                let quotedLine = try nsRange(of: "> - quoted item", in: markdown)
+
+                let rootInfo = try paragraphAttributedString(atUTF16Offset: rootLine.location, in: controller)
+                let level2Info = try paragraphAttributedString(atUTF16Offset: level2Line.location, in: controller)
+                let level3Info = try paragraphAttributedString(atUTF16Offset: level3Line.location, in: controller)
+                let ord1Info = try paragraphAttributedString(atUTF16Offset: ord1Line.location, in: controller)
+                let ord2Info = try paragraphAttributedString(atUTF16Offset: ord2Line.location, in: controller)
+                let quotedInfo = try paragraphAttributedString(atUTF16Offset: quotedLine.location, in: controller)
+
+                XCTAssertEqual(rootInfo.fragment.decoration.listOrnament, .unorderedBullet(depth: 1, bullet: .minus))
+                XCTAssertEqual(level2Info.fragment.decoration.listOrnament, .unorderedBullet(depth: 2, bullet: .star))
+                XCTAssertEqual(level3Info.fragment.decoration.listOrnament, .unorderedBullet(depth: 3, bullet: .plus))
+                XCTAssertNil(ord1Info.fragment.decoration.listOrnament)
+                XCTAssertNil(ord2Info.fragment.decoration.listOrnament)
+                XCTAssertEqual(quotedInfo.fragment.decoration.blockquoteDepth, 1)
+                XCTAssertEqual(quotedInfo.fragment.decoration.listOrnament, .unorderedBullet(depth: 1, bullet: .minus))
+
+                let rootStyle = try XCTUnwrap(rootInfo.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                let level2Style = try XCTUnwrap(level2Info.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                let level3Style = try XCTUnwrap(level3Info.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                let quotedStyle = try XCTUnwrap(quotedInfo.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertEqual(rootStyle.headIndent, theme.listIndentStep, accuracy: 0.01)
+                XCTAssertEqual(level2Style.headIndent, theme.listIndentStep * 2, accuracy: 0.01)
+                XCTAssertEqual(level3Style.headIndent, theme.listIndentStep * 3, accuracy: 0.01)
+                XCTAssertEqual(quotedStyle.headIndent, theme.blockquoteIndent + theme.listIndentStep, accuracy: 0.01)
+
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: rootLine.location, length: 2)), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: level2Line.location, length: 4)), 0.05)
+
+                let ord1MarkerFont = ord1Info.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                let ord1MarkerColor = ord1Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+                XCTAssertEqual(ord1MarkerFont, theme.listMarkerFont)
+                XCTAssertEqual(ord1MarkerColor, theme.listMarkerColor)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: ord1Line.location, length: 2)), 4.0)
+
+                let ord2MarkerOffset = try nsRange(of: "2)", in: markdown).location
+                let ord2MarkerInfo = try paragraphAttributedString(atUTF16Offset: ord2MarkerOffset, in: controller)
+                XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.font, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSFont, theme.listMarkerFont)
+                XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.foregroundColor, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSColor, theme.listMarkerColor)
+                let ord2Style = try XCTUnwrap(ord2Info.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertGreaterThan(ord2Style.headIndent, ord2Style.firstLineHeadIndent)
+
+                renderFragmentsToBitmap(
+                    [
+                        rootInfo.fragment,
+                        level2Info.fragment,
+                        level3Info.fragment,
+                        ord1Info.fragment,
+                        ord2Info.fragment,
+                        quotedInfo.fragment,
+                    ],
+                    appearance: appearance
+                )
+
+                let starOffset = try nsRange(of: "* level two", in: markdown).location
+                controller.setSelection(NSRange(location: starOffset, length: 0))
+                hosted.refreshLayout()
+                let revealedLevel2 = try XCTUnwrap(layoutFragment(atUTF16Offset: level2Line.location, in: controller))
+                XCTAssertNil(revealedLevel2.decoration.listOrnament)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: level2Line.location, length: 4)), 4.0)
+
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+                let hiddenSpans = concealedRanges(in: controller)
+                for span in hiddenSpans {
+                    guard let frame = controller.selectionFrames(for: span).first else {
+                        continue
+                    }
+                    for step in -3...3 {
+                        let x = max(0, frame.midX + CGFloat(step) * 1.5)
+                        if let hit = controller.hitTestUTF16Offset(atViewPoint: NSPoint(x: x, y: frame.midY)) {
+                            XCTAssertFalse(
+                                isStrictlyInsideAnyRange(hit, ranges: hiddenSpans),
+                                "Trapped click at \(hit) inside hidden span \(span)"
+                            )
+                        }
+                    }
+                }
+
+                assertZeroTextKit1Fallbacks(controller, context: "lists mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+        }
+    }
+
+    func testTier1GFMTaskListsCheckboxesHitTargetsAndLiveToggle() throws {
+        let markdown = """
+        Header
+
+        - [ ] Open item
+        - [x] Done **bold** task
+          - [X] Nested done
+        1. [ ] Ordered open
+        2) [X] Ordered done
+        > - [x] Quoted done
+        """
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let theme = GalleyEditorTheme.theme(for: mode)
+            controller.loadDocument(text: markdown, stabilize: true)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let openLine = try nsRange(of: "- [ ] Open item", in: markdown)
+                let openBracket = try nsRange(of: "[ ]", in: markdown)
+                let doneLine = try nsRange(of: "- [x] Done **bold** task", in: markdown)
+                let doneWord = try nsRange(of: "Done", in: markdown)
+                let doneBold = try nsRange(of: "bold", in: markdown)
+                let upperLine = try nsRange(of: "  - [X] Nested done", in: markdown)
+                let ordOpenLine = try nsRange(of: "1. [ ] Ordered open", in: markdown)
+                let ordOpenWord = try nsRange(of: "Ordered open", in: markdown)
+                let ordDoneLine = try nsRange(of: "2) [X] Ordered done", in: markdown)
+                let quotedLine = try nsRange(of: "> - [x] Quoted done", in: markdown)
+
+                let openFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: openLine.location, in: controller))
+                let doneFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: doneLine.location, in: controller))
+                let upperFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: upperLine.location, in: controller))
+                let ordOpenFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: ordOpenLine.location, in: controller))
+                let ordDoneFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: ordDoneLine.location, in: controller))
+                let quotedFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: quotedLine.location, in: controller))
+
+                let openTarget = try XCTUnwrap(openFrag.taskCheckboxHitTarget)
+                XCTAssertFalse(openTarget.isChecked)
+                XCTAssertEqual(openTarget.bracketRange.nsRange, openBracket)
+                XCTAssertEqual(openTarget.visualRect.size, CGSize(width: theme.taskCheckboxSize, height: theme.taskCheckboxSize))
+                XCTAssertEqual(openTarget.hitRect, openTarget.visualRect.insetBy(dx: -3, dy: -3))
+                let openContainerHit = try XCTUnwrap(openFrag.taskCheckboxContainerHitRect())
+                XCTAssertEqual(
+                    openContainerHit,
+                    openTarget.hitRect.offsetBy(
+                        dx: openFrag.layoutFragmentFrame.origin.x,
+                        dy: openFrag.layoutFragmentFrame.origin.y
+                    )
+                )
+
+                let doneTarget = try XCTUnwrap(doneFrag.taskCheckboxHitTarget)
+                XCTAssertTrue(doneTarget.isChecked)
+                let doneContainerHit = try XCTUnwrap(doneFrag.taskCheckboxContainerHitRect())
+                let upperTarget = try XCTUnwrap(upperFrag.taskCheckboxHitTarget)
+                XCTAssertTrue(upperTarget.isChecked)
+                let upperContainerHit = try XCTUnwrap(upperFrag.taskCheckboxContainerHitRect())
+                XCTAssertEqual(
+                    upperContainerHit.minX - doneContainerHit.minX,
+                    theme.listIndentStep,
+                    accuracy: 0.5
+                )
+
+                let ordOpenTarget = try XCTUnwrap(ordOpenFrag.taskCheckboxHitTarget)
+                XCTAssertFalse(ordOpenTarget.isChecked)
+                let ordDoneTarget = try XCTUnwrap(ordDoneFrag.taskCheckboxHitTarget)
+                XCTAssertTrue(ordDoneTarget.isChecked)
+                let quotedTarget = try XCTUnwrap(quotedFrag.taskCheckboxHitTarget)
+                XCTAssertTrue(quotedTarget.isChecked)
+                XCTAssertEqual(quotedFrag.decoration.blockquoteDepth, 1)
+
+                let ordOpenContainerVisual = ordOpenTarget.visualRect.offsetBy(
+                    dx: ordOpenFrag.layoutFragmentFrame.origin.x,
+                    dy: ordOpenFrag.layoutFragmentFrame.origin.y
+                )
+                let ordOpenTextRect = try XCTUnwrap(
+                    controller.selectionFrames(for: NSRange(location: ordOpenWord.location, length: 1)).first
+                )
+                let ordOpenTextContainerX = ordOpenTextRect.minX - controller.textView.textContainerOrigin.x
+                XCTAssertGreaterThanOrEqual(
+                    ordOpenTextContainerX,
+                    ordOpenContainerVisual.maxX,
+                    "Ordered task checkbox overlapped prose: boxMaxX=\(ordOpenContainerVisual.maxX), textX=\(ordOpenTextContainerX)"
+                )
+
+                let doneWordInfo = try paragraphAttributedString(atUTF16Offset: doneWord.location, in: controller)
+                XCTAssertEqual(
+                    doneWordInfo.paragraph.attribute(.foregroundColor, at: doneWordInfo.localOffset, effectiveRange: nil) as? NSColor,
+                    theme.completedTaskTextColor
+                )
+                XCTAssertEqual(
+                    doneWordInfo.paragraph.attribute(.strikethroughStyle, at: doneWordInfo.localOffset, effectiveRange: nil) as? Int,
+                    NSUnderlineStyle.single.rawValue
+                )
+
+                let doneBoldInfo = try paragraphAttributedString(atUTF16Offset: doneBold.location, in: controller)
+                XCTAssertEqual(
+                    doneBoldInfo.paragraph.attribute(.font, at: doneBoldInfo.localOffset, effectiveRange: nil) as? NSFont,
+                    theme.bodyBoldFont
+                )
+                XCTAssertEqual(
+                    doneBoldInfo.paragraph.attribute(.foregroundColor, at: doneBoldInfo.localOffset, effectiveRange: nil) as? NSColor,
+                    theme.completedTaskTextColor
+                )
+                XCTAssertEqual(
+                    doneBoldInfo.paragraph.attribute(.strikethroughStyle, at: doneBoldInfo.localOffset, effectiveRange: nil) as? Int,
+                    NSUnderlineStyle.single.rawValue
+                )
+
+                renderFragmentsToBitmap(
+                    [openFrag, doneFrag, upperFrag, ordOpenFrag, ordDoneFrag, quotedFrag],
+                    appearance: appearance
+                )
+
+                controller.setSelection(NSRange(location: openBracket.location + 1, length: 0))
+                hosted.refreshLayout()
+                let revealedOpenFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: openLine.location, in: controller))
+                XCTAssertNil(revealedOpenFrag.taskCheckboxHitTarget)
+                XCTAssertNil(revealedOpenFrag.decoration.listOrnament)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: openLine.location, length: 6)), 8.0)
+
+                assertZeroTextKit1Fallbacks(controller, context: "tasks mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+
+            controller.loadDocument(text: "Top\n- [ ] Flip me\n", stabilize: true)
+            controller.setSelection(NSRange(location: 0, length: 0))
+            hosted.refreshLayout()
+            let flipSpaceOffset = try nsRange(of: "[ ]", in: "Top\n- [ ] Flip me\n").location + 1
+            let flipWordOffset = try nsRange(of: "Flip", in: "Top\n- [ ] Flip me\n").location
+
+            let beforeFlipFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: flipWordOffset, in: controller))
+            XCTAssertEqual(beforeFlipFrag.taskCheckboxHitTarget?.isChecked, false)
+
+            controller.textView.insertText("x", replacementRange: NSRange(location: flipSpaceOffset, length: 1))
+            hosted.refreshLayout()
+            XCTAssertEqual(controller.textView.galleyTextStorage.string, "Top\n- [x] Flip me\n")
+
+            let flippedWordInfo = try paragraphAttributedString(atUTF16Offset: flipWordOffset, in: controller)
+            XCTAssertEqual(
+                flippedWordInfo.paragraph.attribute(.foregroundColor, at: flippedWordInfo.localOffset, effectiveRange: nil) as? NSColor,
+                theme.completedTaskTextColor
+            )
+            XCTAssertEqual(
+                flippedWordInfo.paragraph.attribute(.strikethroughStyle, at: flippedWordInfo.localOffset, effectiveRange: nil) as? Int,
+                NSUnderlineStyle.single.rawValue
+            )
+
+            controller.setSelection(NSRange(location: 0, length: 0))
+            hosted.refreshLayout()
+            let afterFlipFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: flipWordOffset, in: controller))
+            XCTAssertEqual(afterFlipFrag.taskCheckboxHitTarget?.isChecked, true)
+            assertZeroTextKit1Fallbacks(controller, context: "task live flip mode=\(mode)")
+        }
+    }
+
+    func testTier1ThematicBreaksRenderingRevealAndZeroScrollJump() throws {
+        let markdown = """
+        Above
+
+        ---
+
+        ***
+
+        ___
+
+        > ---
+
+        Setext Heading
+        ---
+        """
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            controller.loadDocument(text: markdown, stabilize: true)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let dashBreak = try nsRange(of: "\n---\n", in: markdown)
+                let dashRange = NSRange(location: dashBreak.location + 1, length: 3)
+                let starRange = try nsRange(of: "***", in: markdown)
+                let underRange = try nsRange(of: "___", in: markdown)
+                let quoteBreak = try nsRange(of: "> ---", in: markdown)
+                let setextUnderline = (markdown as NSString).range(of: "---", options: .backwards)
+
+                let dashFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: dashRange.location, in: controller))
+                let starFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: starRange.location, in: controller))
+                let underFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: underRange.location, in: controller))
+                let quoteFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: quoteBreak.location, in: controller))
+                let setextFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: setextUnderline.location, in: controller))
+
+                XCTAssertEqual(dashFrag.decoration.blockSurface, .thematicBreak)
+                XCTAssertEqual(starFrag.decoration.blockSurface, .thematicBreak)
+                XCTAssertEqual(underFrag.decoration.blockSurface, .thematicBreak)
+                XCTAssertEqual(quoteFrag.decoration.blockSurface, .thematicBreak)
+                XCTAssertEqual(quoteFrag.decoration.blockquoteDepth, 1)
+                XCTAssertNil(setextFrag.decoration.blockSurface)
+
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: dashRange), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: starRange), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: underRange), 0.05)
+
+                renderFragmentsToBitmap([dashFrag, starFrag, underFrag, quoteFrag], appearance: appearance)
+
+                controller.setSelection(NSRange(location: dashRange.location + 1, length: 0))
+                hosted.refreshLayout()
+                let revealedDashFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: dashRange.location, in: controller))
+                XCTAssertNil(revealedDashFrag.decoration.blockSurface)
+                XCTAssertGreaterThan(controller.concealedWidth(for: dashRange), 4.0)
+
+                assertZeroTextKit1Fallbacks(controller, context: "thematicBreak mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+        }
+    }
+
+    func testTier1PipeTablesRenderingInlineConcealmentAndInteractiveRows() throws {
+        let markdown = """
+        Intro
+
+        | Key | Value |
+        | :--- | ---: |
+        | **bold** | *ital* `code` <https://example.com> a \\| b |
+
+        > | Q1 | Q2 |
+        > | - | - |
+        > | 1 | 2 |
+        """
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let theme = GalleyEditorTheme.theme(for: mode)
+            controller.loadDocument(text: markdown, stabilize: true)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let headerLine = try nsRange(of: "| Key | Value |", in: markdown)
+                let keyWord = try nsRange(of: "Key", in: markdown)
+                let delimLine = try nsRange(of: "| :--- | ---: |", in: markdown)
+                let bodyLine = try nsRange(of: "| **bold**", in: markdown)
+                let boldWord = try nsRange(of: "bold", in: markdown)
+                let italWord = try nsRange(of: "ital", in: markdown)
+                let codeWord = try nsRange(of: "code", in: markdown)
+                let autolinkHost = try nsRange(of: "https://example.com", in: markdown)
+                let escapedPipe = try nsRange(of: "\\|", in: markdown)
+                let quotedHeader = try nsRange(of: "> | Q1 | Q2 |", in: markdown)
+
+                let headerInfo = try paragraphAttributedString(atUTF16Offset: headerLine.location, in: controller)
+                let keyInfo = try paragraphAttributedString(atUTF16Offset: keyWord.location, in: controller)
+                let delimInfo = try paragraphAttributedString(atUTF16Offset: delimLine.location, in: controller)
+                let bodyInfo = try paragraphAttributedString(atUTF16Offset: bodyLine.location, in: controller)
+                let boldInfo = try paragraphAttributedString(atUTF16Offset: boldWord.location, in: controller)
+                let italInfo = try paragraphAttributedString(atUTF16Offset: italWord.location, in: controller)
+                let codeInfo = try paragraphAttributedString(atUTF16Offset: codeWord.location, in: controller)
+                let linkInfo = try paragraphAttributedString(atUTF16Offset: autolinkHost.location, in: controller)
+                let quotedInfo = try paragraphAttributedString(atUTF16Offset: quotedHeader.location, in: controller)
+
+                XCTAssertEqual(headerInfo.fragment.decoration.blockSurface, .pipeTable(position: .first, isHeader: true, isDelimiter: false))
+                XCTAssertEqual(delimInfo.fragment.decoration.blockSurface, .pipeTable(position: .middle, isHeader: false, isDelimiter: true))
+                XCTAssertEqual(bodyInfo.fragment.decoration.blockSurface, .pipeTable(position: .last, isHeader: false, isDelimiter: false))
+                XCTAssertEqual(headerInfo.fragment.topMargin, theme.tableVerticalPadding)
+                XCTAssertEqual(headerInfo.fragment.bottomMargin, 0)
+                XCTAssertEqual(delimInfo.fragment.topMargin, 0)
+                XCTAssertEqual(delimInfo.fragment.bottomMargin, 0)
+                XCTAssertEqual(bodyInfo.fragment.topMargin, 0)
+                XCTAssertEqual(bodyInfo.fragment.bottomMargin, theme.tableVerticalPadding)
+
+                XCTAssertEqual(quotedInfo.fragment.decoration.blockquoteDepth, 1)
+                XCTAssertEqual(quotedInfo.fragment.decoration.blockSurface, .pipeTable(position: .first, isHeader: true, isDelimiter: false))
+
+                XCTAssertEqual(keyInfo.paragraph.attribute(.font, at: keyInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
+                XCTAssertEqual(headerInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+                XCTAssertEqual(headerInfo.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
+                XCTAssertEqual(delimInfo.paragraph.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor, theme.tableDelimiterColor)
+
+                XCTAssertEqual(boldInfo.paragraph.attribute(.font, at: boldInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
+                XCTAssertEqual(italInfo.paragraph.attribute(.font, at: italInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableItalicFont)
+                XCTAssertEqual(codeInfo.paragraph.attribute(.font, at: codeInfo.localOffset, effectiveRange: nil) as? NSFont, theme.inlineCodeFont)
+                XCTAssertEqual(linkInfo.paragraph.attribute(.foregroundColor, at: linkInfo.localOffset, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertNil(linkInfo.paragraph.attribute(.link, at: linkInfo.localOffset, effectiveRange: nil))
+
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: boldWord.location - 2, length: 2)), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escapedPipe.location, length: 1)), 0.05)
+
+                renderFragmentsToBitmap(
+                    [headerInfo.fragment, delimInfo.fragment, bodyInfo.fragment, quotedInfo.fragment],
+                    appearance: appearance
+                )
+
+                assertZeroTextKit1Fallbacks(controller, context: "pipeTable mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+
+            let smallTable = "| A | B |\n| - | - |\n| 1 | 2 |"
+            controller.loadDocument(text: smallTable, stabilize: true)
+            hosted.refreshLayout()
+            let row2Start = try nsRange(of: "| 1 | 2 |", in: smallTable).location
+            XCTAssertEqual(
+                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
+                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
+            )
+
+            let endOffset = (smallTable as NSString).length
+            controller.setSelection(NSRange(location: endOffset, length: 0))
+            controller.textView.insertText("\n| 3 | 4 |", replacementRange: NSRange(location: endOffset, length: 0))
+            hosted.refreshLayout()
+            XCTAssertEqual(
+                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
+                .pipeTable(position: .middle, isHeader: false, isDelimiter: false)
+            )
+            let row3Start = try nsRange(of: "| 3 | 4 |", in: controller.textView.galleyTextStorage.string).location
+            XCTAssertEqual(
+                layoutFragment(atUTF16Offset: row3Start, in: controller)?.decoration.blockSurface,
+                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
+            )
+
+            controller.textView.insertText("", replacementRange: NSRange(location: endOffset, length: 10))
+            hosted.refreshLayout()
+            XCTAssertEqual(
+                layoutFragment(atUTF16Offset: row2Start, in: controller)?.decoration.blockSurface,
+                .pipeTable(position: .last, isHeader: false, isDelimiter: false)
+            )
+            assertZeroTextKit1Fallbacks(controller, context: "pipeTable interactive rows mode=\(mode)")
+        }
+    }
+
+    func testTier1YAMLAndTOMLFrontmatterRenderingAndStrictIsolation() throws {
+        let yamlDoc = """
+        ---
+        title: **Literal Bold**
+        url: <https://example.com>
+        escaped: \\*raw\\*
+        ---
+
+        Body **bold** text
+        """
+        let tomlDoc = """
+        +++
+        title = "**Literal**"
+        [author]
+        name = "<user@example.com>"
+        +++
+
+        Body *italic* text
+        """
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let theme = GalleyEditorTheme.theme(for: mode)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+
+                controller.loadDocument(text: yamlDoc, stabilize: true)
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let yamlTitle = try nsRange(of: "title", in: yamlDoc)
+                let yamlLiteralStars = try nsRange(of: "**Literal Bold**", in: yamlDoc)
+                let yamlAutolink = try nsRange(of: "<https://example.com>", in: yamlDoc)
+                let yamlClose = try nsRange(of: "\n---\n", in: yamlDoc)
+                let yamlBodyStars = try nsRange(of: "**bold**", in: yamlDoc)
+
+                let yOpen = try paragraphAttributedString(atUTF16Offset: 0, in: controller)
+                let yTitle = try paragraphAttributedString(atUTF16Offset: yamlTitle.location, in: controller)
+                let yLiteral = try paragraphAttributedString(atUTF16Offset: yamlLiteralStars.location, in: controller)
+                let yClose = try paragraphAttributedString(atUTF16Offset: yamlClose.location + 1, in: controller)
+
+                XCTAssertEqual(yOpen.fragment.decoration.blockSurface, .frontmatter(position: .first, kind: .yaml))
+                XCTAssertEqual(yTitle.fragment.decoration.blockSurface, .frontmatter(position: .middle, kind: .yaml))
+                XCTAssertEqual(yClose.fragment.decoration.blockSurface, .frontmatter(position: .last, kind: .yaml))
+                XCTAssertEqual(yOpen.fragment.topMargin, theme.frontmatterVerticalPadding)
+                XCTAssertEqual(yClose.fragment.bottomMargin, theme.frontmatterVerticalPadding)
+
+                XCTAssertEqual(yOpen.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.frontmatterFenceColor)
+                XCTAssertEqual(yClose.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.frontmatterFenceColor)
+                XCTAssertEqual(yTitle.paragraph.attribute(.font, at: yTitle.localOffset, effectiveRange: nil) as? NSFont, theme.frontmatterKeyFont)
+                XCTAssertEqual(yTitle.paragraph.attribute(.foregroundColor, at: yTitle.localOffset, effectiveRange: nil) as? NSColor, theme.frontmatterKeyColor)
+
+                XCTAssertEqual(yLiteral.paragraph.attribute(.font, at: yLiteral.localOffset, effectiveRange: nil) as? NSFont, theme.frontmatterFont)
+                XCTAssertEqual(yLiteral.paragraph.attribute(.foregroundColor, at: yLiteral.localOffset, effectiveRange: nil) as? NSColor, theme.frontmatterTextColor)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: yamlLiteralStars.location, length: 2)), 4.0)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: yamlAutolink.location, length: 1)), 2.0)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: yamlBodyStars.location, length: 2)), 0.05)
+
+                renderFragmentsToBitmap([yOpen.fragment, yTitle.fragment, yClose.fragment], appearance: appearance)
+
+                controller.loadDocument(text: tomlDoc, stabilize: true)
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let tomlSection = try nsRange(of: "[author]", in: tomlDoc)
+                let tomlLiteral = try nsRange(of: "**Literal**", in: tomlDoc)
+                let tomlClose = try nsRange(of: "\n+++\n", in: tomlDoc)
+                let tomlBodyItal = try nsRange(of: "*italic*", in: tomlDoc)
+
+                let tOpen = try paragraphAttributedString(atUTF16Offset: 0, in: controller)
+                let tSection = try paragraphAttributedString(atUTF16Offset: tomlSection.location, in: controller)
+                let tClose = try paragraphAttributedString(atUTF16Offset: tomlClose.location + 1, in: controller)
+
+                XCTAssertEqual(tOpen.fragment.decoration.blockSurface, .frontmatter(position: .first, kind: .toml))
+                XCTAssertEqual(tSection.fragment.decoration.blockSurface, .frontmatter(position: .middle, kind: .toml))
+                XCTAssertEqual(tClose.fragment.decoration.blockSurface, .frontmatter(position: .last, kind: .toml))
+                XCTAssertEqual(tSection.paragraph.attribute(.font, at: tSection.localOffset, effectiveRange: nil) as? NSFont, theme.frontmatterKeyFont)
+                XCTAssertEqual(tSection.paragraph.attribute(.foregroundColor, at: tSection.localOffset, effectiveRange: nil) as? NSColor, theme.frontmatterKeyColor)
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: tomlLiteral.location, length: 2)), 4.0)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: tomlBodyItal.location, length: 1)), 0.05)
+
+                renderFragmentsToBitmap([tOpen.fragment, tSection.fragment, tClose.fragment], appearance: appearance)
+
+                assertZeroTextKit1Fallbacks(controller, context: "frontmatter mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+        }
+    }
+
+    func testTier1AutolinksAndBackslashEscapesRenderingAndReveal() throws {
+        let markdown = "Visit <https://example.com/docs> or <user@example.com> with \\* and \\[ and \\_ end."
+
+        for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+
+            let controller = hosted.controller
+            let theme = GalleyEditorTheme.theme(for: mode)
+            controller.loadDocument(text: markdown, stabilize: true)
+
+            for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+                hosted.window.appearance = appearance
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let uriFull = try nsRange(of: "<https://example.com/docs>", in: markdown)
+                let uriOpen = NSRange(location: uriFull.location, length: 1)
+                let uriClose = NSRange(location: NSMaxRange(uriFull) - 1, length: 1)
+                let emailFull = try nsRange(of: "<user@example.com>", in: markdown)
+                let emailOpen = NSRange(location: emailFull.location, length: 1)
+                let emailClose = NSRange(location: NSMaxRange(emailFull) - 1, length: 1)
+                let escStar = try nsRange(of: "\\*", in: markdown)
+                let escBracket = try nsRange(of: "\\[", in: markdown)
+                let escUnder = try nsRange(of: "\\_", in: markdown)
+
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: uriOpen), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: uriClose), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: emailOpen), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: emailClose), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escStar.location, length: 1)), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escBracket.location, length: 1)), 0.05)
+                XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escUnder.location, length: 1)), 0.05)
+
+                let uriInfo = try paragraphAttributedString(atUTF16Offset: uriFull.location + 2, in: controller)
+                XCTAssertEqual(uriInfo.paragraph.attribute(.foregroundColor, at: uriInfo.localOffset, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertEqual(uriInfo.paragraph.attribute(.underlineStyle, at: uriInfo.localOffset, effectiveRange: nil) as? Int, NSUnderlineStyle.single.rawValue)
+                XCTAssertNil(uriInfo.paragraph.attribute(.link, at: uriInfo.localOffset, effectiveRange: nil))
+
+                let emailInfo = try paragraphAttributedString(atUTF16Offset: emailFull.location + 2, in: controller)
+                XCTAssertEqual(emailInfo.paragraph.attribute(.foregroundColor, at: emailInfo.localOffset, effectiveRange: nil) as? NSColor, theme.linkColor)
+                XCTAssertEqual(emailInfo.paragraph.attribute(.underlineStyle, at: emailInfo.localOffset, effectiveRange: nil) as? Int, NSUnderlineStyle.single.rawValue)
+                XCTAssertNil(emailInfo.paragraph.attribute(.link, at: emailInfo.localOffset, effectiveRange: nil))
+
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: escStar.location + 1, length: 1)), 2.0)
+
+                controller.setSelection(NSRange(location: uriFull.location + 4, length: 0))
+                hosted.refreshLayout()
+                XCTAssertGreaterThan(controller.concealedWidth(for: uriOpen), 2.0)
+                XCTAssertGreaterThan(controller.concealedWidth(for: uriClose), 2.0)
+
+                controller.setSelection(NSRange(location: escStar.location + 1, length: 0))
+                hosted.refreshLayout()
+                XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: escStar.location, length: 1)), 2.0)
+
+                assertZeroTextKit1Fallbacks(controller, context: "autolinks/escapes mode=\(mode) appearance=\(appearanceName.rawValue)")
+            }
+        }
+    }
+
+    func testTier1SymmetricNavigationAccessibilityAdaptiveColorsAndZeroScrollJump() throws {
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let theme = GalleyEditorTheme.technicalIDE
+        let newColorTokens: [(String, NSColor)] = [
+            ("listBulletColor", theme.listBulletColor),
+            ("listMarkerColor", theme.listMarkerColor),
+            ("checkboxBorderColor", theme.checkboxBorderColor),
+            ("checkboxUncheckedFillColor", theme.checkboxUncheckedFillColor),
+            ("checkboxCheckedFillColor", theme.checkboxCheckedFillColor),
+            ("checkboxCheckmarkColor", theme.checkboxCheckmarkColor),
+            ("completedTaskTextColor", theme.completedTaskTextColor),
+            ("thematicBreakColor", theme.thematicBreakColor),
+            ("tableBackgroundColor", theme.tableBackgroundColor),
+            ("tableHeaderBackgroundColor", theme.tableHeaderBackgroundColor),
+            ("tableBorderColor", theme.tableBorderColor),
+            ("tablePipeColor", theme.tablePipeColor),
+            ("tableDelimiterColor", theme.tableDelimiterColor),
+            ("frontmatterBackgroundColor", theme.frontmatterBackgroundColor),
+            ("frontmatterBorderColor", theme.frontmatterBorderColor),
+            ("frontmatterFenceColor", theme.frontmatterFenceColor),
+            ("frontmatterKeyColor", theme.frontmatterKeyColor),
+            ("frontmatterTextColor", theme.frontmatterTextColor),
+        ]
+        for (name, color) in newColorTokens {
+            let lightRGB = color.resolvedColor(for: light)
+            let darkRGB = color.resolvedColor(for: dark)
+            XCTAssertNotEqual(
+                lightRGB,
+                darkRGB,
+                "Adaptive token GalleyEditorTheme.\(name) must differ between Light and Dark"
+            )
+        }
+
+        let hosted = HostedEditor(chromeMode: .monospaceWriter)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        let textView = controller.textView
+        let navigator = controller.atomicNavigator
+
+        let navSamples = [
+            "a\n- **bold**\nb",
+            "a\n- [x] task\nb",
+            "a\n---\nb",
+            "see <https://example.com> now",
+            "a \\* b \\[ c \\_ d",
+            "| **hi** | a \\| b |\n| - | - |\n| 1 | 2 |",
+        ]
+
+        for sample in navSamples {
+            controller.loadDocument(text: sample, stabilize: false)
+            controller.setSelection(NSRange(location: 0, length: 0))
+            hosted.refreshLayout()
+
+            let total = (sample as NSString).length
+            let hidden = concealedRanges(in: controller)
+
+            var atomicForward = [0]
+            var cursor = 0
+            while cursor < total {
+                let next = navigator.resolveDestination(
+                    from: NSRange(location: cursor, length: 0),
+                    direction: .forward,
+                    extending: false,
+                    in: textView.galleyTextLayoutManager,
+                    documentState: controller.documentState
+                )
+                XCTAssertGreaterThan(next.location, cursor, "Atomic forward stalled at \(cursor) in '\(sample)'")
+                XCTAssertFalse(
+                    isStrictlyInsideAnyRange(next.location, ranges: hidden),
+                    "Atomic forward landed inside concealed delimiter at \(next.location) in '\(sample)'"
+                )
+                cursor = next.location
+                atomicForward.append(cursor)
+            }
+
+            var atomicBackward = [total]
+            cursor = total
+            while cursor > 0 {
+                let prev = navigator.resolveDestination(
+                    from: NSRange(location: cursor, length: 0),
+                    direction: .backward,
+                    extending: false,
+                    in: textView.galleyTextLayoutManager,
+                    documentState: controller.documentState
+                )
+                XCTAssertLessThan(prev.location, cursor, "Atomic backward stalled at \(cursor) in '\(sample)'")
+                XCTAssertFalse(
+                    isStrictlyInsideAnyRange(prev.location, ranges: hidden),
+                    "Atomic backward landed inside concealed delimiter at \(prev.location) in '\(sample)'"
+                )
+                cursor = prev.location
+                atomicBackward.append(cursor)
+            }
+            XCTAssertEqual(atomicForward, atomicBackward.reversed(), "Atomic stepping asymmetric on '\(sample)'")
+
+            controller.setSelection(NSRange(location: 0, length: 0))
+            hosted.refreshLayout()
+            var liveForward = [0]
+            while textView.selectedRange().location < total {
+                let before = textView.selectedRange().location
+                textView.moveRight(nil)
+                let after = textView.selectedRange().location
+                XCTAssertGreaterThan(after, before, "moveRight stalled at \(before) in '\(sample)'")
+                liveForward.append(after)
+            }
+
+            var liveBackward = [total]
+            while textView.selectedRange().location > 0 {
+                let before = textView.selectedRange().location
+                textView.moveLeft(nil)
+                let after = textView.selectedRange().location
+                XCTAssertLessThan(after, before, "moveLeft stalled at \(before) in '\(sample)'")
+                liveBackward.append(after)
+            }
+            XCTAssertEqual(liveForward, liveBackward.reversed(), "Live moveRight/moveLeft asymmetric on '\(sample)'")
+        }
+
+        let axDoc = """
+        ---
+        title: **Raw Frontmatter**
+        ---
+
+        - Bullet item
+        1. Ordered item
+        - [ ] Open task
+        - [x] Done task
+
+        ---
+
+        Visit <https://example.com> and <user@example.com> with \\*escaped\\*.
+        """
+        let expectedAXUTF8 = Array(axDoc.utf8)
+        controller.loadDocument(text: axDoc, stabilize: true)
+        controller.setSelection(NSRange(location: 0, length: 0))
+        hosted.refreshLayout()
+
+        let axValue = try XCTUnwrap(textView.accessibilityValue())
+        XCTAssertEqual(textView.accessibilityNumberOfCharacters(), axValue.utf16.count)
+        XCTAssertEqual(Array(textView.galleyTextStorage.string.utf8), expectedAXUTF8)
+        XCTAssertTrue(axValue.contains("title: **Raw Frontmatter**"))
+        XCTAssertTrue(axValue.contains("\nBullet item\n"))
+        XCTAssertTrue(axValue.contains("\n1. Ordered item\n"))
+        XCTAssertTrue(axValue.contains("\nOpen task\n"))
+        XCTAssertTrue(axValue.contains("\nDone task\n"))
+        XCTAssertTrue(axValue.contains("Visit https://example.com and user@example.com with *escaped*."))
+        XCTAssertFalse(axValue.contains("- [ ]"))
+        XCTAssertFalse(axValue.contains("- [x]"))
+        XCTAssertFalse(axValue.contains("<https://example.com>"))
+        XCTAssertFalse(axValue.contains("\\*escaped"))
+
+        let axSliceRange = try nsRange(of: "Visit https://example.com and user@example.com with *escaped*.", in: axValue)
+        XCTAssertEqual(
+            textView.accessibilityString(for: axSliceRange),
+            "Visit https://example.com and user@example.com with *escaped*."
+        )
+        XCTAssertEqual(
+            textView.accessibilityAttributedString(for: axSliceRange)?.string,
+            "Visit https://example.com and user@example.com with *escaped*."
+        )
+
+        var scrollLines: [String] = []
+        for idx in 0..<110 {
+            switch idx {
+            case 42:
+                scrollLines.append("- List line item")
+            case 44:
+                scrollLines.append("- [ ] Task line item")
+            case 46:
+                scrollLines.append("---")
+            case 48:
+                scrollLines.append("Link <https://example.com> inline.")
+            case 50:
+                scrollLines.append("Escaped \\*star\\* inline.")
+            default:
+                scrollLines.append("Filler line \(idx) with steady prose.")
+            }
+        }
+        let scrollDoc = scrollLines.joined(separator: "\n") + "\n"
+        controller.loadDocument(text: scrollDoc, stabilize: true)
+        hosted.refreshLayout()
+
+        let outsideLine = try nsRange(of: "Filler line 40", in: scrollDoc).location
+        let toggleTargets: [(label: String, needle: String, offsetDelta: Int)] = [
+            ("list_marker", "- List line item", 0),
+            ("task_checkbox", "- [ ] Task line item", 3),
+            ("thematic_break", "\n---\n", 2),
+            ("autolink", "<https://example.com>", 4),
+            ("backslash_escape", "\\*star", 1),
+        ]
+
+        let anchorRect = try XCTUnwrap(controller.selectionFrames(for: NSRange(location: outsideLine, length: 1)).first)
+        let targetScrollY = max(250, floor(anchorRect.minY - 120))
+        controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetScrollY))
+        controller.scrollView.reflectScrolledClipView(controller.scrollView.contentView)
+        hosted.refreshLayout()
+
+        for target in toggleTargets {
+            let match = try nsRange(of: target.needle, in: scrollDoc)
+            let insideOffset = match.location + target.offsetDelta
+
+            controller.setSelection(NSRange(location: outsideLine, length: 0))
+            hosted.refreshLayout()
+
+            for iteration in 0..<10 {
+                let beforeRevealY = controller.scrollView.contentView.bounds.origin.y
+                controller.setSelection(NSRange(location: insideOffset, length: 0))
+                hosted.refreshLayout()
+                let afterRevealY = controller.scrollView.contentView.bounds.origin.y
+                XCTAssertEqual(
+                    abs(afterRevealY - beforeRevealY),
+                    0.0,
+                    "\(target.label) reveal iteration \(iteration) jumped by \(afterRevealY - beforeRevealY)pt"
+                )
+
+                let beforeCollapseY = controller.scrollView.contentView.bounds.origin.y
+                controller.setSelection(NSRange(location: outsideLine, length: 0))
+                hosted.refreshLayout()
+                let afterCollapseY = controller.scrollView.contentView.bounds.origin.y
+                XCTAssertEqual(
+                    abs(afterCollapseY - beforeCollapseY),
+                    0.0,
+                    "\(target.label) collapse iteration \(iteration) jumped by \(afterCollapseY - beforeCollapseY)pt"
+                )
+            }
+        }
+
+        for switchIter in 0..<4 {
+            hosted.window.appearance = (switchIter % 2 == 0) ? light : dark
+            hosted.refreshLayout()
+            assertZeroTextKit1Fallbacks(controller, context: "Tier 1 Light/Dark switch \(switchIter)")
+        }
+    }
+
+    func testTier1CombinedFixtureSweepSaveAndGitDiffExitCode() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-pr19-save-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        func runGit(_ arguments: [String]) throws -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = arguments
+            process.currentDirectoryURL = tempDir
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+
+        let combinedFixture = """
+        ---
+        title: Galley Tier 1 Round-Trip
+        url: https://galley.dev/v1.1
+        tags: [markdown, textkit2]
+        ---
+
+        # Tier 1 Round-Trip
+
+        Autolinks <https://galley.dev/docs> and <team@galley.dev> with literal \\* asterisk, \\[brackets\\], and \\\\ slash.
+
+        ---
+
+        - Top bullet with **bold** and `code`
+          * Nested bullet with *italic*
+            + Deep bullet
+          1. Ordered item one
+          2) Ordered item two
+        - [x] Checked **bold** task
+        - [ ] Open task with <https://example.org>
+
+        | Col A | Col B | Col C |
+        | :--- | :---: | ---: |
+        | Alpha | `beta` | **gamma** |
+        | Escaped \\| pipe | <https://galley.dev> | ~~del~~ |
+        """
+
+        let tomlFixture = """
+        +++
+        title = "TOML Round-Trip"
+        draft = false
+        +++
+
+        > - Quoted item
+        > - [x] Quoted done task
+        >
+        > | Key | Value |
+        > | --- | --- |
+        > | Mode | Native |
+
+        ***
+
+        1. [ ] Ordered open task
+        2. [x] Ordered done task
+        """
+
+        let fixtures: [(name: String, content: String)] = [
+            ("tier1_combined.md", combinedFixture),
+            ("tier1_toml.md", tomlFixture),
+            ("showcase_sample.md", try loadCorpusMarkdown("showcase_sample.md")),
+            ("gfm_edge_cases.md", try loadCorpusMarkdown("gfm_edge_cases.md")),
+        ]
+
+        var writtenFiles: [(url: URL, originalBytes: Data)] = []
+        for item in fixtures {
+            let fileURL = tempDir.appendingPathComponent(item.name)
+            let bytes = Data(item.content.utf8)
+            try bytes.write(to: fileURL)
+            writtenFiles.append((fileURL, bytes))
+        }
+
+        XCTAssertEqual(try runGit(["init", "-q", "-b", "main"]), 0)
+        XCTAssertEqual(try runGit(["add", "."]), 0)
+        XCTAssertEqual(
+            try runGit(["-c", "user.name=Galley Test", "-c", "user.email=test@galley.local", "commit", "-q", "-m", "Init"]),
+            0
+        )
+
+        let hosted = HostedEditor(chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+
+        for entry in writtenFiles {
+            try controller.loadFile(at: entry.url)
+            hosted.refreshLayout()
+            XCTAssertEqual(Data(controller.textView.galleyTextStorage.string.utf8), entry.originalBytes)
+
+            for mode in [EditorChromeMode.technicalIDE, EditorChromeMode.monospaceWriter] {
+                controller.setChromeMode(mode)
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+
+                let spans = controller.documentState.currentPlan.concealedSpans
+                for span in spans {
+                    let mid = span.ownerNodeRange.lowerBound.rawValue + max(1, span.ownerNodeRange.length / 2)
+                    controller.setSelection(NSRange(location: mid, length: 0))
+                    hosted.refreshLayout()
+                    XCTAssertEqual(Data(controller.textView.galleyTextStorage.string.utf8), entry.originalBytes)
+                }
+
+                controller.setSelection(NSRange(location: 0, length: 0))
+                hosted.refreshLayout()
+                assertZeroTextKit1Fallbacks(controller, context: "round-trip sweep \(entry.url.lastPathComponent) \(mode)")
+            }
+
+            let inodeBefore = (try FileManager.default.attributesOfItem(atPath: entry.url.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+            let saveResult = try await controller.saveDocument()
+            let inodeAfter = (try FileManager.default.attributesOfItem(atPath: entry.url.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+            XCTAssertNotEqual(inodeBefore, inodeAfter, "Expected atomic save to replace inode for \(entry.url.lastPathComponent)")
+            XCTAssertEqual(saveResult.identity.inode, inodeAfter)
+            XCTAssertEqual(try Data(contentsOf: entry.url), entry.originalBytes)
+        }
+
+        XCTAssertEqual(try runGit(["diff", "--exit-code"]), 0)
+    }
 }
