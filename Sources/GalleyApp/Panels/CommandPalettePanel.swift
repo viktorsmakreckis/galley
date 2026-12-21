@@ -48,6 +48,11 @@ private final class CommandPaletteRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         .normal
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 @MainActor
@@ -82,6 +87,7 @@ private final class CommandPaletteCellView: NSTableCellView {
 
     private var showsInlinePill = false
     private var measuredTitleWidth: CGFloat = 0
+    private var currentRowModel: CommandPaletteRowModel?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -115,7 +121,20 @@ private final class CommandPaletteCellView: NSTableCellView {
         true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshForEffectiveAppearance()
+    }
+
+    func refreshForEffectiveAppearance() {
+        if let currentRowModel {
+            configure(rowModel: currentRowModel)
+        }
+        needsDisplay = true
+    }
+
     func configure(rowModel: CommandPaletteRowModel) {
+        currentRowModel = rowModel
         let baseAttrs = rowModel.isEnabled ? Self.enabledTitleAttrs : Self.disabledTitleAttrs
         if rowModel.isEnabled && !rowModel.titleHighlightUTF16Ranges.isEmpty {
             let attr = NSMutableAttributedString(
@@ -234,6 +253,8 @@ private final class CommandPaletteContentView: NSView {
     let footerLeftLabel = NSTextField(labelWithString: "↑↓ Navigate   ↵ Run   ⎋ Dismiss")
     let footerStatusLabel = NSTextField(labelWithString: "0 matches")
 
+    var onEffectiveAppearanceDidChange: (() -> Void)?
+
     override init(frame frameRect: NSRect) {
         self.searchField = PanelSearchTextField(
             placeholder: "Type a command...",
@@ -263,7 +284,6 @@ private final class CommandPaletteContentView: NSView {
         chevronLabel.alignment = .center
 
         topDivider.wantsLayer = true
-        topDivider.layer?.backgroundColor = PanelPalette.divider.cgColor
 
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
@@ -279,7 +299,6 @@ private final class CommandPaletteContentView: NSView {
         emptyLabel.isHidden = true
 
         bottomDivider.wantsLayer = true
-        bottomDivider.layer?.backgroundColor = PanelPalette.divider.cgColor
 
         footerLeftLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
         footerLeftLabel.textColor = PanelPalette.mutedText
@@ -302,6 +321,7 @@ private final class CommandPaletteContentView: NSView {
         addSubview(bottomDivider)
         addSubview(footerLeftLabel)
         addSubview(footerStatusLabel)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -311,6 +331,22 @@ private final class CommandPaletteContentView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+        onEffectiveAppearanceDidChange?()
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        topDivider.layer?.backgroundColor = PanelPalette.divider.resolvedCGColor(for: appearance)
+        bottomDivider.layer?.backgroundColor = PanelPalette.divider.resolvedCGColor(for: appearance)
+        chevronLabel.textColor = PanelPalette.highlightBlue
+        emptyLabel.textColor = PanelPalette.mutedText
+        footerLeftLabel.textColor = PanelPalette.mutedText
+        footerStatusLabel.textColor = PanelPalette.mutedText
     }
 
     override func layout() {
@@ -472,6 +508,19 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
         content.searchField.onCancel = { [weak self] in
             self?.onDismiss?()
         }
+        content.onEffectiveAppearanceDidChange = { [weak self] in
+            self?.refreshVisibleRowsForAppearanceChange()
+        }
+    }
+
+    private func refreshVisibleRowsForAppearanceChange() {
+        contentView.tableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? CommandPaletteCellView {
+                cell.refreshForEffectiveAppearance()
+            }
+        }
+        contentView.tableView.needsDisplay = true
     }
 
     public func configureLayout(forParentFrame parentFrame: NSRect) {

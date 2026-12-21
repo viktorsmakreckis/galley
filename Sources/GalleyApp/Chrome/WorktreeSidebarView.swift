@@ -30,6 +30,11 @@ private final class SidebarPillRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         .normal
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 private enum SidebarFileGlyphKind {
@@ -55,12 +60,18 @@ private final class SidebarFileGlyphView: NSView {
         true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard glyphKind != .none, let context = NSGraphicsContext.current?.cgContext else {
             return
         }
 
         let color = isActive ? ChromePalette.accentBlue : ChromePalette.dimText
+        let resolvedColor = color.resolvedCGColor(for: effectiveAppearance)
         let centerX = bounds.midX
         let centerY = bounds.midY
 
@@ -77,7 +88,7 @@ private final class SidebarFileGlyphView: NSView {
                 height: size
             )
             let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
-            context.setFillColor(color.cgColor)
+            context.setFillColor(resolvedColor)
             context.addPath(path)
             context.fillPath()
 
@@ -89,7 +100,7 @@ private final class SidebarFileGlyphView: NSView {
             path.addLine(to: CGPoint(x: centerX, y: centerY + r))
             path.addLine(to: CGPoint(x: centerX - r, y: centerY))
             path.closeSubpath()
-            context.setStrokeColor(color.cgColor)
+            context.setStrokeColor(resolvedColor)
             context.setLineWidth(1.1)
             context.addPath(path)
             context.strokePath()
@@ -119,6 +130,12 @@ private final class SidebarItemCellView: NSTableCellView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        glyphView.needsDisplay = true
+        needsDisplay = true
     }
 
     func configure(node: WorktreeNode, isActive: Bool) {
@@ -210,14 +227,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
     public override init(frame frameRect: NSRect) {
         let header = NSTextField(labelWithString: "")
-        header.attributedStringValue = NSAttributedString(
-            string: "WORKSPACE",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: ChromePalette.mutedText,
-                .kern: 0.9
-            ]
-        )
+        header.attributedStringValue = Self.makeHeaderAttributedString()
 
         let empty = NSTextField(labelWithString: "No folder open")
         empty.font = NSFont.systemFont(ofSize: 12, weight: .regular)
@@ -258,7 +268,6 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.chromeSurface.cgColor
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("galley.chrome.worktreeSidebar")
@@ -275,6 +284,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         addSubview(scroll)
         addSubview(empty)
 
+        applyAppearanceColors()
         updateEmptyState()
     }
 
@@ -285,6 +295,35 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
     public override var isFlipped: Bool {
         true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: effectiveAppearance)
+        headerLabel.attributedStringValue = Self.makeHeaderAttributedString()
+        emptyLabel.textColor = ChromePalette.dimText
+        treeOutlineView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? SidebarItemCellView {
+                cell.needsDisplay = true
+            }
+        }
+        treeOutlineView.needsDisplay = true
+    }
+
+    private static func makeHeaderAttributedString() -> NSAttributedString {
+        NSAttributedString(
+            string: "WORKSPACE",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: ChromePalette.mutedText,
+                .kern: 0.9
+            ]
+        )
     }
 
     public func apply(snapshot: WorktreeSnapshot?, activeRelativePath: String?) {

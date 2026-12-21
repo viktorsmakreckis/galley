@@ -105,27 +105,27 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.lineHeightMultiple = lineHeightMultiple
         self.topBottomInset = topBottomInset
 
-        self.canvasColor = Self.hexColor(0x16181D)
-        self.proseColor = Self.hexColor(0xE6EDF3)
-        self.headingColor = Self.hexColor(0xF0F3F8)
-        self.strongColor = Self.hexColor(0xF0F3F8)
-        self.secondaryTextColor = Self.hexColor(0xA5B1C2)
-        self.blockquoteTextColor = Self.hexColor(0xA5B1C2)
-        self.blockquoteBarColor = Self.hexColor(0x4E5B70)
-        self.inlineCodeColor = Self.hexColor(0xE5B567)
-        self.inlineCodeBackgroundColor = Self.hexColor(0x232730)
-        self.linkColor = Self.hexColor(0x58A6FF)
-        self.gutterMarkerColor = Self.hexColor(0x6E7681)
-        self.gutterMarkerActiveColor = Self.hexColor(0x9AA5B4)
-        self.activeSpanBackgroundColor = Self.hexColor(0x263042)
-        self.revealedDelimiterColor = Self.hexColor(0x8B949E)
-        self.fencedCodeBackgroundColor = Self.hexColor(0x1C2029)
-        self.fencedCodeBorderColor = Self.hexColor(0x2E3440)
-        self.fencedCodeTextColor = Self.hexColor(0xDCE4EE)
-        self.fencedCodeDelimiterColor = Self.hexColor(0x6E7681)
-        self.fencedCodeLanguageBadgeColor = Self.hexColor(0x7D8590)
-        self.selectionBackgroundColor = Self.hexColor(0x264F78)
-        self.insertionPointColor = Self.hexColor(0x58A6FF)
+        self.canvasColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+        self.proseColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xE6EDF3)
+        self.headingColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
+        self.strongColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
+        self.secondaryTextColor = ChromePalette.adaptiveColor(light: 0x59636E, dark: 0xA5B1C2)
+        self.blockquoteTextColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0xA5B1C2)
+        self.blockquoteBarColor = ChromePalette.adaptiveColor(light: 0xC7D0DC, dark: 0x4E5B70)
+        self.inlineCodeColor = ChromePalette.adaptiveColor(light: 0x9A5000, dark: 0xE5B567)
+        self.inlineCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F3F6, dark: 0x232730)
+        self.linkColor = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x58A6FF)
+        self.gutterMarkerColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x6E7681)
+        self.gutterMarkerActiveColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0x9AA5B4)
+        self.activeSpanBackgroundColor = ChromePalette.adaptiveColor(light: 0xE8F1FC, dark: 0x263042)
+        self.revealedDelimiterColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x8B949E)
+        self.fencedCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1C2029)
+        self.fencedCodeBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
+        self.fencedCodeTextColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xDCE4EE)
+        self.fencedCodeDelimiterColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x6E7681)
+        self.fencedCodeLanguageBadgeColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x7D8590)
+        self.selectionBackgroundColor = ChromePalette.adaptiveColor(light: 0xB6D7FF, dark: 0x264F78)
+        self.insertionPointColor = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x58A6FF)
 
         let isMono = chromeMode == .monospaceWriter
         let bodyBase = isMono
@@ -289,13 +289,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             && lhs.concealedFontSize == rhs.concealedFontSize
             && lhs.lineHeightMultiple == rhs.lineHeightMultiple
             && lhs.topBottomInset == rhs.topBottomInset
-    }
-
-    private static func hexColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> NSColor {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        let b = CGFloat(hex & 0xFF) / 255.0
-        return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
     }
 
     private static func italicized(_ font: NSFont) -> NSFont {

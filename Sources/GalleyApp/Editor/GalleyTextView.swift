@@ -18,10 +18,12 @@ public final class GalleyTextView: NSTextView {
     internal var onAtomicSelectionChange: ((NSRange) -> Void)?
     internal var onDidChangeText: (() -> Void)?
     internal var onDidDrawFrame: (() -> Void)?
+    internal var onEffectiveAppearanceDidChange: (() -> Void)?
 
     private unowned let documentState: EditorDocumentState
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
+    private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
 
     public init(
@@ -68,6 +70,7 @@ public final class GalleyTextView: NSTextView {
 
         configureEditorDefaults()
         applyTheme(GalleyEditorTheme.theme(for: documentState.chromeMode))
+        lastAppliedEffectiveAppearanceName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         installTextKit2Observers()
     }
 
@@ -83,7 +86,10 @@ public final class GalleyTextView: NSTextView {
     }
 
     public func applyTheme(_ theme: GalleyEditorTheme) {
-        textContainerInset = NSSize(width: theme.leftGutterWidth, height: theme.topBottomInset)
+        let targetInset = NSSize(width: theme.leftGutterWidth, height: theme.topBottomInset)
+        if textContainerInset != targetInset {
+            textContainerInset = targetInset
+        }
         backgroundColor = theme.canvasColor
         drawsBackground = true
         insertionPointColor = theme.insertionPointColor
@@ -91,6 +97,16 @@ public final class GalleyTextView: NSTextView {
             .backgroundColor: theme.selectionBackgroundColor
         ]
         typingAttributes = theme.defaultTypingAttributes()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let resolvedName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        guard resolvedName != lastAppliedEffectiveAppearanceName else {
+            return
+        }
+        lastAppliedEffectiveAppearanceName = resolvedName
+        onEffectiveAppearanceDidChange?()
     }
 
     public func clearSelectionAnchor() {
@@ -465,7 +481,7 @@ public final class GalleyTextView: NSTextView {
             string: substring,
             attributes: [
                 .accessibilityFont: fontInfo,
-                .accessibilityForegroundColor: theme.proseColor.cgColor
+                .accessibilityForegroundColor: theme.proseColor.resolvedCGColor(for: effectiveAppearance)
             ]
         )
     }

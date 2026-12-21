@@ -201,6 +201,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onDidDrawFrame = { [weak self] in
             self?.completeEditToFrameInterval()
         }
+        editorView.onEffectiveAppearanceDidChange = { [weak self] in
+            self?.refreshVisibleAppearance()
+        }
         layoutDelegate.onDidDrawFragment = { [weak self] in
             self?.completeEditToFrameInterval()
         }
@@ -1077,6 +1080,88 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
     }
 
+    public func refreshVisibleAppearance() {
+        guard syncPhase != .replacingDocument else {
+            return
+        }
+
+        let savedScrollY = scrollView.contentView.bounds.origin.y
+        let savedSelection = textView.selectedRange()
+
+        textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
+            scrollView.backgroundColor = theme.canvasColor
+            textView.applyTheme(theme)
+
+            let storage = textView.galleyTextStorage
+            if storage.length > 0 {
+                let layoutManager = textView.galleyTextLayoutManager
+                let contentStorage = textView.galleyContentStorage
+                let docStart = contentStorage.documentRange.location
+
+                var lower = documentState.currentPlan.viewportUTF16Range.lowerBound.rawValue
+                var upper = documentState.currentPlan.viewportUTF16Range.upperBound.rawValue
+
+                if let viewportRange = layoutManager.textViewportLayoutController.viewportRange {
+                    let vpStart = contentStorage.offset(from: docStart, to: viewportRange.location)
+                    let vpEnd = contentStorage.offset(from: docStart, to: viewportRange.endLocation)
+                    if vpStart != NSNotFound, vpEnd != NSNotFound, vpStart >= 0, vpEnd >= vpStart {
+                        if upper <= lower {
+                            lower = vpStart
+                            upper = vpEnd
+                        } else {
+                            lower = min(lower, vpStart)
+                            upper = max(upper, vpEnd)
+                        }
+                    }
+                }
+
+                var clampedLower = min(max(0, lower), storage.length)
+                var clampedUpper = min(max(clampedLower, upper), storage.length)
+                if clampedUpper == clampedLower {
+                    clampedLower = 0
+                    clampedUpper = min(storage.length, 8_192)
+                }
+                let visibleNSRange = NSRange(location: clampedLower, length: clampedUpper - clampedLower)
+
+                if visibleNSRange.length > 0 {
+                    let previousPhase = syncPhase
+                    syncPhase = .refreshingAttributes
+                    storage.beginEditing()
+                    storage.edited(.editedAttributes, range: visibleNSRange, changeInLength: 0)
+                    storage.endEditing()
+                    syncPhase = previousPhase
+
+                    if let visibleTextRange = makeTextRange(for: visibleNSRange) {
+                        layoutManager.invalidateLayout(for: visibleTextRange)
+                    }
+                }
+
+                let offscreenRanges = layoutManagerDelegate.offscreenActiveRanges(
+                    keepingUTF16Range: clampedLower...clampedUpper,
+                    in: contentStorage
+                )
+                for offscreenRange in offscreenRanges {
+                    layoutManager.invalidateLayout(for: offscreenRange)
+                }
+
+                layoutVisibleViewport()
+
+                let clampedLoc = min(max(0, savedSelection.location), storage.length)
+                let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
+                let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
+                if textView.selectedRange() != clampedSelection {
+                    isUpdatingSelectionProgrammatically = true
+                    textView.setSelectedRange(clampedSelection)
+                    isUpdatingSelectionProgrammatically = false
+                }
+                restoreScrollY(savedScrollY)
+            }
+        }
+
+        textView.setNeedsDisplay(textView.visibleRect)
+    }
+
     public func setChromeMode(_ mode: EditorChromeMode) {
         guard documentState.chromeMode != mode else {
             return
@@ -1143,13 +1228,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public func layoutVisibleViewport() {
         flushPendingPostEditDirtyRanges()
         let layoutManager = textView.galleyTextLayoutManager
-        layoutManager.textViewportLayoutController.layoutViewport()
+        textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layoutManager.textViewportLayoutController.layoutViewport()
 
-        let visibleRect = textView.visibleRect
-        if visibleRect.height > 0 {
-            let origin = textView.textContainerOrigin
-            let containerRect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-            layoutManager.ensureLayout(for: containerRect)
+            let visibleRect = textView.visibleRect
+            if visibleRect.height > 0 {
+                let origin = textView.textContainerOrigin
+                let containerRect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+                layoutManager.ensureLayout(for: containerRect)
+            }
         }
 
         syncViewportLineRangeFromLayout()

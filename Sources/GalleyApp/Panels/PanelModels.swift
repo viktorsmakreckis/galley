@@ -425,52 +425,67 @@ public struct CommandPaletteValidationSnapshot: Sendable, Equatable {
 }
 
 public enum PanelPalette {
-    public static let sheetTintOverlay = ChromePalette.hexColor(0x1A1E27, alpha: 0.90)
-    public static let sheetBorder = ChromePalette.hexColor(0x323846)
-    public static let divider = ChromePalette.hexColor(0x2A303C)
+    public static let sheetTintOverlay = ChromePalette.adaptiveColor(
+        light: 0xFAFBFD,
+        lightAlpha: 0.94,
+        dark: 0x1A1E27,
+        darkAlpha: 0.90
+    )
+    public static let sheetBorder = ChromePalette.adaptiveColor(light: 0xC8D0DC, dark: 0x323846)
+    public static let divider = ChromePalette.adaptiveColor(light: 0xDDE2E9, dark: 0x2A303C)
 
-    public static let selectedCardFill = ChromePalette.hexColor(0x243652)
-    public static let selectedCardBorder = ChromePalette.hexColor(0x3C5D8C)
+    public static let selectedCardFill = ChromePalette.adaptiveColor(light: 0xE1EEFE, dark: 0x243652)
+    public static let selectedCardBorder = ChromePalette.adaptiveColor(light: 0x9FC3F2, dark: 0x3C5D8C)
 
-    public static let frecencySelectedCardFill = ChromePalette.hexColor(0x2F261A)
-    public static let frecencySelectedCardBorder = ChromePalette.hexColor(0x7B5B29)
+    public static let frecencySelectedCardFill = ChromePalette.adaptiveColor(light: 0xFDF2DB, dark: 0x2F261A)
+    public static let frecencySelectedCardBorder = ChromePalette.adaptiveColor(light: 0xE2B969, dark: 0x7B5B29)
 
-    public static let disabledCardFill = ChromePalette.hexColor(0x1E232E, alpha: 0.55)
-    public static let disabledCardBorder = ChromePalette.hexColor(0x272D3B, alpha: 0.72)
+    public static let disabledCardFill = ChromePalette.adaptiveColor(
+        light: 0xEFF2F6,
+        lightAlpha: 0.72,
+        dark: 0x1E232E,
+        darkAlpha: 0.55
+    )
+    public static let disabledCardBorder = ChromePalette.adaptiveColor(
+        light: 0xDCE1E8,
+        lightAlpha: 0.85,
+        dark: 0x272D3B,
+        darkAlpha: 0.72
+    )
 
-    public static let focusBadgeFill = ChromePalette.hexColor(0x183024)
-    public static let focusBadgeBorder = ChromePalette.hexColor(0x2E6146)
-    public static let focusBadgeText = ChromePalette.hexColor(0x57D188)
+    public static let focusBadgeFill = ChromePalette.adaptiveColor(light: 0xE2F5EA, dark: 0x183024)
+    public static let focusBadgeBorder = ChromePalette.adaptiveColor(light: 0x9BD4B4, dark: 0x2E6146)
+    public static let focusBadgeText = ChromePalette.adaptiveColor(light: 0x146C3B, dark: 0x57D188)
 
-    public static let amberPillFill = ChromePalette.hexColor(0x3A2D18)
-    public static let amberPillBorder = ChromePalette.hexColor(0x7B5B29)
-    public static let amberPillText = ChromePalette.hexColor(0xF5C054)
+    public static let amberPillFill = ChromePalette.adaptiveColor(light: 0xFEF3C7, dark: 0x3A2D18)
+    public static let amberPillBorder = ChromePalette.adaptiveColor(light: 0xE0B14A, dark: 0x7B5B29)
+    public static let amberPillText = ChromePalette.adaptiveColor(light: 0x92400E, dark: 0xF5C054)
 
-    public static let bluePillFill = ChromePalette.hexColor(0x1D2B42)
-    public static let bluePillBorder = ChromePalette.hexColor(0x304A70)
-    public static let bluePillText = ChromePalette.hexColor(0x6CB6FF)
+    public static let bluePillFill = ChromePalette.adaptiveColor(light: 0xE3EFFD, dark: 0x1D2B42)
+    public static let bluePillBorder = ChromePalette.adaptiveColor(light: 0xA9C8F0, dark: 0x304A70)
+    public static let bluePillText = ChromePalette.adaptiveColor(light: 0x0958B8, dark: 0x6CB6FF)
 
-    public static let neutralPillFill = ChromePalette.hexColor(0x252B37)
-    public static let neutralPillBorder = ChromePalette.hexColor(0x343B4B)
-    public static let neutralPillText = ChromePalette.hexColor(0x8B949E)
+    public static let neutralPillFill = ChromePalette.adaptiveColor(light: 0xECEFF4, dark: 0x252B37)
+    public static let neutralPillBorder = ChromePalette.adaptiveColor(light: 0xCFD6E0, dark: 0x343B4B)
+    public static let neutralPillText = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0x8B949E)
 
-    public static let disabledPillFill = ChromePalette.hexColor(0x222732)
-    public static let disabledPillBorder = ChromePalette.hexColor(0x2E3543)
-    public static let disabledPillText = ChromePalette.hexColor(0x6E7785)
+    public static let disabledPillFill = ChromePalette.adaptiveColor(light: 0xE9EDF2, dark: 0x222732)
+    public static let disabledPillBorder = ChromePalette.adaptiveColor(light: 0xD0D7E0, dark: 0x2E3543)
+    public static let disabledPillText = ChromePalette.adaptiveColor(light: 0x5D6775, dark: 0x6E7785)
 
     public static let primaryText = ChromePalette.primaryText
     public static let secondaryText = ChromePalette.secondaryText
     public static let mutedText = ChromePalette.mutedText
-    public static let placeholderText = ChromePalette.hexColor(0x6C7686)
-    public static let disabledText = ChromePalette.hexColor(0x68717F)
-    public static let disabledSubtitleText = ChromePalette.hexColor(0x525A67)
+    public static let placeholderText = ChromePalette.adaptiveColor(light: 0x848E9B, dark: 0x6C7686)
+    public static let disabledText = ChromePalette.adaptiveColor(light: 0x7A8491, dark: 0x68717F)
+    public static let disabledSubtitleText = ChromePalette.adaptiveColor(light: 0x8A94A2, dark: 0x525A67)
 
     public static let keycapFill = ChromePalette.keycapFill
     public static let keycapBorder = ChromePalette.keycapBorder
     public static let keycapText = ChromePalette.secondaryText
-    public static let disabledKeycapFill = ChromePalette.hexColor(0x1E232D)
-    public static let disabledKeycapBorder = ChromePalette.hexColor(0x2B313F)
-    public static let disabledKeycapText = ChromePalette.hexColor(0x545D6B)
+    public static let disabledKeycapFill = ChromePalette.adaptiveColor(light: 0xF1F3F6, dark: 0x1E232D)
+    public static let disabledKeycapBorder = ChromePalette.adaptiveColor(light: 0xD8DEE6, dark: 0x2B313F)
+    public static let disabledKeycapText = ChromePalette.adaptiveColor(light: 0x8A94A2, dark: 0x545D6B)
 
     public static let highlightBlue = ChromePalette.accentBlue
     public static let highlightAmber = ChromePalette.dirtyAmber

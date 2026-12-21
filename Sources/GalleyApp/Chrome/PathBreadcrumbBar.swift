@@ -101,6 +101,11 @@ public final class ChromeModePillButton: NSButton {
         updateAppearance()
     }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     public func preferredSize() -> NSSize {
         let measured = CenteredPillTextRenderer.measuredWidth(of: renderedAttributedTitle)
         switch currentMode {
@@ -115,21 +120,25 @@ public final class ChromeModePillButton: NSButton {
         guard let context = NSGraphicsContext.current?.cgContext else {
             return
         }
-        CenteredPillTextRenderer.drawCentered(
-            renderedAttributedTitle,
-            in: bounds,
-            context: context,
-            isFlipped: isFlipped
-        )
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CenteredPillTextRenderer.drawCentered(
+                renderedAttributedTitle,
+                in: bounds,
+                context: context,
+                isFlipped: isFlipped
+            )
+        }
     }
 
     private func updateAppearance() {
+        let appearance = effectiveAppearance
         switch currentMode {
         case .technicalIDE:
             title = "Technical IDE"
-            layer?.backgroundColor = (isPressed ? ChromePalette.modePillHoverFill : ChromePalette.modePillFill).cgColor
+            let fill = isPressed ? ChromePalette.modePillHoverFill : ChromePalette.modePillFill
+            layer?.backgroundColor = fill.resolvedCGColor(for: appearance)
             layer?.borderWidth = 1
-            layer?.borderColor = ChromePalette.modePillBorder.cgColor
+            layer?.borderColor = ChromePalette.modePillBorder.resolvedCGColor(for: appearance)
             layer?.cornerRadius = 11
             renderedAttributedTitle = NSAttributedString(
                 string: "Technical IDE",
@@ -215,7 +224,6 @@ public final class PathBreadcrumbBar: NSView {
         modeBadgeButton.setAccessibilityIdentifier("galley.chrome.modeBadge")
 
         bottomDividerView.wantsLayer = true
-        bottomDividerView.layer?.backgroundColor = ChromePalette.divider.cgColor
 
         addSubview(idePathLabel)
         addSubview(monoTitleLabel)
@@ -280,6 +288,11 @@ public final class PathBreadcrumbBar: NSView {
         needsLayout = true
     }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
     public func apply(model: BreadcrumbModel) {
         guard self.model != model else {
             return
@@ -291,17 +304,28 @@ public final class PathBreadcrumbBar: NSView {
         self.model = model
         let isIDE = model.chromeMode == .technicalIDE
 
-        layer?.backgroundColor = (isIDE ? ChromePalette.chromeSurface : ChromePalette.canvasBackground).cgColor
         idePathLabel.isHidden = !isIDE
         monoTitleLabel.isHidden = isIDE
         bottomDividerView.isHidden = !isIDE
         dirtyIndicatorLabel.isHidden = !model.isDirty
 
-        idePathLabel.attributedStringValue = Self.makeBreadcrumbAttributedString(segments: model.segments)
         monoTitleLabel.stringValue = model.fileName
         modeBadgeButton.applyMode(model.chromeMode)
+        applyAppearanceColors()
 
         needsLayout = true
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        let isIDE = model.chromeMode == .technicalIDE
+        let surface = isIDE ? ChromePalette.chromeSurface : ChromePalette.canvasBackground
+        layer?.backgroundColor = surface.resolvedCGColor(for: appearance)
+        bottomDividerView.layer?.backgroundColor = ChromePalette.divider.resolvedCGColor(for: appearance)
+        idePathLabel.attributedStringValue = Self.makeBreadcrumbAttributedString(segments: model.segments)
+        monoTitleLabel.textColor = ChromePalette.mutedText
+        dirtyIndicatorLabel.textColor = ChromePalette.dirtyAmber
+        needsDisplay = true
     }
 
     public override func layout() {

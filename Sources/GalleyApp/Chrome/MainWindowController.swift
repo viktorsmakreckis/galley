@@ -39,11 +39,11 @@ internal final class SidebarContainerView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.chromeSurface.cgColor
         autoresizesSubviews = false
 
         addSubview(worktreeSidebarView)
         addSubview(documentSymbolsView)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -53,6 +53,15 @@ internal final class SidebarContainerView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: effectiveAppearance)
     }
 
     func setShowsOutline(_ visible: Bool) {
@@ -109,7 +118,6 @@ internal final class EditorStageView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.canvasBackground.cgColor
         autoresizesSubviews = false
 
         editorScrollView.translatesAutoresizingMaskIntoConstraints = true
@@ -117,6 +125,7 @@ internal final class EditorStageView: NSView {
 
         addSubview(editorScrollView)
         addSubview(lineNumberGutterView)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -126,6 +135,15 @@ internal final class EditorStageView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.canvasBackground.resolvedCGColor(for: effectiveAppearance)
     }
 
     func mount(
@@ -301,7 +319,6 @@ internal final class ChromeRootView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.canvasBackground.cgColor
         autoresizesSubviews = false
 
         addSubview(split)
@@ -309,6 +326,7 @@ internal final class ChromeRootView: NSView {
         addSubview(statusStripView)
         addSubview(floatingOutlinePopoverView)
 
+        applyAppearanceColors()
         applyLayout(state: initialState)
     }
 
@@ -319,6 +337,17 @@ internal final class ChromeRootView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.canvasBackground.resolvedCGColor(for: effectiveAppearance)
+        window?.backgroundColor = ChromePalette.canvasBackground
+        splitView.needsDisplay = true
     }
 
     var worktreeSidebarView: WorktreeSidebarView {
@@ -609,7 +638,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = ChromePalette.canvasBackground
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
