@@ -306,6 +306,17 @@ public struct CommandRegistry: Sendable, Equatable {
                 )
             ),
             makeDescriptor(
+                id: .followLink,
+                title: "Follow Link",
+                category: .navigation,
+                defaultChord: makeChord("return", [.command]),
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: editorOnly,
+                    requiresActiveDocument: true,
+                    requiresUnmarkedIME: true
+                )
+            ),
+            makeDescriptor(
                 id: .saveDocument,
                 title: "Save",
                 category: .file,

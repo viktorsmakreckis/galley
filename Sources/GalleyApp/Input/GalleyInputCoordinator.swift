@@ -22,6 +22,7 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
 
     @objc public func openQuickSwitcher(_ sender: Any?) {}
     @objc public func openCommandPalette(_ sender: Any?) {}
+    @objc public func followLink(_ sender: Any?) {}
     @objc public func saveDocument(_ sender: Any?) {}
     @objc public func copyMarkdown(_ sender: Any?) {}
     @objc public func copyRenderedRichText(_ sender: Any?) {}

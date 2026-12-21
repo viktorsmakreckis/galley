@@ -36,6 +36,7 @@ public final class EditorDocumentState {
 
     public private(set) var engine: DualGrammarEngine
     public private(set) var metadata: DocumentMetadata
+    private var linkReferences: LinkReferenceDefinitionIndex
     public var chromeMode: EditorChromeMode {
         didSet {
             guard chromeMode != oldValue else {
@@ -86,6 +87,7 @@ public final class EditorDocumentState {
 
         self.engine = initialEngine
         self.metadata = metadata
+        self.linkReferences = LinkReferenceDefinitionIndex(engine: initialEngine)
         self.chromeMode = chromeMode
         self.activeSelection = initialSelection
         self.viewportLineRange = initialLines
@@ -103,6 +105,7 @@ public final class EditorDocumentState {
         stabilize: Bool = true
     ) {
         engine = DualGrammarEngine(text, stabilize: stabilize)
+        linkReferences = LinkReferenceDefinitionIndex(engine: engine)
         self.metadata = metadata
         activeSelection = .zero
         viewportLineRange = Self.clampedLineRange(
@@ -112,6 +115,12 @@ public final class EditorDocumentState {
         )
         invalidateAccessibilityCache()
         rebuildCurrentPlan()
+    }
+
+    public func link(atUTF16Offset offset: Int) -> ResolvedLink? {
+        UTF16CodeUnitOffset(exact: offset).flatMap {
+            LinkTargetResolver.link(at: $0, in: engine, references: linkReferences)
+        }
     }
 
     public func accessibilityProseProjection() -> StrippedProseProjection {
@@ -322,6 +331,7 @@ public final class EditorDocumentState {
         ) else {
             return []
         }
+        linkReferences.update(after: editResult, in: engine)
 
         let newLineCount = engine.bridge.lineCount
         viewportLineRange = Self.clampedLineRange(

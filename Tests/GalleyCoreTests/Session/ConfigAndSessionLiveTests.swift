@@ -215,6 +215,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(
             Set(registry.enabledCommands(in: .outline).map(\.id)),
             Set(CommandId.allCases).subtracting([
+                .followLink,
                 .copyMarkdown,
                 .copyRenderedRichText,
                 .copyPathAndHeadingReference

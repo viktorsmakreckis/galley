@@ -285,7 +285,7 @@ final class PanelsTests: XCTestCase {
 
         ## Layout
 
-        Body paragraph with **bold text** for selection parity checks.
+        Body paragraph with **bold text** for selection parity checks and a [link](#layout).
         """
         try Data(markdown.utf8).write(to: archURL)
         return (repoDir, archURL)
@@ -415,6 +415,18 @@ final class PanelsTests: XCTestCase {
             coordinator: coordinator,
             isPaletteActive: false
         )
+
+        XCTAssertEqual(editorSelectionSnapshot.row(for: .followLink)?.disabledReason, "Disabled · no link at caret")
+
+        let linkRange = (textView.galleyTextStorage.string as NSString).range(of: "[link](#layout)")
+        controller.editorController.setSelection(NSRange(location: linkRange.location + 2, length: 0))
+        let editorLinkSnapshot = assertFullMenuParity(
+            label: "EditorCaretInLink",
+            controller: controller,
+            coordinator: coordinator,
+            expectedFocus: .editor
+        )
+        XCTAssertTrue(editorLinkSnapshot.isEnabled(.followLink))
 
         triggerSyntheticConflict(on: controller, fileURL: archURL, caretOffset: bodyRange.location)
         XCTAssertTrue(controller.hasDocumentConflict)

@@ -255,14 +255,15 @@ final class CommandsTests: XCTestCase {
         }
     }
 
-    func testDefaultRegistryCoversAll28CommandsWithUniqueChordsAndSelectors() {
+    func testDefaultRegistryCoversEveryCommandWithUniqueChordsAndSelectors() {
         let registry = CommandRegistry.default
-        XCTAssertEqual(registry.allDescriptors.count, 28)
+        XCTAssertEqual(registry.allDescriptors.count, CommandId.allCases.count)
         assertInjective(registry)
 
         let expected: [(id: CommandId, title: String, category: CommandCategory, chord: String?)] = [
             (.openQuickSwitcher, "Quick Switcher", .navigation, "Cmd+T"),
             (.openCommandPalette, "Command Palette", .navigation, "Cmd+Shift+P"),
+            (.followLink, "Follow Link", .navigation, "Cmd+Return"),
             (.saveDocument, "Save", .file, "Cmd+S"),
             (.copyMarkdown, "Copy Markdown", .clipboard, "Cmd+C"),
             (.copyRenderedRichText, "Copy Rendered Rich Text", .clipboard, "Cmd+Shift+C"),
@@ -330,6 +331,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(
             outlineEnabled,
             Set(CommandId.allCases).subtracting([
+                .followLink,
                 .copyMarkdown,
                 .copyRenderedRichText,
                 .copyPathAndHeadingReference
@@ -389,6 +391,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(registry.isEnabled(.copyMarkdown, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.copyRenderedRichText, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.copyPathAndHeadingReference, in: activeDocMarkedIME))
+        XCTAssertFalse(registry.isEnabled(.followLink, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.reloadFromDisk, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.keepMyEdits, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.viewConflictDiff, in: activeDocMarkedIME))

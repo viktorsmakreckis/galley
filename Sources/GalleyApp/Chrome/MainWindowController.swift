@@ -530,6 +530,19 @@ internal final class ChromeRootView: NSView {
     }
 }
 
+public enum UnsavedChangesChoice: Sendable, Equatable {
+    case save
+    case discard
+    case cancel
+}
+
+/// Asks what to do with unsaved edits to the named file before another file replaces them.
+public typealias UnsavedChangesPrompt = @MainActor (
+    _ controller: MainWindowController,
+    _ fileName: String,
+    _ completion: @escaping (UnsavedChangesChoice) -> Void
+) -> Void
+
 @MainActor
 public final class MainWindowController: NSWindowController, NSSplitViewDelegate, NSUserInterfaceValidations {
     public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -553,6 +566,12 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public private(set) var fallbackDocumentTitle: String = "Untitled"
 
     public var onError: ((Error) -> Void)?
+    /// Returns `false` when no app takes the URL. It looks for one first, because
+    /// `NSWorkspace.open` puts up its own alert for a scheme that no app handles.
+    public var openExternalURL: (URL) -> Bool = { url in
+        NSWorkspace.shared.urlForApplication(toOpen: url) != nil && NSWorkspace.shared.open(url)
+    }
+    public var askAboutUnsavedChanges: UnsavedChangesPrompt = MainWindowController.showUnsavedChangesSheet
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -825,21 +844,24 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    public func openFile(at fileURL: URL) throws {
-        if let activeSession = activeWorkspace,
-           case .warm(let activeStack) = activeSession.residency,
-           let rootURL = activeSession.workspaceRootURL,
-           let relPath = relativePath(for: fileURL, under: rootURL)
+    /// Opens `fileURL` in the active workspace, or in its own workspace when it lies outside.
+    ///
+    /// `onOpened` runs once the file is on screen. That is before this returns, unless the open
+    /// document has unsaved edits and the user is asked about them first.
+    public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
+        if let rootURL = activeWorkspace?.workspaceRootURL,
+           let relativePath = relativePath(for: fileURL, under: rootURL)
         {
-            try workspaceCoordinator.loadFile(fileURL, into: activeSession, stack: activeStack)
-            applyLoadedFileStateFromSession(activeSession)
-            panelCoordinator.recordFileVisit(
-                relativePath: relPath,
-                workspaceId: activeSession.id
+            try loadIntoActiveWorkspace(
+                fileURL,
+                relativePath: relativePath,
+                visitTimestamp: Date().timeIntervalSinceReferenceDate,
+                onOpened: onOpened
             )
             return
         }
         _ = try openStandaloneFile(at: fileURL, chromeMode: nil)
+        onOpened()
     }
 
     public func openFile(atRelativePath relativePath: String) throws {
@@ -853,20 +875,147 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         atRelativePath relativePath: String,
         visitTimestamp: TimeInterval
     ) throws {
-        guard let activeSession = activeWorkspace,
-              case .warm(let activeStack) = activeSession.residency,
-              let rootURL = activeSession.workspaceRootURL
-        else {
+        guard let rootURL = activeWorkspace?.workspaceRootURL else {
             return
         }
-        let targetURL = rootURL.appendingPathComponent(relativePath).standardizedFileURL
-        try workspaceCoordinator.loadFile(targetURL, into: activeSession, stack: activeStack)
-        applyLoadedFileStateFromSession(activeSession)
-        panelCoordinator.recordFileVisit(
+        try loadIntoActiveWorkspace(
+            rootURL.appendingPathComponent(relativePath).standardizedFileURL,
             relativePath: relativePath,
-            workspaceId: activeSession.id,
-            at: visitTimestamp
+            visitTimestamp: visitTimestamp,
+            onOpened: {}
         )
+    }
+
+    /// Replaces the open document. Unsaved edits are saved or given up only when the user says so.
+    private func loadIntoActiveWorkspace(
+        _ fileURL: URL,
+        relativePath: String,
+        visitTimestamp: TimeInterval,
+        onOpened: @escaping () -> Void
+    ) throws {
+        guard let session = activeWorkspace, case .warm(let stack) = session.residency else {
+            return
+        }
+        let load = { [weak self] in
+            guard let self, session === self.activeWorkspace else {
+                return
+            }
+            try self.workspaceCoordinator.loadFile(fileURL, into: session, stack: stack)
+            self.applyLoadedFileStateFromSession(session)
+            self.panelCoordinator.recordFileVisit(
+                relativePath: relativePath,
+                workspaceId: session.id,
+                at: visitTimestamp
+            )
+            onOpened()
+        }
+
+        guard isDocumentDirty, let openFileURL = activeFileURL else {
+            try load()
+            return
+        }
+        if CanonicalFilePath(url: openFileURL) == CanonicalFilePath(url: fileURL) {
+            onOpened()
+            return
+        }
+        askAboutUnsavedChanges(self, openFileURL.lastPathComponent) { [weak self, editorController] choice in
+            Task { @MainActor in
+                do {
+                    switch choice {
+                    case .save:
+                        _ = try await editorController.saveDocument()
+                        try load()
+                    case .discard:
+                        try load()
+                    case .cancel:
+                        break
+                    }
+                } catch {
+                    self?.onError?(error)
+                }
+            }
+        }
+    }
+
+    private func followLink(to target: ResolvedLinkTarget) {
+        do {
+            switch target {
+            case .documentAnchor(let slug):
+                try jumpToAnchor(slug)
+            case .relativeFile(let path, let anchor):
+                try openLinkedFile(path: path, anchor: anchor)
+            case .externalURL(let url) where url.isFileURL:
+                try openLinkedFile(path: url.path(percentEncoded: false), anchor: url.fragment(percentEncoded: false))
+            case .externalURL(let url):
+                guard openExternalURL(url) else {
+                    throw LinkFollowError.cannotOpen(url)
+                }
+            }
+        } catch {
+            onError?(error)
+        }
+    }
+
+    private func openLinkedFile(path: String, anchor: String?) throws {
+        let fileURL = try LinkedFile.locate(path: path, from: activeFileURL, workspaceRoot: workspaceRootURL)
+        let jump = { [weak self] in
+            guard let self, let anchor else {
+                return
+            }
+            do {
+                try self.jumpToAnchor(anchor)
+            } catch {
+                self.onError?(error)
+            }
+        }
+        if let activeFileURL, CanonicalFilePath(url: activeFileURL) == CanonicalFilePath(url: fileURL) {
+            jump()
+        } else {
+            try openFile(at: fileURL, onOpened: jump)
+        }
+    }
+
+    private func jumpToAnchor(_ anchor: String) throws {
+        if anchor.isEmpty {
+            editorController.setSelection(NSRange(location: 0, length: 0))
+            editorController.textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            return
+        }
+        refreshMetadataImmediately()
+        guard let symbol = LinkTargetResolver.symbol(forAnchor: anchor, in: symbols) else {
+            throw LinkFollowError.missingHeading(
+                anchor: anchor,
+                fileName: activeFileURL?.lastPathComponent ?? fallbackDocumentTitle
+            )
+        }
+        jumpToSymbol(symbol)
+    }
+
+    private static func showUnsavedChangesSheet(
+        in controller: MainWindowController,
+        fileName: String,
+        completion: @escaping (UnsavedChangesChoice) -> Void
+    ) {
+        guard let window = controller.window, window.attachedSheet == nil else {
+            completion(.cancel)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes you made to “\(fileName)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let discard = alert.addButton(withTitle: "Don’t Save")
+        discard.hasDestructiveAction = true
+        discard.keyEquivalent = "d"
+        discard.keyEquivalentModifierMask = .command
+        alert.beginSheetModal(for: window) { response in
+            switch response {
+            case .alertFirstButtonReturn: completion(.save)
+            case .alertThirdButtonReturn: completion(.discard)
+            default: completion(.cancel)
+            }
+        }
     }
 
     @discardableResult
@@ -1724,6 +1873,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onSyncStateChange = nil
         editorController.onSaveError = nil
         editorController.onReloadError = nil
+        editorController.textView.onFollowLink = nil
     }
 
     private func bindActiveEditor(_ editor: GalleyEditorController) {
@@ -1748,6 +1898,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 return
             }
             self.onError?(error)
+        }
+
+        editor.textView.onFollowLink = { [weak self] target in
+            self?.followLink(to: target)
         }
 
         let center = NotificationCenter.default
