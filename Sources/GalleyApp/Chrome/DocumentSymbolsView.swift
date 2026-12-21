@@ -290,8 +290,8 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
         let appearance = effectiveAppearance
         layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: appearance)
         topDividerView.layer?.backgroundColor = ChromePalette.divider.resolvedCGColor(for: appearance)
-        headerLabel.attributedStringValue = Self.makeHeaderAttributedString()
-        emptyLabel.textColor = ChromePalette.dimText
+        headerLabel.needsDisplay = true
+        emptyLabel.needsDisplay = true
         symbolsTableView.enumerateAvailableRowViews { rowView, _ in
             rowView.needsDisplay = true
             if let cell = rowView.view(atColumn: 0) as? NSView {

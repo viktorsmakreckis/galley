@@ -304,8 +304,8 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
     private func applyAppearanceColors() {
         layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: effectiveAppearance)
-        headerLabel.attributedStringValue = Self.makeHeaderAttributedString()
-        emptyLabel.textColor = ChromePalette.dimText
+        headerLabel.needsDisplay = true
+        emptyLabel.needsDisplay = true
         treeOutlineView.enumerateAvailableRowViews { rowView, _ in
             rowView.needsDisplay = true
             if let cell = rowView.view(atColumn: 0) as? SidebarItemCellView {

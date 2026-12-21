@@ -100,6 +100,7 @@ public final class StatusStripView: NSView {
 
     private func applyUnconditionally(model: StatusStripModel) {
         self.model = model
+        leftSummaryLabel.attributedStringValue = Self.makeLeftAttributedString(model: model)
         rightSummaryLabel.stringValue = model.formattedRightSummary
         applyAppearanceColors()
         needsLayout = true
@@ -113,8 +114,8 @@ public final class StatusStripView: NSView {
             ? ChromePalette.dirtyAmber
             : ChromePalette.accentBlue
         statusDotView.layer?.backgroundColor = dotColor.resolvedCGColor(for: appearance)
-        leftSummaryLabel.attributedStringValue = Self.makeLeftAttributedString(model: model)
-        rightSummaryLabel.textColor = ChromePalette.statusText
+        leftSummaryLabel.needsDisplay = true
+        rightSummaryLabel.needsDisplay = true
         needsDisplay = true
     }
 

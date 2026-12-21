@@ -346,7 +346,6 @@ internal final class ChromeRootView: NSView {
 
     private func applyAppearanceColors() {
         layer?.backgroundColor = ChromePalette.canvasBackground.resolvedCGColor(for: effectiveAppearance)
-        window?.backgroundColor = ChromePalette.canvasBackground
         splitView.needsDisplay = true
     }
 

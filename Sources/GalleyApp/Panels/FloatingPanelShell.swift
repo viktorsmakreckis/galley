@@ -90,7 +90,9 @@ public final class PanelBackdropView: NSVisualEffectView {
         let appearance = effectiveAppearance
         contentContainerView.layer?.backgroundColor = PanelPalette.sheetTintOverlay.resolvedCGColor(for: appearance)
         contentContainerView.layer?.borderColor = PanelPalette.sheetBorder.resolvedCGColor(for: appearance)
-        window?.invalidateShadow()
+        if let window, window.isVisible {
+            window.invalidateShadow()
+        }
     }
 
     public override func layout() {

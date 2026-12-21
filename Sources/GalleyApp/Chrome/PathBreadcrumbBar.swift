@@ -309,6 +309,7 @@ public final class PathBreadcrumbBar: NSView {
         bottomDividerView.isHidden = !isIDE
         dirtyIndicatorLabel.isHidden = !model.isDirty
 
+        idePathLabel.attributedStringValue = Self.makeBreadcrumbAttributedString(segments: model.segments)
         monoTitleLabel.stringValue = model.fileName
         modeBadgeButton.applyMode(model.chromeMode)
         applyAppearanceColors()
@@ -322,9 +323,9 @@ public final class PathBreadcrumbBar: NSView {
         let surface = isIDE ? ChromePalette.chromeSurface : ChromePalette.canvasBackground
         layer?.backgroundColor = surface.resolvedCGColor(for: appearance)
         bottomDividerView.layer?.backgroundColor = ChromePalette.divider.resolvedCGColor(for: appearance)
-        idePathLabel.attributedStringValue = Self.makeBreadcrumbAttributedString(segments: model.segments)
-        monoTitleLabel.textColor = ChromePalette.mutedText
-        dirtyIndicatorLabel.textColor = ChromePalette.dirtyAmber
+        idePathLabel.needsDisplay = true
+        monoTitleLabel.needsDisplay = true
+        dirtyIndicatorLabel.needsDisplay = true
         needsDisplay = true
     }
 

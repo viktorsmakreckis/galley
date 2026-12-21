@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GalleyCore
+import QuartzCore
 
 @MainActor
 public final class AppearanceController {
@@ -19,7 +20,10 @@ public final class AppearanceController {
     ) {
         self.userDefaults = userDefaults
         self.applyAppAppearance = applyAppAppearance ?? { appearance in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             NSApplication.shared.appearance = appearance
+            CATransaction.commit()
         }
         if let rawValue = userDefaults.string(forKey: Self.userDefaultsKey),
            let stored = AppearancePreference(rawValue: rawValue)

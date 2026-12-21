@@ -226,7 +226,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
         material = .hudWindow
         blendingMode = .withinWindow
-        state = .active
+        state = .inactive
         wantsLayer = true
         maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
 
@@ -286,15 +286,19 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
         topDividerView.layer?.backgroundColor = ChromePalette.popoverDivider.resolvedCGColor(for: appearance)
         bottomDividerView.layer?.backgroundColor = ChromePalette.popoverDivider.resolvedCGColor(for: appearance)
 
+        guard !isHidden else {
+            return
+        }
+
         let dropShadow = NSShadow()
         dropShadow.shadowColor = ChromePalette.popoverShadow.resolvedColor(for: appearance)
         dropShadow.shadowBlurRadius = 18
         dropShadow.shadowOffset = NSSize(width: 0, height: -6)
         shadow = dropShadow
 
-        headerLabel.attributedStringValue = Self.makeHeaderAttributedString()
-        emptyLabel.textColor = ChromePalette.dimText
-        footerLabel.textColor = ChromePalette.mutedText
+        headerLabel.needsDisplay = true
+        emptyLabel.needsDisplay = true
+        footerLabel.needsDisplay = true
         outlineTableView.enumerateAvailableRowViews { rowView, _ in
             rowView.needsDisplay = true
             if let cell = rowView.view(atColumn: 0) as? NSView {
@@ -406,6 +410,15 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
     public override func cancelOperation(_ sender: Any?) {
         onDismiss?()
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            state = isHidden ? .inactive : .active
+            if oldValue && !isHidden {
+                applyAppearanceColors()
+            }
+        }
     }
 
     public override func layout() {
