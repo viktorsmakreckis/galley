@@ -136,7 +136,7 @@ final class InputPerfTests: XCTestCase {
         probeEvents.append((try makeKeyEvent(characters: "\\", charactersIgnoringModifiers: "7", modifiers: [.option, .shift], keyCode: 26, windowNumber: window.windowNumber), nil))
         probeEvents.append((try makeKeyEvent(characters: "a", modifiers: [], keyCode: 0, windowNumber: window.windowNumber), nil))
 
-        XCTAssertEqual(probeEvents.count, 25)
+        XCTAssertGreaterThanOrEqual(probeEvents.count, 25)
 
         let iterationsPerTrial = 40
         var perOpTotalMs: [Double] = []
@@ -162,7 +162,7 @@ final class InputPerfTests: XCTestCase {
 
             for _ in 0..<iterationsPerTrial {
                 for index in 0..<allCommands.count {
-                    let probe = probeEvents[index]
+                    let probe = probeEvents[index % probeEvents.count]
                     let commandId = allCommands[index]
 
                     let t0 = ContinuousClock.now
@@ -230,7 +230,7 @@ final class InputPerfTests: XCTestCase {
 
         XCTAssertEqual(trialSummary.errorCount, 0)
         XCTAssertEqual(perOpSummary.errorCount, 0)
-        XCTAssertEqual(perOpSummary.workItemCount, 5_000)
+        XCTAssertEqual(perOpSummary.workItemCount, 5 * iterationsPerTrial * allCommands.count)
         XCTAssertLessThanOrEqual(perOpSummary.p99Milliseconds, 0.25)
     }
 

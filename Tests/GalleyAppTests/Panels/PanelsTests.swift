@@ -65,7 +65,8 @@ final class PanelsTests: XCTestCase {
 
     private func makeWindowAndCoordinator(
         builtMenu: BuiltMainMenu = MainMenuBuilder.build(registry: .default),
-        initialMode: EditorChromeMode = .technicalIDE
+        initialMode: EditorChromeMode = .technicalIDE,
+        appearanceController: AppearanceController = .shared
     ) throws -> (
         controller: MainWindowController,
         coordinator: GalleyInputCoordinator,
@@ -79,9 +80,13 @@ final class PanelsTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
             initialMode: initialMode,
             autoWatchFiles: false,
-            sessionStore: sessionStore
+            sessionStore: sessionStore,
+            appearanceController: appearanceController
         )
-        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMenu)
+        let coordinator = GalleyInputCoordinator(
+            builtMainMenu: builtMenu,
+            appearanceController: appearanceController
+        )
         coordinator.attach(to: controller, installEventMonitor: false)
         controller.window?.orderBack(nil)
 
@@ -372,7 +377,7 @@ final class PanelsTests: XCTestCase {
             coordinator: coordinator,
             expectedFocus: .emptyWorkspace
         )
-        XCTAssertEqual(emptySnapshot.enabledCount, 3)
+        XCTAssertEqual(emptySnapshot.enabledCount, 6)
         XCTAssertFalse(controller.validateUserInterfaceItem(try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .toggleViewMode))))
         XCTAssertFalse(controller.validateUserInterfaceItem(try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .toggleOutline))))
         XCTAssertEqual(emptySnapshot.row(for: .openQuickSwitcher)?.disabledReason, "Disabled · empty workspace")
@@ -1266,5 +1271,60 @@ final class PanelsTests: XCTestCase {
         let emptyFiltered = palette.updateQuery("zzzz_no_matching_command")
         XCTAssertTrue(emptyFiltered.isEmpty)
         XCTAssertEqual(palette.footerStatusText, "0 matches")
+    }
+
+    func testCommandPaletteExecutesAppearanceCommandsAndUpdatesMenuCheckmarks() throws {
+        let suiteName = "com.galley.tests.panels.appearance.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        var appliedAppearanceNames: [NSAppearance.Name?] = []
+        let appearanceController = AppearanceController(userDefaults: defaults) { appearance in
+            appliedAppearanceNames.append(appearance?.name)
+        }
+
+        let (controller, coordinator, _) = try makeWindowAndCoordinator(
+            initialMode: .technicalIDE,
+            appearanceController: appearanceController
+        )
+        let panelCoordinator = controller.panelCoordinator
+        let palette = panelCoordinator.commandPalettePanel
+
+        let systemItem = try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .setAppearanceSystem))
+        let lightItem = try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .setAppearanceLight))
+        let darkItem = try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .setAppearanceDark))
+
+        panelCoordinator.presentCommandPalette()
+        let filtered = palette.updateQuery("Appearance")
+        XCTAssertEqual(
+            Set(filtered.map(\.descriptor.id)),
+            [.setAppearanceSystem, .setAppearanceLight, .setAppearanceDark]
+        )
+        XCTAssertTrue(filtered.allSatisfy(\.isEnabled))
+        XCTAssertTrue(palette.activateCommand(.setAppearanceLight))
+        XCTAssertFalse(panelCoordinator.isPaletteActive)
+        XCTAssertEqual(appearanceController.preference, .light)
+        XCTAssertEqual(appliedAppearanceNames.last, .some(.aqua))
+        XCTAssertEqual(systemItem.state, .off)
+        XCTAssertEqual(lightItem.state, .on)
+        XCTAssertEqual(darkItem.state, .off)
+
+        panelCoordinator.presentCommandPalette()
+        XCTAssertTrue(palette.activateCommand(.setAppearanceDark))
+        XCTAssertEqual(appearanceController.preference, .dark)
+        XCTAssertEqual(appliedAppearanceNames.last, .some(.darkAqua))
+        XCTAssertEqual(systemItem.state, .off)
+        XCTAssertEqual(lightItem.state, .off)
+        XCTAssertEqual(darkItem.state, .on)
+
+        panelCoordinator.presentCommandPalette()
+        XCTAssertTrue(palette.activateCommand(.setAppearanceSystem))
+        XCTAssertEqual(appearanceController.preference, .system)
+        XCTAssertEqual(appliedAppearanceNames.last, .some(nil))
+        XCTAssertEqual(systemItem.state, .on)
+        XCTAssertEqual(lightItem.state, .off)
+        XCTAssertEqual(darkItem.state, .off)
     }
 }

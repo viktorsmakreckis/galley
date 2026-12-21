@@ -102,9 +102,7 @@ public final class CommandPaletteValidationEngine {
             isPaletteActive: isPaletteActive,
             application: application
         ) {
-            for topItem in builtMainMenu.mainMenu.items {
-                topItem.submenu?.update()
-            }
+            Self.updateMenuRecursively(builtMainMenu.mainMenu)
             for descriptor in builtMainMenu.registry.allDescriptors {
                 states[descriptor.id] = builtMainMenu.menuItem(for: descriptor.id)?.isEnabled ?? false
             }
@@ -457,6 +455,15 @@ public final class CommandPaletteValidationEngine {
         return .editor
     }
 
+    private static func updateMenuRecursively(_ menu: NSMenu) {
+        menu.update()
+        for item in menu.items {
+            if let submenu = item.submenu {
+                updateMenuRecursively(submenu)
+            }
+        }
+    }
+
     private static func canUseLiveAppKitMenuValidation(
         mainWindow: NSWindow?,
         paletteWindow: NSWindow?,
@@ -651,6 +658,12 @@ public final class CommandPaletteValidationEngine {
             case .monospaceWriter:
                 return "Switch to Technical IDE mode"
             }
+        case .setAppearanceSystem:
+            return "Follow macOS Light or Dark appearance automatically"
+        case .setAppearanceLight:
+            return "Use Light appearance across editor, chrome, and panels"
+        case .setAppearanceDark:
+            return "Use Dark appearance across editor, chrome, and panels"
         case .selectWorkspace1, .selectWorkspace2, .selectWorkspace3,
              .selectWorkspace4, .selectWorkspace5, .selectWorkspace6,
              .selectWorkspace7, .selectWorkspace8, .selectWorkspace9:

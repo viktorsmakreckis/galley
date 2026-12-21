@@ -369,6 +369,33 @@ public struct CommandRegistry: Sendable, Equatable {
                 )
             ),
             makeDescriptor(
+                id: .setAppearanceSystem,
+                title: "Appearance: System",
+                category: .view,
+                defaultChord: nil,
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: nonPaletteContexts
+                )
+            ),
+            makeDescriptor(
+                id: .setAppearanceLight,
+                title: "Appearance: Light",
+                category: .view,
+                defaultChord: nil,
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: nonPaletteContexts
+                )
+            ),
+            makeDescriptor(
+                id: .setAppearanceDark,
+                title: "Appearance: Dark",
+                category: .view,
+                defaultChord: nil,
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: nonPaletteContexts
+                )
+            ),
+            makeDescriptor(
                 id: .selectWorkspace1,
                 title: "Select Workspace 1",
                 category: .workspace,

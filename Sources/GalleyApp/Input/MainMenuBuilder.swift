@@ -55,11 +55,11 @@ public enum MainMenuBuilder {
         var itemsByCommandId: [CommandId: NSMenuItem] = [:]
         itemsByCommandId.reserveCapacity(CommandId.allCases.count)
 
-        func makeCommandItem(_ id: CommandId) -> NSMenuItem {
+        func makeCommandItem(_ id: CommandId, titleOverride: String? = nil) -> NSMenuItem {
             let descriptor = registry.descriptor(for: id)
             let keyEquivalent = descriptor.effectiveChord?.menuKeyEquivalent ?? ""
             let item = NSMenuItem(
-                title: descriptor.title,
+                title: titleOverride ?? descriptor.title,
                 action: Selector(descriptor.selectorName),
                 keyEquivalent: keyEquivalent
             )
@@ -183,6 +183,18 @@ public enum MainMenuBuilder {
         appendSubmenu("View") { viewMenu in
             viewMenu.addItem(makeCommandItem(.toggleViewMode))
             viewMenu.addItem(makeCommandItem(.toggleOutline))
+            viewMenu.addItem(.separator())
+
+            let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+            let appearanceMenu = NSMenu(title: "Appearance")
+            appearanceMenu.autoenablesItems = true
+            for preference in AppearancePreference.allCases {
+                appearanceMenu.addItem(
+                    makeCommandItem(preference.commandId, titleOverride: preference.displayName)
+                )
+            }
+            appearanceItem.submenu = appearanceMenu
+            viewMenu.addItem(appearanceItem)
         }
 
         appendSubmenu("Navigate") { navigateMenu in

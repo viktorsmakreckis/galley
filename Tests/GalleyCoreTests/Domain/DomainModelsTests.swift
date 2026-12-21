@@ -149,6 +149,9 @@ final class DomainModelsTests: XCTestCase {
             .copyPathAndHeadingReference,
             .toggleOutline,
             .toggleViewMode,
+            .setAppearanceSystem,
+            .setAppearanceLight,
+            .setAppearanceDark,
             .selectWorkspace1,
             .selectWorkspace2,
             .selectWorkspace3,
@@ -175,6 +178,57 @@ final class DomainModelsTests: XCTestCase {
             let decoded = try decoder.decode(CommandId.self, from: encoder.encode(command))
             XCTAssertEqual(decoded, command)
         }
+    }
+
+    func testAppearancePreferenceMappingCodableAndSessionStoreSchemaUnchanged() throws {
+        XCTAssertEqual(AppearancePreference.allCases, [.system, .light, .dark])
+        XCTAssertEqual(AppearancePreference.defaultPreference, .system)
+
+        let cases: [(preference: AppearancePreference, displayName: String, commandId: CommandId)] = [
+            (.system, "System", .setAppearanceSystem),
+            (.light, "Light", .setAppearanceLight),
+            (.dark, "Dark", .setAppearanceDark)
+        ]
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        for entry in cases {
+            XCTAssertEqual(entry.preference.displayName, entry.displayName)
+            XCTAssertEqual(entry.preference.commandId, entry.commandId)
+            XCTAssertEqual(AppearancePreference(commandId: entry.commandId), entry.preference)
+            let decoded = try decoder.decode(
+                AppearancePreference.self,
+                from: encoder.encode(entry.preference)
+            )
+            XCTAssertEqual(decoded, entry.preference)
+        }
+
+        for command in CommandId.allCases where ![.setAppearanceSystem, .setAppearanceLight, .setAppearanceDark].contains(command) {
+            XCTAssertNil(AppearancePreference(commandId: command))
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-domain-session-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sessionURL = tempDir.appendingPathComponent("session.json")
+        let store = SessionStore(fileURL: sessionURL)
+        let wsID = try XCTUnwrap(WorkspaceID(rawValue: "ws-schema-check"))
+        let activeFile = try XCTUnwrap(PersistedActiveFile(path: "/tmp/repo/README.md", verticalScrollOffset: 42.5))
+        let workspace = try XCTUnwrap(PersistedWorkspace(id: wsID, rootPath: "/tmp/repo", activeFile: activeFile))
+        try store.save(SessionSnapshot(workspaces: [workspace], activeWorkspaceId: wsID))
+
+        let rawData = try Data(contentsOf: sessionURL)
+        let rawText = String(decoding: rawData, as: UTF8.self).lowercased()
+        XCTAssertFalse(rawText.contains("appearance"))
+        let rootObject = try XCTUnwrap(JSONSerialization.jsonObject(with: rawData) as? [String: Any])
+        XCTAssertEqual(Set(rootObject.keys), Set(["workspaces", "activeWorkspaceId"]))
+        let workspacesArray = try XCTUnwrap(rootObject["workspaces"] as? [[String: Any]])
+        XCTAssertEqual(workspacesArray.count, 1)
+        XCTAssertEqual(Set(workspacesArray[0].keys), Set(["id", "rootPath", "activeFile"]))
+        let activeFileObj = try XCTUnwrap(workspacesArray[0]["activeFile"] as? [String: Any])
+        XCTAssertEqual(Set(activeFileObj.keys), Set(["path", "verticalScrollOffset"]))
     }
 
     func testGalleySignpostsIntervalsAndExecution() {
