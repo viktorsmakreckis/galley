@@ -1006,6 +1006,26 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
         onDidDrawFragment?()
     }
 
+    internal func blockSurfaceRanges(
+        notDecoratedFor containerWidth: CGFloat,
+        in contentManager: NSTextContentManager
+    ) -> [NSRange] {
+        let docStart = contentManager.documentRange.location
+        return liveFragments.allObjects.compactMap { fragment in
+            guard fragment.decoration.blockSurface != nil,
+                  fragment.decoration.containerWidth != containerWidth
+            else {
+                return nil
+            }
+            let start = contentManager.offset(from: docStart, to: fragment.rangeInElement.location)
+            let end = contentManager.offset(from: docStart, to: fragment.rangeInElement.endLocation)
+            guard start != NSNotFound, end != NSNotFound, end > start else {
+                return nil
+            }
+            return NSRange(location: start, length: end - start)
+        }
+    }
+
     internal func offscreenActiveRanges(
         keepingUTF16Range keepRange: ClosedRange<Int>,
         in contentManager: NSTextContentManager
