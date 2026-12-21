@@ -536,10 +536,11 @@ public enum UnsavedChangesChoice: Sendable, Equatable {
     case cancel
 }
 
-/// Asks what to do with unsaved edits to the named file before another file replaces them.
+/// Asks what to do with unsaved edits before another file replaces them. `fileName` is `nil` for text
+/// that was never saved to a file, which can't be answered with `.save`.
 public typealias UnsavedChangesPrompt = @MainActor (
     _ controller: MainWindowController,
-    _ fileName: String,
+    _ fileName: String?,
     _ completion: @escaping (UnsavedChangesChoice) -> Void
 ) -> Void
 
@@ -910,21 +911,30 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
         }
 
-        guard isDocumentDirty, let openFileURL = activeFileURL else {
+        guard isDocumentDirty else {
             try load()
             return
         }
-        if CanonicalFilePath(url: openFileURL) == CanonicalFilePath(url: fileURL) {
+        if activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
             onOpened()
             return
         }
-        askAboutUnsavedChanges(self, openFileURL.lastPathComponent) { [weak self, editorController] choice in
+        askAboutUnsavedChanges(self, activeFileURL?.lastPathComponent) { [weak self, editorController] choice in
             Task { @MainActor in
                 do {
                     switch choice {
                     case .save:
                         _ = try await editorController.saveDocument()
-                        try load()
+                        guard let self, session === self.activeWorkspace else {
+                            return
+                        }
+                        // Asks again when the user typed while the file was being written.
+                        try self.loadIntoActiveWorkspace(
+                            fileURL,
+                            relativePath: relativePath,
+                            visitTimestamp: visitTimestamp,
+                            onOpened: onOpened
+                        )
                     case .discard:
                         try load()
                     case .cancel:
@@ -993,7 +1003,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private static func showUnsavedChangesSheet(
         in controller: MainWindowController,
-        fileName: String,
+        fileName: String?,
         completion: @escaping (UnsavedChangesChoice) -> Void
     ) {
         guard let window = controller.window, window.attachedSheet == nil else {
@@ -1001,20 +1011,28 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return
         }
         let alert = NSAlert()
-        alert.messageText = "Do you want to save the changes you made to “\(fileName)”?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let discard = alert.addButton(withTitle: "Don’t Save")
+        let discard: NSButton
+        let choices: [UnsavedChangesChoice]
+        if let fileName {
+            alert.messageText = "Do you want to save the changes you made to “\(fileName)”?"
+            alert.informativeText = "Your changes will be lost if you don’t save them."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            discard = alert.addButton(withTitle: "Don’t Save")
+            choices = [.save, .cancel, .discard]
+        } else {
+            alert.messageText = "Do you want to discard this text?"
+            alert.informativeText = "It was never saved to a file. Opening another file replaces it."
+            alert.addButton(withTitle: "Cancel")
+            discard = alert.addButton(withTitle: "Discard")
+            choices = [.cancel, .discard]
+        }
         discard.hasDestructiveAction = true
         discard.keyEquivalent = "d"
         discard.keyEquivalentModifierMask = .command
         alert.beginSheetModal(for: window) { response in
-            switch response {
-            case .alertFirstButtonReturn: completion(.save)
-            case .alertThirdButtonReturn: completion(.discard)
-            default: completion(.cancel)
-            }
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            completion(choices.indices.contains(index) ? choices[index] : .cancel)
         }
     }
 

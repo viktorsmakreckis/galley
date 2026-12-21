@@ -11,7 +11,7 @@ final class LinkNavigationEditorTests: XCTestCase {
         let controller: MainWindowController
         var errors: [LinkFollowError] = []
         var openedURLs: [URL] = []
-        var questions: [String] = []
+        var questions: [String?] = []
         var answer: UnsavedChangesChoice = .cancel
         var editor: GalleyEditorController { controller.editorController }
         var text: String { editor.textView.galleyTextStorage.string }
@@ -21,6 +21,7 @@ final class LinkNavigationEditorTests: XCTestCase {
             let base = FileManager.default.temporaryDirectory
                 .appendingPathComponent("galley-links-\(UUID().uuidString)", isDirectory: true)
             root = base.appendingPathComponent("work space", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             for (path, text) in files {
                 let url = root.appendingPathComponent(path).standardizedFileURL
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -242,6 +243,41 @@ final class LinkNavigationEditorTests: XCTestCase {
         try await waitUntil { browser.place == "b.md ## Two" }
         XCTAssertEqual(try browser.contents(of: "a.md"), linked["a.md"])
         XCTAssertEqual(try browser.contents(of: "b.md"), linked["b.md"])
+    }
+
+    func testTypingWhileTheFileIsBeingSavedAsksAgain() async throws {
+        let browser = try makeBrowser(linked)
+        try browser.open("a.md")
+        browser.type("edit ")
+        browser.answer = .save
+        let markSaved = browser.editor.onSyncStateChange
+        browser.editor.onSyncStateChange = { state in
+            markSaved?(state)
+            if state?.isDirty == false, browser.questions.count == 1 {
+                browser.answer = .cancel
+                browser.type("more ")
+            }
+        }
+        browser.follow("[b]")
+        try await waitUntil { browser.questions.count == 2 }
+        XCTAssertEqual(browser.text, "more edit " + linked["a.md"]!)
+        XCTAssertEqual(browser.controller.activeFileURL?.lastPathComponent, "a.md")
+        XCTAssertEqual(try browser.contents(of: "a.md"), "edit " + linked["a.md"]!)
+    }
+
+    func testTextThatWasNeverSavedIsNotReplacedWithoutAsking() async throws {
+        let browser = try makeBrowser([:])
+        XCTAssertNil(browser.controller.activeFileURL)
+        browser.type("[b](b.md#two) typed before any file was open")
+        try Data(linked["b.md"]!.utf8).write(to: browser.root.appendingPathComponent("b.md"))
+        browser.follow("[b]")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(browser.questions, [nil])
+        XCTAssertEqual(browser.text, "[b](b.md#two) typed before any file was open")
+
+        browser.answer = .discard
+        browser.follow("[b]")
+        try await waitUntil { browser.place == "b.md ## Two" }
     }
 
     func testAFailedSaveKeepsTheEditsOnScreen() async throws {
