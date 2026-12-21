@@ -46,7 +46,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
     private static let fileNameFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
     private static let directoryFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
     private static let directoryHighlightFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
-    private static let badgeFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    private static let recencyFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
     private static let baseNameAttrs: [NSAttributedString.Key: Any] = [
         .font: fileNameFont,
@@ -72,13 +72,9 @@ private final class QuickSwitcherCellView: NSTableCellView {
         .font: directoryHighlightFont,
         .foregroundColor: PanelPalette.highlightAmber
     ]
-    private static let badgeAmberAttrs: [NSAttributedString.Key: Any] = [
-        .font: badgeFont,
-        .foregroundColor: PanelPalette.amberPillText
-    ]
-    private static let badgeNeutralAttrs: [NSAttributedString.Key: Any] = [
-        .font: badgeFont,
-        .foregroundColor: PanelPalette.neutralPillText
+    private static let recencyAttrs: [NSAttributedString.Key: Any] = [
+        .font: recencyFont,
+        .foregroundColor: PanelPalette.mutedText
     ]
     private static let ellipsisFileLine: CTLine = CTLineCreateWithAttributedString(
         NSAttributedString(string: "…", attributes: baseNameAttrs)
@@ -91,12 +87,9 @@ private final class QuickSwitcherCellView: NSTableCellView {
     private var glyphColor: NSColor = ChromePalette.dimText
     private var fileNameLine: CTLine?
     private var directoryLine: CTLine?
-    private var badgeLine: CTLine?
-    private var badgeWidth: CGFloat = 0
-    private var badgeFillColor: NSColor = PanelPalette.neutralPillFill
-    private var badgeBorderColor: NSColor = PanelPalette.neutralPillBorder
-    private var lastBadgeText: String = ""
-    private var lastBadgeAmber: Bool = false
+    private var recencyLine: CTLine?
+    private var recencyWidth: CGFloat = 0
+    private var lastRecencyText: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -117,7 +110,6 @@ private final class QuickSwitcherCellView: NSTableCellView {
     func configure(
         rowModel: QuickSwitcherRowModel,
         rowIndex: Int,
-        query: String,
         now: TimeInterval,
         isSelected: Bool
     ) {
@@ -159,34 +151,24 @@ private final class QuickSwitcherCellView: NSTableCellView {
         }
         directoryLine = CTLineCreateWithAttributedString(dirAttr)
 
-        let badgeText = rowModel.badgeText(query: query, now: now)
-        let isAmberBadge: Bool
-        if rowModel.visitCount > 0 {
-            isAmberBadge = isSelected || rowModel.rankPosition == 1
-        } else if query.contains(where: { !$0.isWhitespace }) && rowModel.rankPosition == 1 {
-            isAmberBadge = true
-        } else {
-            isAmberBadge = false
-        }
-
-        if badgeLine == nil || lastBadgeText != badgeText || lastBadgeAmber != isAmberBadge {
-            lastBadgeText = badgeText
-            lastBadgeAmber = isAmberBadge
-            let badgeAttr = NSAttributedString(
-                string: badgeText,
-                attributes: isAmberBadge ? Self.badgeAmberAttrs : Self.badgeNeutralAttrs
-            )
-            let line = CTLineCreateWithAttributedString(badgeAttr)
-            badgeLine = line
-            badgeWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))) + 18
-            badgeFillColor = isAmberBadge ? PanelPalette.amberPillFill : PanelPalette.neutralPillFill
-            badgeBorderColor = isAmberBadge ? PanelPalette.amberPillBorder : PanelPalette.neutralPillBorder
+        let recencyText = rowModel.recencyLabelText(now: now)
+        if lastRecencyText != recencyText {
+            lastRecencyText = recencyText
+            if let recencyText {
+                let recencyAttr = NSAttributedString(string: recencyText, attributes: Self.recencyAttrs)
+                let line = CTLineCreateWithAttributedString(recencyAttr)
+                recencyLine = line
+                recencyWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+            } else {
+                recencyLine = nil
+                recencyWidth = 0
+            }
         }
 
         setAccessibilityIdentifier("galley.panel.quickSwitcher.row.\(rowIndex)")
         setAccessibilityTitle(rowModel.fileName)
         setAccessibilityValue(rowModel.relativePath)
-        setAccessibilityHelp(badgeText)
+        setAccessibilityHelp(recencyText)
         needsDisplay = true
     }
 
@@ -196,8 +178,15 @@ private final class QuickSwitcherCellView: NSTableCellView {
         }
         context.saveGState()
         drawFileGlyph(in: context)
-        let pillRect = drawBadgePill(in: context)
-        drawTextLines(in: context, maxTextWidth: max(40, pillRect.minX - 60))
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let maxTextWidth: CGFloat
+        if let recencyLine, recencyWidth > 0 {
+            let recencyX = drawRecencyLabel(recencyLine, width: recencyWidth, in: context)
+            maxTextWidth = max(40, recencyX - 60)
+        } else {
+            maxTextWidth = max(40, bounds.width - 26 - 48)
+        }
+        drawTextLines(in: context, maxTextWidth: maxTextWidth)
         context.restoreGState()
     }
 
@@ -232,38 +221,16 @@ private final class QuickSwitcherCellView: NSTableCellView {
         context.strokePath()
     }
 
-    private func drawBadgePill(in context: CGContext) -> CGRect {
-        let pillHeight: CGFloat = 22
-        let pillRightInset: CGFloat = 26
-        let pillWidth = max(44, badgeWidth)
-        let pillX = max(120, bounds.width - pillRightInset - pillWidth)
-        let pillY = floor((bounds.height - pillHeight) * 0.5)
-        let pillRect = CGRect(x: pillX, y: pillY, width: pillWidth, height: pillHeight)
-        let pillPath = CGPath(
-            roundedRect: pillRect.insetBy(dx: 0.5, dy: 0.5),
-            cornerWidth: pillHeight * 0.5,
-            cornerHeight: pillHeight * 0.5,
-            transform: nil
-        )
-        context.setFillColor(badgeFillColor.cgColor)
-        context.addPath(pillPath)
-        context.fillPath()
-        context.setStrokeColor(badgeBorderColor.cgColor)
-        context.setLineWidth(1.0)
-        context.addPath(pillPath)
-        context.strokePath()
-
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        if let badgeLine {
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            let textWidth = CGFloat(CTLineGetTypographicBounds(badgeLine, &ascent, &descent, nil))
-            let bx = pillRect.minX + (pillRect.width - textWidth) * 0.5
-            let by = pillRect.minY + (pillRect.height + ascent - descent) * 0.5
-            context.textPosition = CGPoint(x: round(bx * 2) * 0.5, y: round(by * 2) * 0.5)
-            CTLineDraw(badgeLine, context)
-        }
-        return pillRect
+    private func drawRecencyLabel(_ line: CTLine, width: CGFloat, in context: CGContext) -> CGFloat {
+        let rightInset: CGFloat = 26
+        let drawX = max(120, bounds.width - rightInset - width)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let baselineY = (bounds.height + ascent - descent) * 0.5
+        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+        CTLineDraw(line, context)
+        return drawX
     }
 
     private func drawTextLines(in context: CGContext, maxTextWidth: CGFloat) {
@@ -319,7 +286,6 @@ private final class QuickSwitcherContentView: NSView {
 
     let searchIconView = NSImageView(frame: .zero)
     let searchField: PanelSearchTextField
-    let shortcutPill: PanelBadgePillView
     let telemetryLabel = NSTextField(labelWithString: "0.00 ms · 0")
     let topDivider = NSView(frame: .zero)
     let scrollView = NSScrollView(frame: .zero)
@@ -327,19 +293,12 @@ private final class QuickSwitcherContentView: NSView {
     let emptyLabel = NSTextField(labelWithString: "No matching files")
     let bottomDivider = NSView(frame: .zero)
     let footerLeftLabel = NSTextField(labelWithString: "↑↓ Navigate   ↵ Open   ⎋ Dismiss")
-    let footerRightLabel = NSTextField(labelWithString: "2-Stage DP · 72h Frecency")
+    let footerRightLabel = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
         self.searchField = PanelSearchTextField(
             placeholder: "Search files...",
             font: NSFont.monospacedSystemFont(ofSize: 15.5, weight: .medium)
-        )
-        self.shortcutPill = PanelBadgePillView(
-            text: "⌘T Quick Switcher",
-            style: .blue,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            horizontalPadding: 9,
-            verticalPadding: 3
         )
         let table = NSTableView(frame: .zero)
         table.headerView = nil
@@ -407,7 +366,6 @@ private final class QuickSwitcherContentView: NSView {
 
         addSubview(searchIconView)
         addSubview(searchField)
-        addSubview(shortcutPill)
         addSubview(telemetryLabel)
         addSubview(topDivider)
         addSubview(scrollView)
@@ -449,20 +407,12 @@ private final class QuickSwitcherContentView: NSView {
             height: telemetryHeight
         )
 
-        let pillSize = shortcutPill.preferredSize()
-        shortcutPill.frame = NSRect(
-            x: telemetryLabel.frame.minX - 12 - pillSize.width,
-            y: floor((Self.searchBarHeight - pillSize.height) * 0.5),
-            width: pillSize.width,
-            height: pillSize.height
-        )
-
         let fieldX = searchIconView.frame.maxX + 10
         let fieldHeight: CGFloat = 24
         searchField.frame = NSRect(
             x: fieldX,
             y: floor((Self.searchBarHeight - fieldHeight) * 0.5),
-            width: max(80, shortcutPill.frame.minX - fieldX - 12),
+            width: max(80, telemetryLabel.frame.minX - fieldX - 12),
             height: fieldHeight
         )
 
@@ -472,8 +422,8 @@ private final class QuickSwitcherContentView: NSView {
         bottomDivider.frame = NSRect(x: 0, y: footerY - 1, width: width, height: 1)
 
         footerRightLabel.sizeToFit()
-        let rightWidth = max(190, ceil(footerRightLabel.frame.width))
-        let rightHeight = ceil(footerRightLabel.frame.height)
+        let rightWidth = max(140, ceil(footerRightLabel.frame.width))
+        let rightHeight = max(14, ceil(footerRightLabel.frame.height))
         footerRightLabel.frame = NSRect(
             x: width - 18 - rightWidth,
             y: footerY + floor((Self.footerHeight - rightHeight) * 0.5),
@@ -562,12 +512,12 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         contentView.telemetryLabel.stringValue
     }
 
-    public var shortcutPillText: String {
-        contentView.shortcutPill.displayText
+    public var footerMatchSummaryText: String {
+        contentView.footerRightLabel.stringValue
     }
 
-    public var footerAlgorithmText: String {
-        contentView.footerRightLabel.stringValue
+    public var footerHintsText: String {
+        contentView.footerLeftLabel.stringValue
     }
 
     private let backdropView: PanelBackdropView
@@ -575,7 +525,7 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
     private var searchSource: SearchSource = .none
     public private(set) var lastQueryTimestamp: TimeInterval = Date().timeIntervalSinceReferenceDate
     private var isProgrammaticQueryUpdate = false
-    private var lastFooterUsedParallel: Bool?
+    private var lastFooterMatchSummary: String = ""
     private var hasInitializedTableRows = false
 
     public init(searchStore: WorkspaceFuzzySearchStore) {
@@ -625,20 +575,7 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         }
     }
 
-    public func configureShortcutBadge(chord: KeyChord?) {
-        let text: String
-        if let chord {
-            text = "\(chord.displayString) Quick Switcher"
-        } else {
-            text = "Quick Switcher"
-        }
-        contentView.shortcutPill.configure(
-            text: text,
-            style: .blue,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold)
-        )
-        contentView.needsLayout = true
-    }
+    public func configureShortcutBadge(chord: KeyChord?) {}
 
     public func configureSearchSource(_ source: SearchSource) {
         self.searchSource = source
@@ -720,11 +657,10 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         currentSnapshot = snapshot
         contentView.telemetryLabel.stringValue = snapshot.telemetryText
 
-        if lastFooterUsedParallel != snapshot.usedParallelExecution {
-            lastFooterUsedParallel = snapshot.usedParallelExecution
-            contentView.footerRightLabel.stringValue = snapshot.usedParallelExecution
-                ? "4-Core DP · 72h Frecency"
-                : "2-Stage DP · 72h Frecency"
+        let matchSummary = snapshot.matchSummaryText
+        if lastFooterMatchSummary != matchSummary {
+            lastFooterMatchSummary = matchSummary
+            contentView.footerRightLabel.stringValue = matchSummary
         }
 
         let isEmpty = snapshot.rows.isEmpty
@@ -786,7 +722,6 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
                     cell.configure(
                         rowModel: model,
                         rowIndex: row,
-                        query: snapshot.query,
                         now: now,
                         isSelected: row == 0
                     )
@@ -806,7 +741,6 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
                         cell.configure(
                             rowModel: snapshot.rows[row],
                             rowIndex: row,
-                            query: snapshot.query,
                             now: now,
                             isSelected: row == 0
                         )
@@ -890,7 +824,6 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         cell.configure(
             rowModel: currentSnapshot.rows[row],
             rowIndex: row,
-            query: currentSnapshot.query,
             now: lastQueryTimestamp,
             isSelected: row == selectedRowIndex
         )
@@ -939,7 +872,6 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
             cell.configure(
                 rowModel: model,
                 rowIndex: row,
-                query: currentSnapshot.query,
                 now: lastQueryTimestamp,
                 isSelected: row == selectedRowIndex
             )

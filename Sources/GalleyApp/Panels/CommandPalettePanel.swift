@@ -221,44 +221,23 @@ private final class CommandPaletteCellView: NSTableCellView {
 @MainActor
 private final class CommandPaletteContentView: NSView {
     static let searchBarHeight: CGFloat = 54
-    static let subheaderHeight: CGFloat = 32
     static let footerHeight: CGFloat = 34
-    static let listTopPadding: CGFloat = 4
-    static let listBottomPadding: CGFloat = 8
+    static let listVerticalPadding: CGFloat = 8
 
     let chevronLabel = NSTextField(labelWithString: ">")
     let searchField: PanelSearchTextField
-    let focusBadgePill: PanelBadgePillView
     let topDivider = NSView(frame: .zero)
-    let subheaderLabel = NSTextField(labelWithString: "")
-    let shortcutPill: PanelBadgePillView
     let scrollView = NSScrollView(frame: .zero)
     let tableView: NSTableView
     let emptyLabel = NSTextField(labelWithString: "No matching commands")
     let bottomDivider = NSView(frame: .zero)
-    let footerLeftLabel = NSTextField(
-        labelWithString: "Validated via NSUserInterfaceValidations · 100% NSMenu parity"
-    )
-    let footerStatusLabel = NSTextField(labelWithString: "0/0 Enabled")
+    let footerLeftLabel = NSTextField(labelWithString: "↑↓ Navigate   ↵ Run   ⎋ Dismiss")
+    let footerStatusLabel = NSTextField(labelWithString: "0 matches")
 
     override init(frame frameRect: NSRect) {
         self.searchField = PanelSearchTextField(
             placeholder: "Type a command...",
             font: NSFont.systemFont(ofSize: 15.5, weight: .regular)
-        )
-        self.focusBadgePill = PanelBadgePillView(
-            text: "Focus: Empty Workspace",
-            style: .green,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            horizontalPadding: 10,
-            verticalPadding: 3
-        )
-        self.shortcutPill = PanelBadgePillView(
-            text: "⇧⌘P Command Palette",
-            style: .blue,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            horizontalPadding: 9,
-            verticalPadding: 3
         )
 
         let table = NSTableView(frame: .zero)
@@ -286,15 +265,6 @@ private final class CommandPaletteContentView: NSView {
         topDivider.wantsLayer = true
         topDivider.layer?.backgroundColor = PanelPalette.divider.cgColor
 
-        subheaderLabel.attributedStringValue = NSAttributedString(
-            string: "RESPONDER-VALIDATED ACTIONS",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: PanelPalette.mutedText,
-                .kern: 0.7
-            ]
-        )
-
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
@@ -315,22 +285,18 @@ private final class CommandPaletteContentView: NSView {
         footerLeftLabel.textColor = PanelPalette.mutedText
         footerLeftLabel.lineBreakMode = .byTruncatingTail
 
-        footerStatusLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
-        footerStatusLabel.textColor = PanelPalette.focusBadgeText
+        footerStatusLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        footerStatusLabel.textColor = PanelPalette.mutedText
         footerStatusLabel.alignment = .right
         footerStatusLabel.lineBreakMode = .byClipping
 
         searchField.setAccessibilityIdentifier("galley.panel.commandPalette.searchField")
-        focusBadgePill.setAccessibilityIdentifier("galley.panel.commandPalette.focusBadge")
         footerStatusLabel.setAccessibilityIdentifier("galley.panel.commandPalette.footerStatus")
         tableView.setAccessibilityIdentifier("galley.panel.commandPalette.table")
 
         addSubview(chevronLabel)
         addSubview(searchField)
-        addSubview(focusBadgePill)
         addSubview(topDivider)
-        addSubview(subheaderLabel)
-        addSubview(shortcutPill)
         addSubview(scrollView)
         addSubview(emptyLabel)
         addSubview(bottomDivider)
@@ -362,44 +328,18 @@ private final class CommandPaletteContentView: NSView {
             height: chevronHeight
         )
 
-        let focusPillSize = focusBadgePill.preferredSize()
-        focusBadgePill.frame = NSRect(
-            x: width - 18 - focusPillSize.width,
-            y: floor((Self.searchBarHeight - focusPillSize.height) * 0.5),
-            width: focusPillSize.width,
-            height: focusPillSize.height
-        )
-
         let fieldX = chevronLabel.frame.maxX + 8
         let fieldHeight: CGFloat = 24
         searchField.frame = NSRect(
             x: fieldX,
             y: floor((Self.searchBarHeight - fieldHeight) * 0.5),
-            width: max(80, focusBadgePill.frame.minX - fieldX - 12),
+            width: max(80, width - 18 - fieldX),
             height: fieldHeight
         )
 
         topDivider.frame = NSRect(x: 0, y: Self.searchBarHeight, width: width, height: 1)
 
-        let subheaderY = Self.searchBarHeight + 1
-        let shortcutSize = shortcutPill.preferredSize()
-        shortcutPill.frame = NSRect(
-            x: width - 18 - shortcutSize.width,
-            y: subheaderY + floor((Self.subheaderHeight - shortcutSize.height) * 0.5),
-            width: shortcutSize.width,
-            height: shortcutSize.height
-        )
-
-        subheaderLabel.sizeToFit()
-        let subheaderTextHeight = ceil(subheaderLabel.frame.height)
-        subheaderLabel.frame = NSRect(
-            x: 18,
-            y: subheaderY + floor((Self.subheaderHeight - subheaderTextHeight) * 0.5),
-            width: max(40, shortcutPill.frame.minX - 30),
-            height: subheaderTextHeight
-        )
-
-        let footerY = max(subheaderY + Self.subheaderHeight + 2, height - Self.footerHeight)
+        let footerY = max(Self.searchBarHeight + 2, height - Self.footerHeight)
         bottomDivider.frame = NSRect(x: 0, y: footerY - 1, width: width, height: 1)
 
         footerStatusLabel.sizeToFit()
@@ -421,8 +361,8 @@ private final class CommandPaletteContentView: NSView {
             height: leftHeight
         )
 
-        let listTop = subheaderY + Self.subheaderHeight + Self.listTopPadding
-        let listBottom = max(listTop, footerY - 1 - Self.listBottomPadding)
+        let listTop = Self.searchBarHeight + 1 + Self.listVerticalPadding
+        let listBottom = max(listTop, footerY - 1 - Self.listVerticalPadding)
         scrollView.frame = NSRect(
             x: 0,
             y: listTop,
@@ -470,12 +410,8 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
         contentView.searchField
     }
 
-    public var focusBadgeText: String {
-        contentView.focusBadgePill.displayText
-    }
-
-    public var shortcutPillText: String {
-        contentView.shortcutPill.displayText
+    public var footerHintsText: String {
+        contentView.footerLeftLabel.stringValue
     }
 
     public var footerStatusText: String {
@@ -490,7 +426,6 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
     public override init() {
         self.validationSnapshot = CommandPaletteValidationSnapshot(
             focusContext: .emptyWorkspace,
-            focusBadge: .emptyWorkspace,
             items: []
         )
 
@@ -565,27 +500,6 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
 
     public func applyValidationSnapshot(_ snapshot: CommandPaletteValidationSnapshot) {
         validationSnapshot = snapshot
-        contentView.focusBadgePill.configure(
-            text: snapshot.focusBadge.displayText,
-            style: .green,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold)
-        )
-
-        let paletteChord = snapshot.row(for: .openCommandPalette)?.descriptor.effectiveChord
-        let pillText: String
-        if let paletteChord {
-            pillText = "\(paletteChord.displayString) Command Palette"
-        } else {
-            pillText = "Command Palette"
-        }
-        contentView.shortcutPill.configure(
-            text: pillText,
-            style: .blue,
-            font: NSFont.systemFont(ofSize: 11, weight: .semibold)
-        )
-
-        contentView.footerStatusLabel.stringValue = "\(snapshot.enabledCount)/\(snapshot.totalCount) Enabled"
-        contentView.needsLayout = true
         applyFilteredRows(for: currentQuery)
     }
 
@@ -734,6 +648,19 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
             contentView.scrollView.isHidden = isEmpty
         }
 
+        if isEmpty {
+            contentView.footerStatusLabel.stringValue = "0 matches"
+        } else {
+            let visibleEnabled = filteredRows.reduce(into: 0) { count, row in
+                if row.isEnabled {
+                    count += 1
+                }
+            }
+            contentView.footerStatusLabel.stringValue = visibleEnabled == 1
+                ? "1 command"
+                : "\(visibleEnabled) commands"
+        }
+
         contentView.tableView.reloadData()
 
         if let firstEnabled = filteredRows.firstIndex(where: \.isEnabled) {
@@ -750,6 +677,7 @@ public final class CommandPalettePanel: NSObject, NSTableViewDataSource, NSTable
             contentView.tableView.deselectAll(nil)
         }
 
+        contentView.needsLayout = true
         contentView.layoutSubtreeIfNeeded()
         CATransaction.commit()
     }

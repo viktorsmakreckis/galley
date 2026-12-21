@@ -138,12 +138,72 @@ final class PanelsTests: XCTestCase {
         return (paths, queries)
     }
 
+    private func collectViewHierarchyStrings(
+        in root: NSView,
+        excludingSubtreeOf excludedView: NSView? = nil
+    ) -> [String] {
+        var strings: [String] = []
+        func visit(_ view: NSView) {
+            if let excludedView, view === excludedView {
+                return
+            }
+            if let textField = view as? NSTextField {
+                if !textField.stringValue.isEmpty {
+                    strings.append(textField.stringValue)
+                }
+                if !textField.attributedStringValue.string.isEmpty {
+                    strings.append(textField.attributedStringValue.string)
+                }
+            }
+            if let pill = view as? PanelBadgePillView, !pill.displayText.isEmpty {
+                strings.append(pill.displayText)
+            }
+            if let label = view.accessibilityLabel(), !label.isEmpty {
+                strings.append(label)
+            }
+            if let title = view.accessibilityTitle(), !title.isEmpty {
+                strings.append(title)
+            }
+            if let value = view.accessibilityValue() as? String, !value.isEmpty {
+                strings.append(value)
+            }
+            if let help = view.accessibilityHelp(), !help.isEmpty {
+                strings.append(help)
+            }
+            for child in view.subviews {
+                visit(child)
+            }
+        }
+        visit(root)
+        return strings
+    }
+
+    private func collectViews<T: NSView>(
+        ofType type: T.Type,
+        in root: NSView,
+        excludingSubtreeOf excludedView: NSView? = nil
+    ) -> [T] {
+        var matched: [T] = []
+        func visit(_ view: NSView) {
+            if let excludedView, view === excludedView {
+                return
+            }
+            if let typed = view as? T {
+                matched.append(typed)
+            }
+            for child in view.subviews {
+                visit(child)
+            }
+        }
+        visit(root)
+        return matched
+    }
+
     private func assertFullMenuParity(
         label: String,
         controller: MainWindowController,
         coordinator: GalleyInputCoordinator,
         expectedFocus: FocusContext,
-        expectedBadge: CommandPaletteFocusBadge,
         evaluatePaletteContext: Bool = false,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -159,18 +219,11 @@ final class PanelsTests: XCTestCase {
         let snapshot = palettePanel.validationSnapshot
 
         XCTAssertEqual(snapshot.focusContext, expectedFocus, "\(label): focusContext", file: file, line: line)
-        XCTAssertEqual(snapshot.focusBadge, expectedBadge, "\(label): focusBadge", file: file, line: line)
-        XCTAssertEqual(
-            palettePanel.focusBadgeText,
-            expectedBadge.displayText,
-            "\(label): badge UI text",
-            file: file,
-            line: line
-        )
         XCTAssertEqual(snapshot.totalCount, CommandId.allCases.count, file: file, line: line)
+        let expectedFooter = snapshot.enabledCount == 1 ? "1 command" : "\(snapshot.enabledCount) commands"
         XCTAssertEqual(
             palettePanel.footerStatusText,
-            "\(snapshot.enabledCount)/\(snapshot.totalCount) Enabled",
+            expectedFooter,
             file: file,
             line: line
         )
@@ -317,8 +370,7 @@ final class PanelsTests: XCTestCase {
             label: "EmptyWorkspace",
             controller: controller,
             coordinator: coordinator,
-            expectedFocus: .emptyWorkspace,
-            expectedBadge: .emptyWorkspace
+            expectedFocus: .emptyWorkspace
         )
         XCTAssertEqual(emptySnapshot.enabledCount, 3)
         XCTAssertFalse(controller.validateUserInterfaceItem(try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .toggleViewMode))))
@@ -344,8 +396,7 @@ final class PanelsTests: XCTestCase {
             label: "EditorWithSelection",
             controller: controller,
             coordinator: coordinator,
-            expectedFocus: .editor,
-            expectedBadge: .editor(hasSelection: true, hasMarkedText: false)
+            expectedFocus: .editor
         )
         XCTAssertTrue(editorSelectionSnapshot.isEnabled(.copyMarkdown))
         XCTAssertTrue(editorSelectionSnapshot.isEnabled(.copyRenderedRichText))
@@ -367,8 +418,7 @@ final class PanelsTests: XCTestCase {
             label: "EditorNoSelectionConflict",
             controller: controller,
             coordinator: coordinator,
-            expectedFocus: .editor,
-            expectedBadge: .editor(hasSelection: false, hasMarkedText: false)
+            expectedFocus: .editor
         )
         XCTAssertEqual(editorConflictSnapshot.row(for: .copyMarkdown)?.disabledReason, "Disabled · no selection")
         XCTAssertEqual(editorConflictSnapshot.row(for: .copyRenderedRichText)?.disabledReason, "Disabled · no selection")
@@ -390,8 +440,7 @@ final class PanelsTests: XCTestCase {
             label: "Outline",
             controller: controller,
             coordinator: coordinator,
-            expectedFocus: .outline,
-            expectedBadge: .outline
+            expectedFocus: .outline
         )
         XCTAssertEqual(outlineSnapshot.row(for: .copyMarkdown)?.disabledReason, "Disabled · outline focus")
         XCTAssertTrue(outlineSnapshot.isEnabled(.saveDocument))
@@ -409,7 +458,6 @@ final class PanelsTests: XCTestCase {
             controller: controller,
             coordinator: coordinator,
             expectedFocus: .palette,
-            expectedBadge: .palette,
             evaluatePaletteContext: true
         )
         XCTAssertEqual(paletteSnapshot.enabledCount, 2)
@@ -436,8 +484,7 @@ final class PanelsTests: XCTestCase {
             label: "EditorIME",
             controller: controller,
             coordinator: coordinator,
-            expectedFocus: .editor,
-            expectedBadge: .editor(hasSelection: false, hasMarkedText: true)
+            expectedFocus: .editor
         )
         XCTAssertEqual(imeSnapshot.row(for: .saveDocument)?.disabledReason, "Disabled · IME active")
         textView.unmarkText()
@@ -580,6 +627,9 @@ final class PanelsTests: XCTestCase {
         XCTAssertEqual(initialSnap.rows.count, 3)
         XCTAssertEqual(initialSnap.rows[0].relativePath, "README.md")
         XCTAssertEqual(initialSnap.rows[0].visitCount, 0)
+        XCTAssertNil(initialSnap.rows[0].recencyLabelText(now: t0))
+        let unvisitedCell0 = switcher.tableView.view(atColumn: 0, row: 0, makeIfNecessary: false)
+        XCTAssertNil(unvisitedCell0?.accessibilityHelp())
 
         let pkgIndex = try XCTUnwrap(initialSnap.rows.firstIndex(where: { $0.relativePath == "packages/editor/README.md" }))
         for _ in 0..<pkgIndex {
@@ -599,14 +649,26 @@ final class PanelsTests: XCTestCase {
         XCTAssertEqual(promotedSnap.rows.first?.visitCount, 1)
         XCTAssertEqual(promotedSnap.rows.first?.isFrecencyPromoted, true)
         XCTAssertEqual(
-            promotedSnap.rows.first?.badgeText(query: "readme", now: t1),
-            "★ 1 visit · 10m ago"
+            promotedSnap.rows.first?.recencyLabelText(now: t1),
+            "10m ago"
         )
         let cell0 = switcher.tableView.view(atColumn: 0, row: 0, makeIfNecessary: false)
         XCTAssertEqual(cell0?.accessibilityIdentifier(), "galley.panel.quickSwitcher.row.0")
         XCTAssertEqual(cell0?.accessibilityTitle(), "README.md")
         XCTAssertEqual(cell0?.accessibilityValue() as? String, "packages/editor/README.md")
-        XCTAssertEqual(cell0?.accessibilityHelp(), "★ 1 visit · 10m ago")
+        XCTAssertEqual(cell0?.accessibilityHelp(), "10m ago")
+        let unvisitedRow1 = switcher.tableView.view(atColumn: 0, row: 1, makeIfNecessary: false)
+        XCTAssertNil(unvisitedRow1?.accessibilityHelp())
+        panelCoordinator.dismissActivePanel(restoreFocus: true)
+
+        panelCoordinator.recordFileVisit(relativePath: "packages/editor/README.md", workspaceId: session.id, at: t0)
+        panelCoordinator.recordFileVisit(relativePath: "packages/editor/README.md", workspaceId: session.id, at: t0)
+        panelCoordinator.presentQuickSwitcher(now: t1)
+        let multiVisitSnap = switcher.updateQuery("readme", now: t1)
+        XCTAssertEqual(multiVisitSnap.rows.first?.visitCount, 3)
+        XCTAssertEqual(multiVisitSnap.rows.first?.recencyLabelText(now: t1), "3× · 10m ago")
+        let multiVisitCell0 = switcher.tableView.view(atColumn: 0, row: 0, makeIfNecessary: false)
+        XCTAssertEqual(multiVisitCell0?.accessibilityHelp(), "3× · 10m ago")
         panelCoordinator.dismissActivePanel(restoreFocus: true)
 
         _ = try controller.saveSession()
@@ -629,7 +691,7 @@ final class PanelsTests: XCTestCase {
         XCTAssertFalse(panelCoordinator.searchStore.hasCachedIndex(for: session.id))
         XCTAssertEqual(
             panelCoordinator.searchStore.visitMetadata(for: session.id)["packages/editor/README.md"]?.visitCount,
-            1
+            3
         )
 
         _ = try controller.closeWorkspace(id: session.id)
@@ -822,12 +884,11 @@ final class PanelsTests: XCTestCase {
 
         let panelCoordinator = controller.panelCoordinator
         panelCoordinator.presentQuickSwitcher()
-        XCTAssertEqual(panelCoordinator.quickSwitcherPanel.shortcutPillText, "⌘K Quick Switcher")
         panelCoordinator.dismissActivePanel(restoreFocus: true)
 
         panelCoordinator.presentCommandPalette()
         let palette = panelCoordinator.commandPalettePanel
-        XCTAssertEqual(palette.shortcutPillText, "⇧⌘L Command Palette")
+        XCTAssertEqual(palette.keycapLabels(for: .openCommandPalette), ["⇧", "⌘", "L"])
         XCTAssertEqual(palette.keycapLabels(for: .toggleViewMode), ["⇧", "⌘", "K"])
         XCTAssertEqual(palette.keycapLabels(for: .openQuickSwitcher), ["⌘", "K"])
         panelCoordinator.dismissActivePanel(restoreFocus: true)
@@ -941,5 +1002,269 @@ final class PanelsTests: XCTestCase {
             "Disabled · requires 4 workspaces"
         )
         panelCoordinator.dismissActivePanel(restoreFocus: true)
+    }
+
+    func testQuickSwitcherCopyCleanupRecencyLabelsAndMatchSummary() throws {
+        let now: TimeInterval = 1_700_000_000.0
+        let tenMinAgo = now - 600.0
+
+        func makeRow(visitCount: Int, lastVisitedAt: TimeInterval?) -> QuickSwitcherRowModel {
+            QuickSwitcherRowModel(
+                pathIndex: 0,
+                relativePath: "docs/guide.md",
+                fileName: "guide.md",
+                directoryDisplay: "docs/",
+                score: 100,
+                fuzzyScore: 100,
+                frecencyScore: visitCount > 0 ? 10 : 0,
+                highlightByteOffsets: [],
+                basenameByteOffset: 5,
+                visitCount: visitCount,
+                lastVisitedAt: lastVisitedAt,
+                rankPosition: 1
+            )
+        }
+
+        XCTAssertNil(makeRow(visitCount: 0, lastVisitedAt: nil).recencyLabelText(now: now))
+        XCTAssertEqual(makeRow(visitCount: 1, lastVisitedAt: tenMinAgo).recencyLabelText(now: now), "10m ago")
+        XCTAssertEqual(makeRow(visitCount: 1, lastVisitedAt: nil).recencyLabelText(now: now), "1×")
+        XCTAssertEqual(makeRow(visitCount: 3, lastVisitedAt: tenMinAgo).recencyLabelText(now: now), "3× · 10m ago")
+        XCTAssertEqual(makeRow(visitCount: 3, lastVisitedAt: nil).recencyLabelText(now: now), "3×")
+
+        let sampleRow = makeRow(visitCount: 0, lastVisitedAt: nil)
+        XCTAssertEqual(
+            QuickSwitcherQuerySnapshot(
+                query: "",
+                rows: [sampleRow],
+                totalIndexedPaths: 35_000,
+                elapsedMilliseconds: 0.4,
+                usedParallelExecution: false,
+                stage1SurvivorCount: 35_000
+            ).matchSummaryText,
+            ""
+        )
+        XCTAssertEqual(
+            QuickSwitcherQuerySnapshot(
+                query: "   ",
+                rows: [sampleRow],
+                totalIndexedPaths: 35_000,
+                elapsedMilliseconds: 0.4,
+                usedParallelExecution: false,
+                stage1SurvivorCount: 35_000
+            ).matchSummaryText,
+            ""
+        )
+        XCTAssertEqual(
+            QuickSwitcherQuerySnapshot(
+                query: "missing",
+                rows: [],
+                totalIndexedPaths: 35_000,
+                elapsedMilliseconds: 0.4,
+                usedParallelExecution: true,
+                stage1SurvivorCount: 0
+            ).matchSummaryText,
+            "0 matches"
+        )
+        XCTAssertEqual(
+            QuickSwitcherQuerySnapshot(
+                query: "guide",
+                rows: [sampleRow],
+                totalIndexedPaths: 35_000,
+                elapsedMilliseconds: 0.4,
+                usedParallelExecution: false,
+                stage1SurvivorCount: 1
+            ).matchSummaryText,
+            "1 match"
+        )
+        XCTAssertEqual(
+            QuickSwitcherQuerySnapshot(
+                query: "md",
+                rows: [sampleRow],
+                totalIndexedPaths: 35_000,
+                elapsedMilliseconds: 0.4,
+                usedParallelExecution: true,
+                stage1SurvivorCount: 1_240
+            ).matchSummaryText,
+            "1,240 matches"
+        )
+
+        var paths: [String] = []
+        paths.reserveCapacity(35_000)
+        paths.append("docs/unique_single_target.md")
+        paths.append("docs/visited_once.md")
+        paths.append("docs/visited_thrice.md")
+        for i in 3..<35_000 {
+            paths.append("packages/pkg\(i % 50)/file_\(i).md")
+        }
+
+        var frecency = FrecencyTracker()
+        frecency.recordVisits(path: "docs/visited_once.md", count: 1, at: tenMinAgo)
+        frecency.recordVisits(path: "docs/visited_thrice.md", count: 3, at: tenMinAgo)
+        let metadata: [String: FrecencyVisitMetadata] = [
+            "docs/visited_once.md": FrecencyVisitMetadata(visitCount: 1, lastVisitedAt: tenMinAgo),
+            "docs/visited_thrice.md": FrecencyVisitMetadata(visitCount: 3, lastVisitedAt: tenMinAgo)
+        ]
+
+        let panel = QuickSwitcherPanel(searchStore: WorkspaceFuzzySearchStore())
+        panel.configureLayout(forParentFrame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+        panel.configureSearchSource(
+            .directIndex(index: FuzzyIndex(paths: paths), frecency: frecency, visitMetadata: metadata)
+        )
+        panel.window.orderBack(nil)
+        defer {
+            panel.window.orderOut(nil)
+            panel.window.close()
+        }
+
+        let forbiddenStrings = [
+            "TextKit 2",
+            "Quick Switcher",
+            "Command Palette",
+            "Focus:",
+            "RESPONDER-VALIDATED",
+            "NSUserInterfaceValidations",
+            "2-Stage DP",
+            "4-Core DP",
+            "Unvisited",
+            "★ Exact · #1",
+            "★ Match · #1",
+            "Search and run responder-validated commands"
+        ]
+
+        _ = panel.updateQuery("", now: now)
+        panel.window.displayIfNeeded()
+        XCTAssertTrue(panel.telemetryText.hasSuffix("· 35k"), "Unexpected telemetry: \(panel.telemetryText)")
+        XCTAssertEqual(panel.footerHintsText, "↑↓ Navigate   ↵ Open   ⎋ Dismiss")
+        XCTAssertEqual(panel.footerMatchSummaryText, "")
+
+        let contentView = try XCTUnwrap(panel.window.contentView)
+        XCTAssertTrue(collectViews(ofType: PanelBadgePillView.self, in: contentView).isEmpty)
+        let unfilteredStrings = collectViewHierarchyStrings(in: contentView)
+        for forbidden in forbiddenStrings {
+            XCTAssertFalse(
+                unfilteredStrings.contains(where: { $0.contains(forbidden) }),
+                "Forbidden string '\(forbidden)' in unfiltered Quick Switcher: \(unfilteredStrings)"
+            )
+        }
+
+        let singleSnap = panel.updateQuery("unique_single_target", now: now)
+        panel.window.displayIfNeeded()
+        XCTAssertEqual(singleSnap.rows.count, 1)
+        XCTAssertEqual(panel.footerMatchSummaryText, "1 match")
+
+        let visitedSnap = panel.updateQuery("visited_", now: now)
+        panel.window.displayIfNeeded()
+        XCTAssertEqual(visitedSnap.rows.count, 2)
+        XCTAssertEqual(panel.footerMatchSummaryText, "2 matches")
+        let visitedLabels = Set(visitedSnap.rows.compactMap { $0.recencyLabelText(now: now) })
+        XCTAssertEqual(visitedLabels, ["10m ago", "3× · 10m ago"])
+
+        let manySnap = panel.updateQuery("file_", now: now)
+        panel.window.displayIfNeeded()
+        XCTAssertGreaterThan(manySnap.stage1SurvivorCount, 1_000)
+        XCTAssertTrue(panel.footerMatchSummaryText.contains(","))
+        XCTAssertTrue(panel.footerMatchSummaryText.hasSuffix(" matches"))
+
+        let filteredStrings = collectViewHierarchyStrings(in: contentView)
+        for forbidden in forbiddenStrings {
+            XCTAssertFalse(
+                filteredStrings.contains(where: { $0.contains(forbidden) }),
+                "Forbidden string '\(forbidden)' in filtered Quick Switcher: \(filteredStrings)"
+            )
+        }
+
+        let emptySnap = panel.updateQuery("zzzz_no_matching_path_ever", now: now)
+        panel.window.displayIfNeeded()
+        XCTAssertTrue(emptySnap.rows.isEmpty)
+        XCTAssertEqual(panel.footerMatchSummaryText, "0 matches")
+    }
+
+    func testCommandPaletteCopyCleanupLayoutAndFooterCounts() throws {
+        let (repoDir, archURL) = try makeParityRepoFixture(prefix: "galley-palette-cleanup")
+        let (controller, _, _) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+
+        _ = try controller.openWorkspace(at: repoDir, initialFileURL: archURL)
+        window.makeFirstResponder(controller.editorController.textView)
+
+        let panelCoordinator = controller.panelCoordinator
+        panelCoordinator.presentCommandPalette()
+        defer {
+            panelCoordinator.dismissActivePanel(restoreFocus: true)
+        }
+
+        let palette = panelCoordinator.commandPalettePanel
+        let snapshot = palette.validationSnapshot
+        XCTAssertEqual(palette.footerHintsText, "↑↓ Navigate   ↵ Run   ⎋ Dismiss")
+        XCTAssertEqual(
+            snapshot.row(for: .openCommandPalette)?.subtitle,
+            "Search and run commands"
+        )
+        XCTAssertEqual(
+            palette.footerStatusText,
+            snapshot.enabledCount == 1 ? "1 command" : "\(snapshot.enabledCount) commands"
+        )
+
+        let contentView = try XCTUnwrap(palette.window.contentView)
+        for row in 0..<palette.tableView.numberOfRows {
+            _ = palette.tableView.view(atColumn: 0, row: row, makeIfNecessary: true)
+        }
+        palette.window.layoutIfNeeded()
+        palette.window.displayIfNeeded()
+
+        XCTAssertTrue(
+            collectViews(ofType: PanelBadgePillView.self, in: contentView, excludingSubtreeOf: palette.tableView).isEmpty
+        )
+
+        let allStrings = collectViewHierarchyStrings(in: contentView)
+        let globalForbidden = [
+            "TextKit 2",
+            "⌘T Quick Switcher",
+            "⇧⌘P Command Palette",
+            "Focus:",
+            "RESPONDER-VALIDATED",
+            "NSUserInterfaceValidations",
+            "2-Stage DP",
+            "4-Core DP",
+            "Unvisited",
+            "★ Exact · #1",
+            "★ Match · #1",
+            "Search and run responder-validated commands",
+            "Enabled"
+        ]
+        for forbidden in globalForbidden {
+            XCTAssertFalse(
+                allStrings.contains(where: { $0.contains(forbidden) }),
+                "Forbidden string '\(forbidden)' in Command Palette: \(allStrings)"
+            )
+        }
+
+        let chromeOnlyStrings = collectViewHierarchyStrings(in: contentView, excludingSubtreeOf: palette.tableView)
+        for pillCopy in ["Quick Switcher", "Command Palette"] {
+            XCTAssertFalse(
+                chromeOnlyStrings.contains(where: { $0.contains(pillCopy) }),
+                "Unexpected pill text '\(pillCopy)' in Command Palette chrome: \(chromeOnlyStrings)"
+            )
+        }
+
+        let allViews = collectViews(ofType: NSView.self, in: contentView)
+        XCTAssertFalse(
+            allViews.contains(where: { $0.accessibilityIdentifier() == "galley.panel.commandPalette.focusBadge" })
+        )
+        let scrollView = try XCTUnwrap(palette.tableView.enclosingScrollView)
+        XCTAssertEqual(scrollView.frame.minY, 63, accuracy: 0.5)
+
+        let singleFiltered = palette.updateQuery("Open File")
+        XCTAssertEqual(singleFiltered.filter(\.isEnabled).count, 1)
+        XCTAssertEqual(palette.footerStatusText, "1 command")
+
+        let multiFiltered = palette.updateQuery("Open")
+        let multiEnabled = multiFiltered.filter(\.isEnabled).count
+        XCTAssertGreaterThan(multiEnabled, 1)
+        XCTAssertEqual(palette.footerStatusText, "\(multiEnabled) commands")
+
+        let emptyFiltered = palette.updateQuery("zzzz_no_matching_command")
+        XCTAssertTrue(emptyFiltered.isEmpty)
+        XCTAssertEqual(palette.footerStatusText, "0 matches")
     }
 }
