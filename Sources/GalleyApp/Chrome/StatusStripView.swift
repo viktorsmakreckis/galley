@@ -30,7 +30,6 @@ public final class StatusStripView: NSView {
 
         let divider = NSView(frame: .zero)
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = ChromePalette.divider.cgColor
 
         let dot = NSView(frame: .zero)
         dot.wantsLayer = true
@@ -58,7 +57,6 @@ public final class StatusStripView: NSView {
         super.init(frame: frame)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.statusStripBackground.cgColor
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("galley.chrome.statusStrip")
@@ -88,6 +86,11 @@ public final class StatusStripView: NSView {
         rightSummaryLabel.stringValue
     }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
     public func apply(model: StatusStripModel) {
         guard self.model != model else {
             return
@@ -97,16 +100,23 @@ public final class StatusStripView: NSView {
 
     private func applyUnconditionally(model: StatusStripModel) {
         self.model = model
+        leftSummaryLabel.attributedStringValue = Self.makeLeftAttributedString(model: model)
+        rightSummaryLabel.stringValue = model.formattedRightSummary
+        applyAppearanceColors()
+        needsLayout = true
+    }
 
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = ChromePalette.statusStripBackground.resolvedCGColor(for: appearance)
+        topDividerView.layer?.backgroundColor = ChromePalette.divider.resolvedCGColor(for: appearance)
         let dotColor = (model.isDirty || model.hasConflict)
             ? ChromePalette.dirtyAmber
             : ChromePalette.accentBlue
-        statusDotView.layer?.backgroundColor = dotColor.cgColor
-
-        leftSummaryLabel.attributedStringValue = Self.makeLeftAttributedString(model: model)
-        rightSummaryLabel.stringValue = model.formattedRightSummary
-
-        needsLayout = true
+        statusDotView.layer?.backgroundColor = dotColor.resolvedCGColor(for: appearance)
+        leftSummaryLabel.needsDisplay = true
+        rightSummaryLabel.needsDisplay = true
+        needsDisplay = true
     }
 
     public override func layout() {

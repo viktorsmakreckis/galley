@@ -39,11 +39,11 @@ internal final class SidebarContainerView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.chromeSurface.cgColor
         autoresizesSubviews = false
 
         addSubview(worktreeSidebarView)
         addSubview(documentSymbolsView)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -53,6 +53,15 @@ internal final class SidebarContainerView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: effectiveAppearance)
     }
 
     func setShowsOutline(_ visible: Bool) {
@@ -109,7 +118,6 @@ internal final class EditorStageView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.canvasBackground.cgColor
         autoresizesSubviews = false
 
         editorScrollView.translatesAutoresizingMaskIntoConstraints = true
@@ -117,6 +125,7 @@ internal final class EditorStageView: NSView {
 
         addSubview(editorScrollView)
         addSubview(lineNumberGutterView)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -126,6 +135,15 @@ internal final class EditorStageView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.canvasBackground.resolvedCGColor(for: effectiveAppearance)
     }
 
     func mount(
@@ -301,7 +319,6 @@ internal final class ChromeRootView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.canvasBackground.cgColor
         autoresizesSubviews = false
 
         addSubview(split)
@@ -309,6 +326,7 @@ internal final class ChromeRootView: NSView {
         addSubview(statusStripView)
         addSubview(floatingOutlinePopoverView)
 
+        applyAppearanceColors()
         applyLayout(state: initialState)
     }
 
@@ -319,6 +337,16 @@ internal final class ChromeRootView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.canvasBackground.resolvedCGColor(for: effectiveAppearance)
+        splitView.needsDisplay = true
     }
 
     var worktreeSidebarView: WorktreeSidebarView {
@@ -510,6 +538,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     public let workspaceCoordinator: WorkspaceCoordinator
     public let panelCoordinator: PanelCoordinator
+    public let appearanceController: AppearanceController
     public private(set) var editorController: GalleyEditorController
     public private(set) var layoutState: ChromeLayoutState
     public private(set) var workspaceRootURL: URL?
@@ -599,7 +628,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
         autoWatchFiles: Bool = true,
         sessionStore: SessionStore = SessionStore(),
-        warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity
+        warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
+        appearanceController: AppearanceController = .shared
     ) {
         let window = GalleyChromeWindow(
             contentRect: contentRect,
@@ -607,7 +637,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = ChromePalette.canvasBackground
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -650,6 +679,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         self.workspaceCoordinator = coordinator
         self.panelCoordinator = PanelCoordinator()
+        self.appearanceController = appearanceController
         self.editorController = initialEditor
         self.unusedPlaceholderStack = initialPlaceholder
         self.layoutState = initialState
@@ -1114,6 +1144,30 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         setOutlineVisible(nextVisible)
     }
 
+    @objc public func setAppearanceSystem(_ sender: Any?) {
+        if let inputCoordinator = panelCoordinator.inputCoordinator {
+            inputCoordinator.setAppearanceSystem(sender)
+            return
+        }
+        appearanceController.setPreference(.system)
+    }
+
+    @objc public func setAppearanceLight(_ sender: Any?) {
+        if let inputCoordinator = panelCoordinator.inputCoordinator {
+            inputCoordinator.setAppearanceLight(sender)
+            return
+        }
+        appearanceController.setPreference(.light)
+    }
+
+    @objc public func setAppearanceDark(_ sender: Any?) {
+        if let inputCoordinator = panelCoordinator.inputCoordinator {
+            inputCoordinator.setAppearanceDark(sender)
+            return
+        }
+        appearanceController.setPreference(.dark)
+    }
+
     @objc public func saveDocument(_ sender: Any?) {
         editorController.saveDocumentAction(sender)
     }
@@ -1237,6 +1291,18 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
         if action == #selector(toggleOutline(_:)) {
             return true
+        }
+        if action == #selector(setAppearanceSystem(_:)) {
+            (item as? NSMenuItem)?.state = (appearanceController.preference == .system) ? .on : .off
+            return !panelCoordinator.isPaletteActive
+        }
+        if action == #selector(setAppearanceLight(_:)) {
+            (item as? NSMenuItem)?.state = (appearanceController.preference == .light) ? .on : .off
+            return !panelCoordinator.isPaletteActive
+        }
+        if action == #selector(setAppearanceDark(_:)) {
+            (item as? NSMenuItem)?.state = (appearanceController.preference == .dark) ? .on : .off
+            return !panelCoordinator.isPaletteActive
         }
         if action == #selector(saveDocument(_:)) {
             return !editorController.textView.hasMarkedText() && activeFileURL != nil

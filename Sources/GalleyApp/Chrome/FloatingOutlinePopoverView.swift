@@ -19,6 +19,11 @@ private final class PopoverPillRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         .normal
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 @MainActor
@@ -161,25 +166,15 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
         let container = FlippedPopoverContainerView(frame: .zero)
         container.wantsLayer = true
-        container.layer?.backgroundColor = ChromePalette.popoverTintOverlay.cgColor
         container.layer?.cornerRadius = Self.cornerRadius
         container.layer?.masksToBounds = true
         container.layer?.borderWidth = 1
-        container.layer?.borderColor = ChromePalette.popoverBorder.cgColor
 
         let header = NSTextField(labelWithString: "")
-        header.attributedStringValue = NSAttributedString(
-            string: "ON THIS PAGE",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: ChromePalette.mutedText,
-                .kern: 0.8
-            ]
-        )
+        header.attributedStringValue = Self.makeHeaderAttributedString()
 
         let topDivider = NSView(frame: .zero)
         topDivider.wantsLayer = true
-        topDivider.layer?.backgroundColor = ChromePalette.popoverDivider.cgColor
 
         let table = PopoverOutlineTableView(frame: .zero)
         table.headerView = nil
@@ -210,7 +205,6 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
         let bottomDivider = NSView(frame: .zero)
         bottomDivider.wantsLayer = true
-        bottomDivider.layer?.backgroundColor = ChromePalette.popoverDivider.cgColor
 
         let footer = NSTextField(labelWithString: model.footerText)
         footer.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -232,15 +226,9 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
         material = .hudWindow
         blendingMode = .withinWindow
-        state = .active
+        state = .inactive
         wantsLayer = true
         maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
-
-        let dropShadow = NSShadow()
-        dropShadow.shadowColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.48)
-        dropShadow.shadowBlurRadius = 18
-        dropShadow.shadowOffset = NSSize(width: 0, height: -6)
-        shadow = dropShadow
 
         setAccessibilityElement(true)
         setAccessibilityRole(.popover)
@@ -265,6 +253,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
         container.addSubview(footer)
         addSubview(container)
 
+        applyAppearanceColors()
         apply(model: model)
     }
 
@@ -275,6 +264,59 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
     public override var isFlipped: Bool {
         true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    internal var contentBackgroundLayerColor: CGColor? {
+        contentContainerView.layer?.backgroundColor
+    }
+
+    internal var contentBorderLayerColor: CGColor? {
+        contentContainerView.layer?.borderColor
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        contentContainerView.layer?.backgroundColor = ChromePalette.popoverTintOverlay.resolvedCGColor(for: appearance)
+        contentContainerView.layer?.borderColor = ChromePalette.popoverBorder.resolvedCGColor(for: appearance)
+        topDividerView.layer?.backgroundColor = ChromePalette.popoverDivider.resolvedCGColor(for: appearance)
+        bottomDividerView.layer?.backgroundColor = ChromePalette.popoverDivider.resolvedCGColor(for: appearance)
+
+        guard !isHidden else {
+            return
+        }
+
+        let dropShadow = NSShadow()
+        dropShadow.shadowColor = ChromePalette.popoverShadow.resolvedColor(for: appearance)
+        dropShadow.shadowBlurRadius = 18
+        dropShadow.shadowOffset = NSSize(width: 0, height: -6)
+        shadow = dropShadow
+
+        headerLabel.needsDisplay = true
+        emptyLabel.needsDisplay = true
+        footerLabel.needsDisplay = true
+        outlineTableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? NSView {
+                cell.needsDisplay = true
+            }
+        }
+        outlineTableView.needsDisplay = true
+    }
+
+    private static func makeHeaderAttributedString() -> NSAttributedString {
+        NSAttributedString(
+            string: "ON THIS PAGE",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: ChromePalette.mutedText,
+                .kern: 0.8
+            ]
+        )
     }
 
     public var footerDisplayText: String {
@@ -368,6 +410,15 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
 
     public override func cancelOperation(_ sender: Any?) {
         onDismiss?()
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            state = isHidden ? .inactive : .active
+            if oldValue && !isHidden {
+                applyAppearanceColors()
+            }
+        }
     }
 
     public override func layout() {

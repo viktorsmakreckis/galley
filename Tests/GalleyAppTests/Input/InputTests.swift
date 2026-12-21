@@ -20,6 +20,9 @@ private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
     @objc func copyPathAndHeadingReference(_ sender: Any?) { invokedSelectors.append("copyPathAndHeadingReference:") }
     @objc func toggleOutline(_ sender: Any?) { invokedSelectors.append("toggleOutline:") }
     @objc func toggleViewMode(_ sender: Any?) { invokedSelectors.append("toggleViewMode:") }
+    @objc func setAppearanceSystem(_ sender: Any?) { invokedSelectors.append("setAppearanceSystem:") }
+    @objc func setAppearanceLight(_ sender: Any?) { invokedSelectors.append("setAppearanceLight:") }
+    @objc func setAppearanceDark(_ sender: Any?) { invokedSelectors.append("setAppearanceDark:") }
     @objc func selectWorkspace1(_ sender: Any?) { invokedSelectors.append("selectWorkspace1:") }
     @objc func selectWorkspace2(_ sender: Any?) { invokedSelectors.append("selectWorkspace2:") }
     @objc func selectWorkspace3(_ sender: Any?) { invokedSelectors.append("selectWorkspace3:") }
@@ -74,7 +77,8 @@ final class InputTests: XCTestCase {
 
     private func makeWindowAndCoordinator(
         builtMenu: BuiltMainMenu = MainMenuBuilder.build(registry: .default),
-        initialMode: EditorChromeMode = .technicalIDE
+        initialMode: EditorChromeMode = .technicalIDE,
+        appearanceController: AppearanceController = .shared
     ) throws -> (controller: MainWindowController, coordinator: GalleyInputCoordinator) {
         _ = NSApplication.shared
         let tempDir = try makeTempDirectory(prefix: "galley-input-session")
@@ -83,9 +87,13 @@ final class InputTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
             initialMode: initialMode,
             autoWatchFiles: false,
-            sessionStore: sessionStore
+            sessionStore: sessionStore,
+            appearanceController: appearanceController
         )
-        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMenu)
+        let coordinator = GalleyInputCoordinator(
+            builtMainMenu: builtMenu,
+            appearanceController: appearanceController
+        )
         coordinator.attach(to: controller, installEventMonitor: false)
         controller.window?.orderBack(nil)
 
@@ -379,16 +387,30 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(imeFileTextView.unsupportedAttributeAddedCount, 0)
     }
 
-    func testMainMenuBuilderGeneratesAll6MenusAndAll25CommandItems() {
+    func testMainMenuBuilderGeneratesAll6MenusAndAllCommandItems() throws {
         let built = MainMenuBuilder.build(registry: .default)
         let titles = built.mainMenu.items.compactMap { $0.submenu?.title }
         XCTAssertEqual(titles, ["Galley", "File", "Edit", "View", "Navigate", "Workspace"])
         XCTAssertEqual(built.itemsByCommandId.count, CommandId.allCases.count)
 
+        let viewMenu = try XCTUnwrap(built.mainMenu.items.first(where: { $0.submenu?.title == "View" })?.submenu)
+        let appearanceSubmenuItem = try XCTUnwrap(viewMenu.items.first(where: { $0.title == "Appearance" }))
+        let appearanceSubmenu = try XCTUnwrap(appearanceSubmenuItem.submenu)
+        XCTAssertEqual(appearanceSubmenu.items.map(\.title), ["System", "Light", "Dark"])
+        XCTAssertEqual(
+            appearanceSubmenu.items.map(\.action),
+            [
+                #selector(GalleyInputCoordinator.setAppearanceSystem(_:)),
+                #selector(GalleyInputCoordinator.setAppearanceLight(_:)),
+                #selector(GalleyInputCoordinator.setAppearanceDark(_:))
+            ]
+        )
+
         for descriptor in CommandRegistry.default.allDescriptors {
             let item = built.menuItem(for: descriptor.id)
             XCTAssertNotNil(item, "Missing menu item for \(descriptor.id)")
-            XCTAssertEqual(item?.title, descriptor.title)
+            let expectedTitle = AppearancePreference(commandId: descriptor.id)?.displayName ?? descriptor.title
+            XCTAssertEqual(item?.title, expectedTitle)
             XCTAssertEqual(item?.action, Selector(descriptor.selectorName))
             XCTAssertNil(item?.target, "Command items must dispatch through the responder chain (target == nil)")
 
@@ -403,6 +425,57 @@ final class InputTests: XCTestCase {
                 XCTAssertEqual(item?.keyEquivalentModifierMask, [])
             }
         }
+    }
+
+    func testAppearanceMenuCheckmarksSyncWithAppearanceController() throws {
+        let suiteName = "com.galley.tests.input.appearance.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        var appliedNames: [NSAppearance.Name?] = []
+        let appearanceController = AppearanceController(userDefaults: defaults) { appearance in
+            appliedNames.append(appearance?.name)
+        }
+        let built = MainMenuBuilder.build(registry: .default)
+        let (_, coordinator) = try makeWindowAndCoordinator(
+            builtMenu: built,
+            initialMode: .technicalIDE,
+            appearanceController: appearanceController
+        )
+
+        let systemItem = try XCTUnwrap(built.menuItem(for: .setAppearanceSystem))
+        let lightItem = try XCTUnwrap(built.menuItem(for: .setAppearanceLight))
+        let darkItem = try XCTUnwrap(built.menuItem(for: .setAppearanceDark))
+
+        XCTAssertEqual(systemItem.state, .on)
+        XCTAssertEqual(lightItem.state, .off)
+        XCTAssertEqual(darkItem.state, .off)
+
+        coordinator.setAppearanceLight(nil)
+        XCTAssertEqual(appearanceController.preference, .light)
+        XCTAssertEqual(appliedNames.last, .some(.aqua))
+        XCTAssertTrue(coordinator.validateUserInterfaceItem(systemItem))
+        XCTAssertTrue(coordinator.validateUserInterfaceItem(lightItem))
+        XCTAssertTrue(coordinator.validateUserInterfaceItem(darkItem))
+        XCTAssertEqual(systemItem.state, .off)
+        XCTAssertEqual(lightItem.state, .on)
+        XCTAssertEqual(darkItem.state, .off)
+
+        coordinator.setAppearanceDark(nil)
+        XCTAssertEqual(appearanceController.preference, .dark)
+        XCTAssertEqual(appliedNames.last, .some(.darkAqua))
+        XCTAssertEqual(systemItem.state, .off)
+        XCTAssertEqual(lightItem.state, .off)
+        XCTAssertEqual(darkItem.state, .on)
+
+        coordinator.setAppearanceSystem(nil)
+        XCTAssertEqual(appearanceController.preference, .system)
+        XCTAssertEqual(appliedNames.last, .some(nil))
+        XCTAssertEqual(systemItem.state, .on)
+        XCTAssertEqual(lightItem.state, .off)
+        XCTAssertEqual(darkItem.state, .off)
     }
 
     func testRealNSMenuPerformKeyEquivalentMatchesAllTrickyAndRemappedChords() throws {
@@ -593,7 +666,17 @@ final class InputTests: XCTestCase {
 
         XCTAssertEqual(coordinator.currentFocusContext(), .emptyWorkspace)
         let emptyEnabled = Set(CommandId.allCases.filter { coordinator.validateCommandViaResponderChain($0) })
-        XCTAssertEqual(emptyEnabled, [.openFile, .openFolder, .openCommandPalette])
+        XCTAssertEqual(
+            emptyEnabled,
+            [
+                .openFile,
+                .openFolder,
+                .openCommandPalette,
+                .setAppearanceSystem,
+                .setAppearanceLight,
+                .setAppearanceDark
+            ]
+        )
         XCTAssertEqual(
             emptyEnabled,
             Set(CommandRegistry.default.enabledCommands(in: .emptyWorkspace).map(\.id))

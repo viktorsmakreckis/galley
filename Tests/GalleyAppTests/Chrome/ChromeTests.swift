@@ -302,6 +302,27 @@ final class ChromeModelTests: XCTestCase {
         XCTAssertTrue(config.chromeLiveProbe)
         XCTAssertEqual(config.chromeMode, .technicalIDE)
     }
+
+    func testLaunchConfigurationParsesAppearanceFlags() {
+        let lightConfig = LaunchConfiguration.parse(arguments: [
+            "GalleyApp",
+            "--appearance", "light",
+            "--appearance-live-probe",
+            "--appearance-screenshots", "/tmp/galley-shots"
+        ])
+        XCTAssertEqual(lightConfig.appearancePreference, .light)
+        XCTAssertTrue(lightConfig.appearanceLiveProbe)
+        XCTAssertEqual(lightConfig.appearanceScreenshotsDir, "/tmp/galley-shots")
+
+        let darkConfig = LaunchConfiguration.parse(arguments: ["GalleyApp", "--appearance", "DARK"])
+        XCTAssertEqual(darkConfig.appearancePreference, .dark)
+
+        let systemConfig = LaunchConfiguration.parse(arguments: ["GalleyApp", "--appearance", "system"])
+        XCTAssertEqual(systemConfig.appearancePreference, .system)
+
+        let invalidConfig = LaunchConfiguration.parse(arguments: ["GalleyApp", "--appearance", "sepia"])
+        XCTAssertNil(invalidConfig.appearancePreference)
+    }
 }
 
 @MainActor
@@ -932,5 +953,433 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(headerField.stringValue, "ON THIS PAGE")
         XCTAssertEqual(headerField.frame.minX, 14, accuracy: 0.5)
         XCTAssertEqual(headerField.frame.width, popover.bounds.width - 28, accuracy: 0.5)
+    }
+
+    private func srgbComponents(of cgColor: CGColor?) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
+        guard let cgColor,
+              let color = NSColor(cgColor: cgColor)?.usingColorSpace(.sRGB)
+        else {
+            return nil
+        }
+        return (color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent)
+    }
+
+    private func assertCGColorsEqual(
+        _ actual: CGColor?,
+        _ expected: CGColor?,
+        accuracy: CGFloat = 0.015,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let lhs = srgbComponents(of: actual), let rhs = srgbComponents(of: expected) else {
+            XCTFail("Missing sRGB color components: \(message)", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(lhs.r, rhs.r, accuracy: accuracy, "\(message) (red)", file: file, line: line)
+        XCTAssertEqual(lhs.g, rhs.g, accuracy: accuracy, "\(message) (green)", file: file, line: line)
+        XCTAssertEqual(lhs.b, rhs.b, accuracy: accuracy, "\(message) (blue)", file: file, line: line)
+        XCTAssertEqual(lhs.a, rhs.a, accuracy: accuracy, "\(message) (alpha)", file: file, line: line)
+    }
+
+    private func assertCGColorsDiffer(
+        _ lhsColor: CGColor?,
+        _ rhsColor: CGColor?,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let lhs = srgbComponents(of: lhsColor), let rhs = srgbComponents(of: rhsColor) else {
+            XCTFail("Missing sRGB color components: \(message)", file: file, line: line)
+            return
+        }
+        let maxDelta = max(
+            abs(lhs.r - rhs.r),
+            abs(lhs.g - rhs.g),
+            abs(lhs.b - rhs.b),
+            abs(lhs.a - rhs.a)
+        )
+        XCTAssertGreaterThan(maxDelta, 0.02, "Expected distinct Light/Dark colors: \(message)", file: file, line: line)
+    }
+
+    private func wcagContrastRatio(foreground: NSColor, background: NSColor, appearance: NSAppearance) -> Double {
+        func linearize(_ channel: CGFloat) -> Double {
+            let c = Double(channel)
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ color: NSColor) -> Double {
+            let srgb = color.resolvedColor(for: appearance)
+            return 0.2126 * linearize(srgb.redComponent)
+                + 0.7152 * linearize(srgb.greenComponent)
+                + 0.0722 * linearize(srgb.blueComponent)
+        }
+        let l1 = luminance(foreground)
+        let l2 = luminance(background)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    func testAppearanceControllerPersistenceRoundTripAndNSAppearanceMapping() throws {
+        let suiteName = "com.galley.tests.chrome.appearance.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        XCTAssertNil(AppearanceController.nsAppearance(for: .system))
+        XCTAssertEqual(AppearanceController.nsAppearance(for: .light)?.name, .aqua)
+        XCTAssertEqual(AppearanceController.nsAppearance(for: .dark)?.name, .darkAqua)
+
+        var appliedHistory: [NSAppearance.Name?] = []
+        var observedChanges: [AppearancePreference] = []
+
+        let initial = AppearanceController(userDefaults: defaults) { appearance in
+            appliedHistory.append(appearance?.name)
+        }
+        initial.onPreferenceChange = { observedChanges.append($0) }
+        XCTAssertEqual(initial.preference, .system)
+
+        initial.applyCurrentPreference()
+        XCTAssertEqual(appliedHistory, [nil])
+
+        initial.setPreference(.light)
+        XCTAssertEqual(initial.preference, .light)
+        XCTAssertEqual(defaults.string(forKey: AppearanceController.userDefaultsKey), "light")
+        XCTAssertEqual(appliedHistory.last, .some(.aqua))
+
+        let reloadedLight = AppearanceController(userDefaults: defaults) { _ in }
+        XCTAssertEqual(reloadedLight.preference, .light)
+
+        initial.setPreference(.dark)
+        initial.setPreference(.dark)
+        XCTAssertEqual(initial.preference, .dark)
+        XCTAssertEqual(defaults.string(forKey: AppearanceController.userDefaultsKey), "dark")
+        XCTAssertEqual(appliedHistory.last, .some(.darkAqua))
+        XCTAssertEqual(observedChanges, [.light, .dark, .dark])
+
+        let reloadedDark = AppearanceController(userDefaults: defaults) { _ in }
+        XCTAssertEqual(reloadedDark.preference, .dark)
+
+        initial.setPreference(.system, persist: false, apply: false)
+        XCTAssertEqual(initial.preference, .system)
+        XCTAssertEqual(defaults.string(forKey: AppearanceController.userDefaultsKey), "dark")
+
+        defaults.set("invalid_value", forKey: AppearanceController.userDefaultsKey)
+        let fallbackController = AppearanceController(userDefaults: defaults) { _ in }
+        XCTAssertEqual(fallbackController.preference, .system)
+    }
+
+    func testAdaptivePalettesResolveDistinctLightAndDarkColorsWithContrast() throws {
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        let chromeTokens: [(String, NSColor)] = [
+            ("canvasBackground", ChromePalette.canvasBackground),
+            ("chromeSurface", ChromePalette.chromeSurface),
+            ("statusStripBackground", ChromePalette.statusStripBackground),
+            ("divider", ChromePalette.divider),
+            ("selectionRowFill", ChromePalette.selectionRowFill),
+            ("popoverTintOverlay", ChromePalette.popoverTintOverlay),
+            ("popoverBorder", ChromePalette.popoverBorder),
+            ("popoverShadow", ChromePalette.popoverShadow),
+            ("modePillFill", ChromePalette.modePillFill),
+            ("primaryText", ChromePalette.primaryText)
+        ]
+        for (name, color) in chromeTokens {
+            assertCGColorsDiffer(
+                color.resolvedCGColor(for: light),
+                color.resolvedCGColor(for: dark),
+                "ChromePalette.\(name)"
+            )
+        }
+
+        let panelTokens: [(String, NSColor)] = [
+            ("sheetTintOverlay", PanelPalette.sheetTintOverlay),
+            ("sheetBorder", PanelPalette.sheetBorder),
+            ("selectedCardFill", PanelPalette.selectedCardFill),
+            ("frecencySelectedCardFill", PanelPalette.frecencySelectedCardFill),
+            ("disabledCardFill", PanelPalette.disabledCardFill),
+            ("amberPillFill", PanelPalette.amberPillFill)
+        ]
+        for (name, color) in panelTokens {
+            assertCGColorsDiffer(
+                color.resolvedCGColor(for: light),
+                color.resolvedCGColor(for: dark),
+                "PanelPalette.\(name)"
+            )
+        }
+
+        let bannerTokens: [(String, NSColor)] = [
+            ("canvasBackground", BannerPalette.canvasBackground),
+            ("cardFill", BannerPalette.cardFill),
+            ("cardBorder", BannerPalette.cardBorder),
+            ("primaryFill", BannerPalette.primaryFill),
+            ("secondaryFill", BannerPalette.secondaryFill),
+            ("diffRemovedBackground", BannerPalette.diffRemovedBackground),
+            ("diffAddedBackground", BannerPalette.diffAddedBackground)
+        ]
+        for (name, color) in bannerTokens {
+            assertCGColorsDiffer(
+                color.resolvedCGColor(for: light),
+                color.resolvedCGColor(for: dark),
+                "BannerPalette.\(name)"
+            )
+        }
+
+        let theme = GalleyEditorTheme.technicalIDE
+        for (name, color) in [
+            ("canvasColor", theme.canvasColor),
+            ("proseColor", theme.proseColor),
+            ("headingColor", theme.headingColor),
+            ("blockquoteBarColor", theme.blockquoteBarColor),
+            ("inlineCodeColor", theme.inlineCodeColor),
+            ("inlineCodeBackgroundColor", theme.inlineCodeBackgroundColor),
+            ("linkColor", theme.linkColor),
+            ("fencedCodeBackgroundColor", theme.fencedCodeBackgroundColor),
+            ("selectionBackgroundColor", theme.selectionBackgroundColor)
+        ] {
+            assertCGColorsDiffer(
+                color.resolvedCGColor(for: light),
+                color.resolvedCGColor(for: dark),
+                "GalleyEditorTheme.\(name)"
+            )
+        }
+
+        assertCGColorsEqual(
+            ChromePalette.canvasBackground.resolvedCGColor(for: dark),
+            ChromePalette.hexColor(0x16181D).cgColor,
+            "Preserved dark canvasBackground"
+        )
+        assertCGColorsEqual(
+            ChromePalette.chromeSurface.resolvedCGColor(for: dark),
+            ChromePalette.hexColor(0x1B1F27).cgColor,
+            "Preserved dark chromeSurface"
+        )
+        assertCGColorsEqual(
+            theme.proseColor.resolvedCGColor(for: dark),
+            ChromePalette.hexColor(0xE6EDF3).cgColor,
+            "Preserved dark proseColor"
+        )
+        assertCGColorsEqual(
+            BannerPalette.cardFill.resolvedCGColor(for: dark),
+            ChromePalette.hexColor(0x2A2012).cgColor,
+            "Preserved dark BannerPalette.cardFill"
+        )
+
+        for appearance in [light, dark] {
+            XCTAssertGreaterThanOrEqual(
+                wcagContrastRatio(
+                    foreground: theme.proseColor,
+                    background: theme.canvasColor,
+                    appearance: appearance
+                ),
+                10.0,
+                "Editor prose contrast in \(appearance.name.rawValue)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                wcagContrastRatio(
+                    foreground: ChromePalette.primaryText,
+                    background: ChromePalette.chromeSurface,
+                    appearance: appearance
+                ),
+                10.0,
+                "Chrome primary text contrast in \(appearance.name.rawValue)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                wcagContrastRatio(
+                    foreground: BannerPalette.titleAmber,
+                    background: BannerPalette.cardFill,
+                    appearance: appearance
+                ),
+                4.5,
+                "Conflict banner title contrast in \(appearance.name.rawValue)"
+            )
+        }
+    }
+
+    func testTenLiveLightDarkSwitchesRefreshAllLayersAndPreserveTextKit2Invariants() throws {
+        let previousAppAppearance = NSApplication.shared.appearance
+        addTeardownBlock {
+            Task { @MainActor in
+                NSApplication.shared.appearance = previousAppAppearance
+            }
+        }
+
+        let dir = try makeTempDirectory()
+        let file = dir.appendingPathComponent("appearance_live.md")
+        let content = makeLongMarkdownDocument(lineCount: 240)
+        try content.write(to: file, atomically: true, encoding: .utf8)
+
+        let controller = makeWindowController(initialMode: .technicalIDE)
+        try controller.openWorkspace(at: dir, initialFileURL: file, chromeMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        let editor = controller.editorController
+        let textView = editor.textView
+
+        XCTAssertNil(window.appearance, "MainWindowController must inherit NSApp.appearance")
+
+        let line120 = try XCTUnwrap(DocumentLineIndex(oneBased: 120))
+        let line120Range = try XCTUnwrap(editor.documentState.engine.bridge.lineUTF16Range(for: line120))
+        editor.setSelection(NSRange(location: line120Range.lowerBound.rawValue, length: 0))
+        textView.scrollRangeToVisible(line120Range.nsRange)
+        window.layoutIfNeeded()
+        editor.layoutVisibleViewport()
+        window.displayIfNeeded()
+        CATransaction.flush()
+
+        let baselineScrollY = editor.scrollView.contentView.bounds.origin.y
+        XCTAssertGreaterThan(baselineScrollY, 200.0)
+
+        let diskConflictText = "# Conflict on disk\n\nUpdated externally.\n"
+        let conflictIdentity = FileIdentity(
+            inode: 555_123,
+            sha256: FileIdentity.sha256(of: Data(diskConflictText.utf8))
+        )
+        editor.handleWatcherEvent(
+            .documentReloaded(
+                url: file,
+                outcome: .conflictDetected(
+                    diskInode: conflictIdentity.inode,
+                    diskSHA256: conflictIdentity.sha256,
+                    diskText: diskConflictText
+                ),
+                state: .conflict(
+                    baseInode: 1,
+                    diskInode: conflictIdentity.inode,
+                    diskSHA256: conflictIdentity.sha256
+                )
+            )
+        )
+        editor.presentConflictDiffSheet()
+        let diffSheet = try XCTUnwrap(editor.activeDiffSheet)
+        XCTAssertNil(diffSheet.sheetWindow.appearance, "ConflictDiffSheet must inherit NSApp.appearance")
+
+        let quickSwitcherBackdrop = try XCTUnwrap(
+            controller.panelCoordinator.quickSwitcherPanel.window.contentView as? PanelBackdropView
+        )
+        let commandPaletteBackdrop = try XCTUnwrap(
+            controller.panelCoordinator.commandPalettePanel.window.contentView as? PanelBackdropView
+        )
+        XCTAssertNil(controller.panelCoordinator.quickSwitcherPanel.window.appearance)
+        XCTAssertNil(quickSwitcherBackdrop.appearance)
+        XCTAssertNil(controller.panelCoordinator.commandPalettePanel.window.appearance)
+        XCTAssertNil(commandPaletteBackdrop.appearance)
+
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        NSApplication.shared.appearance = darkAppearance
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let scrollAfterConflict = editor.scrollView.contentView.bounds.origin.y
+
+        var recordedLightRootColor: CGColor?
+        var recordedDarkRootColor: CGColor?
+
+        for step in 0..<10 {
+            let target = (step % 2 == 0) ? lightAppearance : darkAppearance
+            NSApplication.shared.appearance = target
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            diffSheet.sheetWindow.layoutIfNeeded()
+            diffSheet.sheetWindow.displayIfNeeded()
+            controller.panelCoordinator.quickSwitcherPanel.window.layoutIfNeeded()
+            controller.panelCoordinator.commandPalettePanel.window.layoutIfNeeded()
+            CATransaction.flush()
+
+            assertCGColorsEqual(
+                controller.chromeRootView.layer?.backgroundColor,
+                ChromePalette.canvasBackground.resolvedCGColor(for: target),
+                "Step \(step) ChromeRootView"
+            )
+            assertCGColorsEqual(
+                controller.breadcrumbBar.layer?.backgroundColor,
+                ChromePalette.chromeSurface.resolvedCGColor(for: target),
+                "Step \(step) PathBreadcrumbBar"
+            )
+            assertCGColorsEqual(
+                controller.statusStripView.layer?.backgroundColor,
+                ChromePalette.statusStripBackground.resolvedCGColor(for: target),
+                "Step \(step) StatusStripView"
+            )
+            assertCGColorsEqual(
+                controller.worktreeSidebarView.layer?.backgroundColor,
+                ChromePalette.chromeSurface.resolvedCGColor(for: target),
+                "Step \(step) WorktreeSidebarView"
+            )
+            assertCGColorsEqual(
+                controller.documentSymbolsView.layer?.backgroundColor,
+                ChromePalette.chromeSurface.resolvedCGColor(for: target),
+                "Step \(step) DocumentSymbolsView"
+            )
+            assertCGColorsEqual(
+                controller.floatingOutlinePopoverView.contentBackgroundLayerColor,
+                ChromePalette.popoverTintOverlay.resolvedCGColor(for: target),
+                "Step \(step) FloatingOutlinePopoverView"
+            )
+            assertCGColorsEqual(
+                editor.conflictBannerView.cardBackgroundLayerColor,
+                BannerPalette.cardFill.resolvedCGColor(for: target),
+                "Step \(step) ConflictBannerView cardFill"
+            )
+            assertCGColorsEqual(
+                editor.conflictBannerView.cardBorderLayerColor,
+                BannerPalette.cardBorder.resolvedCGColor(for: target),
+                "Step \(step) ConflictBannerView cardBorder"
+            )
+            assertCGColorsEqual(
+                diffSheet.rootBackgroundLayerColor,
+                BannerPalette.canvasBackground.resolvedCGColor(for: target),
+                "Step \(step) ConflictDiffSheet root"
+            )
+            assertCGColorsEqual(
+                diffSheet.headerBackgroundLayerColor,
+                BannerPalette.sheetHeaderBackground.resolvedCGColor(for: target),
+                "Step \(step) ConflictDiffSheet header"
+            )
+            assertCGColorsEqual(
+                quickSwitcherBackdrop.contentContainerView.layer?.backgroundColor,
+                PanelPalette.sheetTintOverlay.resolvedCGColor(for: target),
+                "Step \(step) QuickSwitcher PanelBackdropView"
+            )
+            assertCGColorsEqual(
+                commandPaletteBackdrop.contentContainerView.layer?.backgroundColor,
+                PanelPalette.sheetTintOverlay.resolvedCGColor(for: target),
+                "Step \(step) CommandPalette PanelBackdropView"
+            )
+
+            if step % 2 == 0 {
+                recordedLightRootColor = controller.chromeRootView.layer?.backgroundColor
+            } else {
+                recordedDarkRootColor = controller.chromeRootView.layer?.backgroundColor
+            }
+
+            if let axAttr = textView.accessibilityAttributedString(for: NSRange(location: 0, length: 5)),
+               let rawColor = axAttr.attribute(.accessibilityForegroundColor, at: 0, effectiveRange: nil)
+            {
+                let fgCGColor = rawColor as! CGColor
+                assertCGColorsEqual(
+                    fgCGColor,
+                    GalleyEditorTheme.technicalIDE.proseColor.resolvedCGColor(for: target),
+                    "Step \(step) AX proseColor"
+                )
+            }
+
+            XCTAssertEqual(
+                editor.scrollView.contentView.bounds.origin.y,
+                scrollAfterConflict,
+                accuracy: 0.001,
+                "Step \(step) scroll jump on appearance switch"
+            )
+        }
+
+        assertCGColorsDiffer(recordedLightRootColor, recordedDarkRootColor, "Light vs Dark ChromeRootView")
+        editor.dismissConflictDiffSheet()
+        editor.keepMyEdits()
+
+        let diagnostics = editor.diagnosticsSnapshot()
+        XCTAssertEqual(diagnostics.willSwitchToNSLayoutManagerCount, 0)
+        XCTAssertEqual(diagnostics.unsupportedAttributeAddedCount, 0)
+        XCTAssertTrue(textView.hasEmptyRenderingAttributes())
     }
 }

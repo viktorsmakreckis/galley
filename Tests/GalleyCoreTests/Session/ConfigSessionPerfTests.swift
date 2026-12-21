@@ -11,6 +11,18 @@ final class ConfigSessionPerfTests: XCTestCase {
         let expectedUnknownKeys: Set<String>
         let expectedSession: SessionSnapshot
         let expectedActiveWorkspaceId: WorkspaceID
+
+        var expectedAppliedOverrides: Int {
+            expectedChords.count
+        }
+
+        var expectedProcessedEntries: Int {
+            expectedChords.count + expectedUnknownKeys.count
+        }
+
+        var expectedWorkItemsPerTrial: Int {
+            expectedProcessedEntries + expectedSession.workspaces.count
+        }
     }
 
     private func makeStartupFixture() throws -> StartupFixture {
@@ -42,6 +54,9 @@ final class ConfigSessionPerfTests: XCTestCase {
             (.copyPathAndHeadingReference, "Cmd+Shift+Ctrl+C"),
             (.toggleOutline, "Cmd+L"),
             (.toggleViewMode, "Cmd+Opt+M"),
+            (.setAppearanceSystem, "Cmd+Ctrl+1"),
+            (.setAppearanceLight, "Cmd+Ctrl+2"),
+            (.setAppearanceDark, "Cmd+Ctrl+3"),
             (.selectWorkspace1, "Cmd+Opt+1"),
             (.selectWorkspace2, "Cmd+Opt+2"),
             (.selectWorkspace3, "Cmd+Opt+3"),
@@ -71,8 +86,8 @@ final class ConfigSessionPerfTests: XCTestCase {
 
         var rawJSONMap: [String: String] = [:]
         var expectedChords: [CommandId: KeyChord] = [:]
-        rawJSONMap.reserveCapacity(30)
-        expectedChords.reserveCapacity(25)
+        rawJSONMap.reserveCapacity(rawOverridePairs.count + unknownOverridePairs.count)
+        expectedChords.reserveCapacity(rawOverridePairs.count)
 
         for (commandId, rawChord) in rawOverridePairs {
             let parsed = try KeyChord.parse(rawChord).get()
@@ -132,7 +147,10 @@ final class ConfigSessionPerfTests: XCTestCase {
     ) -> BenchTrialOutcome {
         var errorCount = 0
 
-        if keymapResult.source != .loadedFile(processedEntries: 30, appliedOverrides: 25) {
+        if keymapResult.source != .loadedFile(
+            processedEntries: fixture.expectedProcessedEntries,
+            appliedOverrides: fixture.expectedAppliedOverrides
+        ) {
             errorCount += 1
         }
         if keymapResult.diagnostics.count != 5 {
@@ -211,7 +229,7 @@ final class ConfigSessionPerfTests: XCTestCase {
         }
 
         return BenchTrialOutcome(
-            workItems: 50,
+            workItems: fixture.expectedWorkItemsPerTrial,
             checksum: checksum,
             errorCount: errorCount > 0 ? 1 : 0
         )
@@ -265,9 +283,15 @@ final class ConfigSessionPerfTests: XCTestCase {
                     hash = BenchRunner.combineChecksum(hash, with: UInt64(chord.modifiers.rawValue))
                 }
             }
-            let ok = result.source == .loadedFile(processedEntries: 30, appliedOverrides: 25)
-                && result.diagnostics.count == 5
-            return BenchTrialOutcome(workItems: 30, checksum: hash, errorCount: ok ? 0 : 1)
+            let ok = result.source == .loadedFile(
+                processedEntries: fixture.expectedProcessedEntries,
+                appliedOverrides: fixture.expectedAppliedOverrides
+            ) && result.diagnostics.count == fixture.expectedUnknownKeys.count
+            return BenchTrialOutcome(
+                workItems: fixture.expectedProcessedEntries,
+                checksum: hash,
+                errorCount: ok ? 0 : 1
+            )
         }
 
         let staleCleanSummary = BenchRunner.run(
@@ -323,7 +347,13 @@ final class ConfigSessionPerfTests: XCTestCase {
         let keymapResultA = KeymapOverrideLoader(fileURL: fixture.keymapURL).load()
         let keymapResultB = KeymapOverrideLoader(fileURL: fixture.keymapURL).load()
         XCTAssertEqual(keymapResultA, keymapResultB)
-        XCTAssertEqual(keymapResultA.source, .loadedFile(processedEntries: 30, appliedOverrides: 25))
+        XCTAssertEqual(
+            keymapResultA.source,
+            .loadedFile(
+                processedEntries: fixture.expectedProcessedEntries,
+                appliedOverrides: fixture.expectedAppliedOverrides
+            )
+        )
         XCTAssertEqual(keymapResultA.diagnostics.count, 5)
         XCTAssertTrue(keymapResultA.diagnostics.allSatisfy { $0.severity == .warning })
 
@@ -373,7 +403,7 @@ final class ConfigSessionPerfTests: XCTestCase {
             fixture: fixture
         )
         XCTAssertEqual(outcomeA.errorCount, 0)
-        XCTAssertEqual(outcomeA.workItems, 50)
+        XCTAssertEqual(outcomeA.workItems, fixture.expectedWorkItemsPerTrial)
         XCTAssertNotEqual(outcomeA.checksum, BenchRunner.fnvOffsetBasis)
         XCTAssertEqual(outcomeA, outcomeB)
     }
@@ -384,7 +414,7 @@ final class ConfigSessionPerfTests: XCTestCase {
         guard BenchRunner.isBenchmarkModeEnabled else {
             let outcome = runColdLoadTrial(fixture: fixture)
             XCTAssertEqual(outcome.errorCount, 0)
-            XCTAssertEqual(outcome.workItems, 50)
+            XCTAssertEqual(outcome.workItems, fixture.expectedWorkItemsPerTrial)
             XCTAssertNotEqual(outcome.checksum, BenchRunner.fnvOffsetBasis)
             return
         }
@@ -406,7 +436,7 @@ final class ConfigSessionPerfTests: XCTestCase {
         try printBreakdown(fixture: fixture)
 
         XCTAssertEqual(summary.errorCount, 0)
-        XCTAssertEqual(summary.workItemCount, 250)
+        XCTAssertEqual(summary.workItemCount, fixture.expectedWorkItemsPerTrial * 5)
         XCTAssertLessThanOrEqual(summary.p99Milliseconds, 1.0)
         XCTAssertNotEqual(summary.checksum, BenchRunner.fnvOffsetBasis)
     }

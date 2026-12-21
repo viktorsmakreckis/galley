@@ -2,44 +2,37 @@ import AppKit
 import os
 
 internal enum BannerPalette {
-    static let canvasBackground = hexColor(0x16181D)
-    static let cardFill = hexColor(0x2A2012)
-    static let cardBorder = hexColor(0x8A611E)
-    static let titleAmber = hexColor(0xF2B642)
-    static let subtitleAmber = hexColor(0xD99B2E)
+    static let canvasBackground = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+    static let cardFill = ChromePalette.adaptiveColor(light: 0xFFF8EB, dark: 0x2A2012)
+    static let cardBorder = ChromePalette.adaptiveColor(light: 0xE2B86B, dark: 0x8A611E)
+    static let titleAmber = ChromePalette.adaptiveColor(light: 0x92400E, dark: 0xF2B642)
+    static let subtitleAmber = ChromePalette.adaptiveColor(light: 0xA15C07, dark: 0xD99B2E)
 
-    static let primaryFill = hexColor(0xE59A1E)
-    static let primaryPressedFill = hexColor(0xCF8816)
-    static let primaryText = hexColor(0x16181D)
+    static let primaryFill = ChromePalette.adaptiveColor(light: 0xB45309, dark: 0xE59A1E)
+    static let primaryPressedFill = ChromePalette.adaptiveColor(light: 0x92400E, dark: 0xCF8816)
+    static let primaryText = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
 
-    static let secondaryFill = hexColor(0x2E3440)
-    static let secondaryPressedFill = hexColor(0x3B4352)
-    static let secondaryBorder = hexColor(0x434B59)
-    static let secondaryText = hexColor(0xE6EDF3)
+    static let secondaryFill = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x2E3440)
+    static let secondaryPressedFill = ChromePalette.adaptiveColor(light: 0xEEF1F5, dark: 0x3B4352)
+    static let secondaryBorder = ChromePalette.adaptiveColor(light: 0xCBD2DC, dark: 0x434B59)
+    static let secondaryText = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xE6EDF3)
 
-    static let sheetHeaderBackground = hexColor(0x1C2029)
-    static let sheetDivider = hexColor(0x2E3440)
-    static let sheetTitleText = hexColor(0xF0F3F8)
-    static let sheetSecondaryText = hexColor(0xA5B1C2)
-    static let sheetGutterText = hexColor(0x6E7681)
+    static let sheetHeaderBackground = ChromePalette.adaptiveColor(light: 0xF5F6F8, dark: 0x1C2029)
+    static let sheetDivider = ChromePalette.adaptiveColor(light: 0xD8DEE6, dark: 0x2E3440)
+    static let sheetTitleText = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xF0F3F8)
+    static let sheetSecondaryText = ChromePalette.adaptiveColor(light: 0x525D6B, dark: 0xA5B1C2)
+    static let sheetGutterText = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x6E7681)
 
-    static let diffHunkBackground = hexColor(0x1C2536)
-    static let diffHunkText = hexColor(0x79C0FF)
-    static let diffRemovedBackground = hexColor(0x331C20)
-    static let diffRemovedText = hexColor(0xFFA198)
-    static let diffAddedBackground = hexColor(0x173022)
-    static let diffAddedText = hexColor(0x7EE787)
-    static let diffContextBackground = hexColor(0x16181D)
-    static let diffContextText = hexColor(0xC9D1D9)
-    static let diffMetaBackground = hexColor(0x1C2029)
-    static let diffMetaText = hexColor(0x8B949E)
-
-    static func hexColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> NSColor {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        let b = CGFloat(hex & 0xFF) / 255.0
-        return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
-    }
+    static let diffHunkBackground = ChromePalette.adaptiveColor(light: 0xDDF4FF, dark: 0x1C2536)
+    static let diffHunkText = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x79C0FF)
+    static let diffRemovedBackground = ChromePalette.adaptiveColor(light: 0xFFEBE9, dark: 0x331C20)
+    static let diffRemovedText = ChromePalette.adaptiveColor(light: 0xA40E26, dark: 0xFFA198)
+    static let diffAddedBackground = ChromePalette.adaptiveColor(light: 0xDAFBE1, dark: 0x173022)
+    static let diffAddedText = ChromePalette.adaptiveColor(light: 0x116329, dark: 0x7EE787)
+    static let diffContextBackground = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+    static let diffContextText = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xC9D1D9)
+    static let diffMetaBackground = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1C2029)
+    static let diffMetaText = ChromePalette.adaptiveColor(light: 0x57606A, dark: 0x8B949E)
 }
 
 internal enum BannerButtonStyle {
@@ -51,6 +44,7 @@ internal enum BannerButtonStyle {
 internal final class BannerActionButton: NSButton {
     private let style: BannerButtonStyle
     private let blocksFocus: Bool
+    private var isPressed = false
 
     init(
         title: String,
@@ -74,7 +68,7 @@ internal final class BannerActionButton: NSButton {
         refusesFirstResponder = blocksFocus
         wantsLayer = true
 
-        applyStyle(pressed: false)
+        applyStyle()
     }
 
     @available(*, unavailable)
@@ -96,9 +90,16 @@ internal final class BannerActionButton: NSButton {
         guard isEnabled else {
             return
         }
-        applyStyle(pressed: true)
+        isPressed = true
+        applyStyle()
         super.mouseDown(with: event)
-        applyStyle(pressed: false)
+        isPressed = false
+        applyStyle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
     }
 
     func preferredSize(height: CGFloat = 25, horizontalPadding: CGFloat = 12) -> NSSize {
@@ -106,23 +107,27 @@ internal final class BannerActionButton: NSButton {
         return NSSize(width: textWidth + horizontalPadding * 2, height: height)
     }
 
-    private func applyStyle(pressed: Bool) {
+    private func applyStyle() {
         guard let layer else {
             return
         }
         layer.cornerRadius = 6
         layer.masksToBounds = true
+        let appearance = effectiveAppearance
         switch style {
         case .primaryAmber:
-            layer.backgroundColor = (pressed ? BannerPalette.primaryPressedFill : BannerPalette.primaryFill).cgColor
+            let fill = isPressed ? BannerPalette.primaryPressedFill : BannerPalette.primaryFill
+            layer.backgroundColor = fill.resolvedCGColor(for: appearance)
             layer.borderWidth = 0
             layer.borderColor = nil
         case .secondarySlate:
-            layer.backgroundColor = (pressed ? BannerPalette.secondaryPressedFill : BannerPalette.secondaryFill).cgColor
+            let fill = isPressed ? BannerPalette.secondaryPressedFill : BannerPalette.secondaryFill
+            layer.backgroundColor = fill.resolvedCGColor(for: appearance)
             layer.borderWidth = 1
-            layer.borderColor = BannerPalette.secondaryBorder.cgColor
+            layer.borderColor = BannerPalette.secondaryBorder.resolvedCGColor(for: appearance)
         }
         applyTitleStyling()
+        needsDisplay = true
     }
 
     private func applyTitleStyling() {
@@ -296,7 +301,6 @@ public final class ConflictBannerView: NSView {
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = BannerPalette.canvasBackground.cgColor
 
         identifier = NSUserInterfaceItemIdentifier("galley.conflictBanner")
         setAccessibilityRole(.group)
@@ -318,7 +322,32 @@ public final class ConflictBannerView: NSView {
         card.addSubview(keep)
         card.addSubview(viewDiff)
 
+        applyAppearanceColors()
         isHidden = true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    internal var cardBackgroundLayerColor: CGColor? {
+        cardView.layer?.backgroundColor
+    }
+
+    internal var cardBorderLayerColor: CGColor? {
+        cardView.layer?.borderColor
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = BannerPalette.canvasBackground.resolvedCGColor(for: appearance)
+        cardView.layer?.backgroundColor = BannerPalette.cardFill.resolvedCGColor(for: appearance)
+        cardView.layer?.borderColor = BannerPalette.cardBorder.resolvedCGColor(for: appearance)
+        iconView.contentTintColor = BannerPalette.titleAmber
+        titleLabel.textColor = BannerPalette.titleAmber
+        subtitleLabel.textColor = BannerPalette.subtitleAmber
+        needsDisplay = true
     }
 
     @available(*, unavailable)

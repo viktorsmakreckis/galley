@@ -111,6 +111,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public var onSaveError: ((Error) -> Void)?
     public var onReloadError: ((Error) -> Void)?
 
+    internal struct AppearanceRefreshTimings: Sendable {
+        var applyThemeMs: Double = 0
+        var markDisplayMs: Double = 0
+    }
+
+    internal var lastAppearanceRefreshTimings = AppearanceRefreshTimings()
+
     private let editorScrollView: GalleyEditorScrollView
     private let autoWatchOpenedFiles: Bool
     private let editorUndoManager = UndoManager()
@@ -200,6 +207,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.onDidDrawFrame = { [weak self] in
             self?.completeEditToFrameInterval()
+        }
+        editorView.onEffectiveAppearanceDidChange = { [weak self] in
+            self?.refreshVisibleAppearance()
         }
         layoutDelegate.onDidDrawFragment = { [weak self] in
             self?.completeEditToFrameInterval()
@@ -1077,6 +1087,41 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
     }
 
+    public func refreshVisibleAppearance() {
+        guard syncPhase != .replacingDocument else {
+            return
+        }
+
+        var timings = AppearanceRefreshTimings()
+
+        func ms(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1_000.0 + Double(duration.components.attoseconds) / 1e15
+        }
+
+        let t0 = ContinuousClock.now
+        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
+        textView.insertionPointColor = theme.insertionPointColor
+        textView.selectedTextAttributes = [
+            .backgroundColor: theme.selectionBackgroundColor
+        ]
+        let t1 = ContinuousClock.now
+        timings.applyThemeMs = ms(t0.duration(to: t1))
+
+        Self.markSubviewsNeedsDisplay(in: textView)
+        textView.setNeedsDisplay(textView.visibleRect)
+        let t2 = ContinuousClock.now
+        timings.markDisplayMs = ms(t1.duration(to: t2))
+
+        lastAppearanceRefreshTimings = timings
+    }
+
+    private static func markSubviewsNeedsDisplay(in view: NSView) {
+        for subview in view.subviews {
+            subview.needsDisplay = true
+            markSubviewsNeedsDisplay(in: subview)
+        }
+    }
+
     public func setChromeMode(_ mode: EditorChromeMode) {
         guard documentState.chromeMode != mode else {
             return
@@ -1143,13 +1188,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public func layoutVisibleViewport() {
         flushPendingPostEditDirtyRanges()
         let layoutManager = textView.galleyTextLayoutManager
-        layoutManager.textViewportLayoutController.layoutViewport()
+        textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layoutManager.textViewportLayoutController.layoutViewport()
 
-        let visibleRect = textView.visibleRect
-        if visibleRect.height > 0 {
-            let origin = textView.textContainerOrigin
-            let containerRect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-            layoutManager.ensureLayout(for: containerRect)
+            let visibleRect = textView.visibleRect
+            if visibleRect.height > 0 {
+                let origin = textView.textContainerOrigin
+                let containerRect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+                layoutManager.ensureLayout(for: containerRect)
+            }
         }
 
         syncViewportLineRangeFromLayout()

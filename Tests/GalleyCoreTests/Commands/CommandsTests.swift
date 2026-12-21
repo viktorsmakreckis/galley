@@ -255,9 +255,9 @@ final class CommandsTests: XCTestCase {
         }
     }
 
-    func testDefaultRegistryCoversAll25CommandsWithUniqueChordsAndSelectors() {
+    func testDefaultRegistryCoversAll28CommandsWithUniqueChordsAndSelectors() {
         let registry = CommandRegistry.default
-        XCTAssertEqual(registry.allDescriptors.count, 25)
+        XCTAssertEqual(registry.allDescriptors.count, 28)
         assertInjective(registry)
 
         let expected: [(id: CommandId, title: String, category: CommandCategory, chord: String?)] = [
@@ -269,6 +269,9 @@ final class CommandsTests: XCTestCase {
             (.copyPathAndHeadingReference, "Copy Path and Heading Reference", .clipboard, "Cmd+Shift+Opt+C"),
             (.toggleOutline, "Toggle Outline", .view, "Cmd+Shift+\\"),
             (.toggleViewMode, "Toggle View Mode", .view, "Cmd+Shift+M"),
+            (.setAppearanceSystem, "Appearance: System", .view, nil),
+            (.setAppearanceLight, "Appearance: Light", .view, nil),
+            (.setAppearanceDark, "Appearance: Dark", .view, nil),
             (.selectWorkspace1, "Select Workspace 1", .workspace, "Cmd+1"),
             (.selectWorkspace2, "Select Workspace 2", .workspace, "Cmd+2"),
             (.selectWorkspace3, "Select Workspace 3", .workspace, "Cmd+3"),
@@ -311,7 +314,17 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(paletteEnabled, [.openFolder, .openFile])
 
         let emptyWorkspaceEnabled = Set(registry.enabledCommands(in: .emptyWorkspace).map(\.id))
-        XCTAssertEqual(emptyWorkspaceEnabled, [.openFolder, .openFile, .openCommandPalette])
+        XCTAssertEqual(
+            emptyWorkspaceEnabled,
+            [
+                .openFolder,
+                .openFile,
+                .openCommandPalette,
+                .setAppearanceSystem,
+                .setAppearanceLight,
+                .setAppearanceDark
+            ]
+        )
 
         let outlineEnabled = Set(registry.enabledCommands(in: .outline).map(\.id))
         XCTAssertEqual(
@@ -332,6 +345,12 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(registry.isEnabled(.copyMarkdown, in: .emptyWorkspace))
         XCTAssertFalse(registry.isEnabled(.openCommandPalette, in: .palette))
         XCTAssertTrue(registry.isEnabled(.openCommandPalette, in: .emptyWorkspace))
+        for appearanceCommand in [CommandId.setAppearanceSystem, .setAppearanceLight, .setAppearanceDark] {
+            XCTAssertTrue(registry.isEnabled(appearanceCommand, in: .editor))
+            XCTAssertTrue(registry.isEnabled(appearanceCommand, in: .outline))
+            XCTAssertTrue(registry.isEnabled(appearanceCommand, in: .emptyWorkspace))
+            XCTAssertFalse(registry.isEnabled(appearanceCommand, in: .palette))
+        }
     }
 
     func testRuntimeStateEnablementPredicates() {
@@ -426,7 +445,14 @@ final class CommandsTests: XCTestCase {
         )
         XCTAssertEqual(
             Set(registry.enabledCommands(in: zeroWorkspaceEditor).map(\.id)),
-            [.openFolder, .openFile, .openCommandPalette]
+            [
+                .openFolder,
+                .openFile,
+                .openCommandPalette,
+                .setAppearanceSystem,
+                .setAppearanceLight,
+                .setAppearanceDark
+            ]
         )
     }
 

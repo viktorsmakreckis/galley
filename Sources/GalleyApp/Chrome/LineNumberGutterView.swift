@@ -50,13 +50,19 @@ public final class LineNumberGutterView: NSView {
         nil
     }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else {
             return
         }
 
+        let appearance = effectiveAppearance
         context.saveGState()
-        context.setStrokeColor(ChromePalette.gutterDivider.cgColor)
+        context.setStrokeColor(ChromePalette.gutterDivider.resolvedCGColor(for: appearance))
         context.setLineWidth(1.0)
         let hairlineX = bounds.width - 0.5
         context.move(to: CGPoint(x: hairlineX, y: 0))
@@ -173,13 +179,15 @@ public final class LineNumberGutterView: NSView {
             }
 
             let attrs = (lineIndex.rawValue == activeLine) ? activeAttributes : mutedAttributes
-            let label = NSAttributedString(string: "\(lineIndex.oneBased)", attributes: attrs)
-            let ctLine = CTLineCreateWithAttributedString(label)
-            let width = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
-            let drawX = max(2, Self.lineNumberRightEdgeX - width)
+            appearance.performAsCurrentDrawingAppearance {
+                let label = NSAttributedString(string: "\(lineIndex.oneBased)", attributes: attrs)
+                let ctLine = CTLineCreateWithAttributedString(label)
+                let width = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+                let drawX = max(2, Self.lineNumberRightEdgeX - width)
 
-            context.textPosition = CGPoint(x: drawX, y: baselineY)
-            CTLineDraw(ctLine, context)
+                context.textPosition = CGPoint(x: drawX, y: baselineY)
+                CTLineDraw(ctLine, context)
+            }
             return true
         }
 

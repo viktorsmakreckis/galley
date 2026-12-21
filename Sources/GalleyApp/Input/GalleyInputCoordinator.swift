@@ -28,6 +28,9 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
     @objc public func copyPathAndHeadingReference(_ sender: Any?) {}
     @objc public func toggleOutline(_ sender: Any?) {}
     @objc public func toggleViewMode(_ sender: Any?) {}
+    @objc public func setAppearanceSystem(_ sender: Any?) {}
+    @objc public func setAppearanceLight(_ sender: Any?) {}
+    @objc public func setAppearanceDark(_ sender: Any?) {}
     @objc public func selectWorkspace1(_ sender: Any?) {}
     @objc public func selectWorkspace2(_ sender: Any?) {}
     @objc public func selectWorkspace3(_ sender: Any?) {}
@@ -50,6 +53,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
     public weak var windowController: MainWindowController?
     public let builtMainMenu: BuiltMainMenu
     public let router: OptionCInputRouter
+    public let appearanceController: AppearanceController
 
     public var registry: CommandRegistry {
         builtMainMenu.registry
@@ -71,14 +75,17 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
 
     public init(
         builtMainMenu: BuiltMainMenu,
-        defaultRegistry: CommandRegistry = .default
+        defaultRegistry: CommandRegistry = .default,
+        appearanceController: AppearanceController = .shared
     ) {
         self.builtMainMenu = builtMainMenu
         self.router = OptionCInputRouter(
             activeRegistry: builtMainMenu.registry,
             defaultRegistry: defaultRegistry
         )
+        self.appearanceController = appearanceController
         super.init()
+        syncAppearanceMenuItemStates()
     }
 
     deinit {
@@ -91,6 +98,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         detach()
         self.windowController = windowController
         windowController.window?.delegate = self
+        syncAppearanceMenuItemStates()
 
         if installEventMonitor {
             keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -209,7 +217,20 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         else {
             return false
         }
+        if let menuItem = item as? NSMenuItem,
+           let appearancePreference = AppearancePreference(commandId: descriptor.id)
+        {
+            menuItem.state = (appearanceController.preference == appearancePreference) ? .on : .off
+        }
         return validateCommand(descriptor.id)
+    }
+
+    public func syncAppearanceMenuItemStates() {
+        let activePreference = appearanceController.preference
+        for preference in AppearancePreference.allCases {
+            builtMainMenu.menuItem(for: preference.commandId)?.state =
+                (preference == activePreference) ? .on : .off
+        }
     }
 
     public func validateCommandViaResponderChain(
@@ -310,6 +331,30 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             return
         }
         windowController?.toggleViewMode(sender)
+    }
+
+    @objc public func setAppearanceSystem(_ sender: Any?) {
+        guard validateCommand(.setAppearanceSystem) else {
+            return
+        }
+        appearanceController.setPreference(.system)
+        syncAppearanceMenuItemStates()
+    }
+
+    @objc public func setAppearanceLight(_ sender: Any?) {
+        guard validateCommand(.setAppearanceLight) else {
+            return
+        }
+        appearanceController.setPreference(.light)
+        syncAppearanceMenuItemStates()
+    }
+
+    @objc public func setAppearanceDark(_ sender: Any?) {
+        guard validateCommand(.setAppearanceDark) else {
+            return
+        }
+        appearanceController.setPreference(.dark)
+        syncAppearanceMenuItemStates()
     }
 
     @objc public func selectWorkspace1(_ sender: Any?) {

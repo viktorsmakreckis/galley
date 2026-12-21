@@ -23,6 +23,9 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let writeRelaunchExpectationPath: String?
     public let keymapFilePath: String?
     public let inputLiveProbe: Bool
+    public let appearancePreference: AppearancePreference?
+    public let appearanceLiveProbe: Bool
+    public let appearanceScreenshotsDir: String?
 
     public init(
         smokeExit: Bool = false,
@@ -43,7 +46,10 @@ public struct LaunchConfiguration: Sendable, Equatable {
         workspaceRelaunchProbePath: String? = nil,
         writeRelaunchExpectationPath: String? = nil,
         keymapFilePath: String? = nil,
-        inputLiveProbe: Bool = false
+        inputLiveProbe: Bool = false,
+        appearancePreference: AppearancePreference? = nil,
+        appearanceLiveProbe: Bool = false,
+        appearanceScreenshotsDir: String? = nil
     ) {
         self.smokeExit = smokeExit
         self.printLaunchMilliseconds = printLaunchMilliseconds
@@ -64,6 +70,9 @@ public struct LaunchConfiguration: Sendable, Equatable {
         self.writeRelaunchExpectationPath = writeRelaunchExpectationPath
         self.keymapFilePath = keymapFilePath
         self.inputLiveProbe = inputLiveProbe
+        self.appearancePreference = appearancePreference
+        self.appearanceLiveProbe = appearanceLiveProbe
+        self.appearanceScreenshotsDir = appearanceScreenshotsDir
     }
 
     public static func parse(arguments: [String]) -> LaunchConfiguration {
@@ -86,6 +95,9 @@ public struct LaunchConfiguration: Sendable, Equatable {
         var writeRelaunchExpectationPath: String?
         var keymapFilePath: String?
         var inputLiveProbe = false
+        var appearancePreference: AppearancePreference?
+        var appearanceLiveProbe = false
+        var appearanceScreenshotsDir: String?
 
         var index = 0
         while index < arguments.count {
@@ -112,6 +124,18 @@ public struct LaunchConfiguration: Sendable, Equatable {
                 workspaceLiveProbe = true
             case "--input-live-probe":
                 inputLiveProbe = true
+            case "--appearance-live-probe":
+                appearanceLiveProbe = true
+            case "--appearance":
+                if index + 1 < arguments.count {
+                    index += 1
+                    appearancePreference = AppearancePreference(rawValue: arguments[index].lowercased())
+                }
+            case "--appearance-screenshots":
+                if index + 1 < arguments.count {
+                    index += 1
+                    appearanceScreenshotsDir = arguments[index]
+                }
             case "--keymap-file":
                 if index + 1 < arguments.count {
                     index += 1
@@ -206,7 +230,10 @@ public struct LaunchConfiguration: Sendable, Equatable {
             workspaceRelaunchProbePath: workspaceRelaunchProbePath,
             writeRelaunchExpectationPath: writeRelaunchExpectationPath,
             keymapFilePath: keymapFilePath,
-            inputLiveProbe: inputLiveProbe
+            inputLiveProbe: inputLiveProbe,
+            appearancePreference: appearancePreference,
+            appearanceLiveProbe: appearanceLiveProbe,
+            appearanceScreenshotsDir: appearanceScreenshotsDir
         )
     }
 }
@@ -261,6 +288,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let overridePreference = configuration.appearancePreference {
+            NSApplication.shared.appearance = AppearanceController.nsAppearance(for: overridePreference)
+        } else {
+            AppearanceController.shared.applyCurrentPreference()
+        }
+
         let keymapURL: URL
         if let explicitKeymapPath = configuration.keymapFilePath {
             let expanded = (explicitKeymapPath as NSString).expandingTildeInPath
@@ -284,11 +317,13 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             && !configuration.workspaceLiveProbe
             && !isWorkspaceRelaunchProbe
             && !configuration.inputLiveProbe
+            && !configuration.appearanceLiveProbe
 
         shouldPersistSessionOnTerminate = !isSmokeOnly
             && !configuration.liveProbe
             && !configuration.chromeLiveProbe
             && !configuration.inputLiveProbe
+            && !configuration.appearanceLiveProbe
             && !isWorkspaceRelaunchProbe
             && (configuration.sessionFilePath != nil || configuration.holdSeconds == nil)
 
@@ -303,7 +338,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         let controller = MainWindowController(
             contentRect: MainWindowController.defaultWindowRect,
             initialMode: resolvedMode,
-            autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe,
+            autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe && !configuration.appearanceLiveProbe,
             sessionStore: sessionStore
         )
         controller.onError = { [weak controller] error in
@@ -329,6 +364,26 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             exit(1)
         }
         window.center()
+
+        if configuration.appearanceLiveProbe {
+            controller.showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
+            window.layoutIfNeeded()
+            let probeOK = runAppearanceLiveProbe(
+                on: controller,
+                coordinator: coordinator,
+                screenshotsDir: configuration.appearanceScreenshotsDir
+            )
+            coordinator.detach()
+            controller.shutdownWorkspaces()
+            if !probeOK {
+                exit(1)
+            }
+            DispatchQueue.main.async {
+                NSApplication.shared.terminate(nil)
+            }
+            return
+        }
 
         if configuration.inputLiveProbe {
             controller.showWindow(nil)
@@ -2153,7 +2208,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             return false
         }
         bitmapRep.size = bounds.size
-        view.cacheDisplay(in: bounds, to: bitmapRep)
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.cacheDisplay(in: bounds, to: bitmapRep)
+        }
 
         guard let pngData = bitmapRep.representation(using: .png, properties: [:]) else {
             return false
@@ -2170,6 +2227,511 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         } catch {
             return false
         }
+    }
+
+    private func saveCompositeScreenshot(
+        baseView: NSView,
+        baseWindow: NSWindow,
+        overlayView: NSView,
+        overlayWindow: NSWindow,
+        cornerRadius: CGFloat,
+        to path: String
+    ) -> Bool {
+        let captureOverlayView = overlayView
+
+        let baseBounds = baseView.bounds
+        let overlayBounds = captureOverlayView.bounds
+        guard baseBounds.width > 0, baseBounds.height > 0,
+              overlayBounds.width > 0, overlayBounds.height > 0
+        else {
+            return false
+        }
+
+        let scale = max(baseWindow.backingScaleFactor, 2.0)
+        let basePixelsWide = max(1, Int(ceil(baseBounds.width * scale)))
+        let basePixelsHigh = max(1, Int(ceil(baseBounds.height * scale)))
+
+        guard let baseRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: basePixelsWide,
+            pixelsHigh: basePixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return false
+        }
+        baseRep.size = baseBounds.size
+        baseView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            baseView.cacheDisplay(in: baseBounds, to: baseRep)
+        }
+
+        let overlayPixelsWide = max(1, Int(ceil(overlayBounds.width * scale)))
+        let overlayPixelsHigh = max(1, Int(ceil(overlayBounds.height * scale)))
+        guard let overlayRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: overlayPixelsWide,
+            pixelsHigh: overlayPixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return false
+        }
+        overlayRep.size = overlayBounds.size
+        captureOverlayView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            captureOverlayView.cacheDisplay(in: overlayBounds, to: overlayRep)
+        }
+
+        guard let composedRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: basePixelsWide,
+            pixelsHigh: basePixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ),
+              let graphicsContext = NSGraphicsContext(bitmapImageRep: composedRep)
+        else {
+            return false
+        }
+        composedRep.size = baseBounds.size
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphicsContext
+        let cgContext = graphicsContext.cgContext
+        cgContext.scaleBy(x: scale, y: scale)
+
+        baseRep.draw(in: NSRect(origin: .zero, size: baseBounds.size))
+
+        let relX = overlayWindow.frame.origin.x - baseWindow.frame.origin.x
+        let relY = overlayWindow.frame.origin.y - baseWindow.frame.origin.y
+        let overlayRect = NSRect(
+            x: relX,
+            y: relY,
+            width: overlayBounds.width,
+            height: overlayBounds.height
+        )
+
+        let clipPath = NSBezierPath(
+            roundedRect: overlayRect,
+            xRadius: cornerRadius,
+            yRadius: cornerRadius
+        )
+        let shadowColor = ChromePalette.popoverShadow.resolvedCGColor(for: baseView.effectiveAppearance)
+        cgContext.saveGState()
+        cgContext.setShadow(
+            offset: CGSize(width: 0, height: -8),
+            blur: 24,
+            color: shadowColor
+        )
+        let fillColor = PanelPalette.sheetTintOverlay.resolvedColor(for: baseView.effectiveAppearance)
+        fillColor.setFill()
+        clipPath.fill()
+        cgContext.restoreGState()
+
+        cgContext.saveGState()
+        clipPath.addClip()
+        overlayRep.draw(in: overlayRect)
+        cgContext.restoreGState()
+
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let pngData = composedRep.representation(using: .png, properties: [:]) else {
+            return false
+        }
+
+        let outputURL = URL(fileURLWithPath: path)
+        do {
+            try FileManager.default.createDirectory(
+                at: outputURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try pngData.write(to: outputURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func runAppearanceLiveProbe(
+        on controller: MainWindowController,
+        coordinator: GalleyInputCoordinator,
+        screenshotsDir: String?
+    ) -> Bool {
+        guard let window = controller.window else {
+            return false
+        }
+
+        let previousAppearance = NSApplication.shared.appearance
+        defer {
+            NSApplication.shared.appearance = previousAppearance
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-appearance-live-probe-\(UUID().uuidString)", isDirectory: true)
+        let repoDir = tempDir.appendingPathComponent("galley-demo", isDirectory: true)
+        let docsDir = repoDir.appendingPathComponent("docs", isDirectory: true)
+        let srcDir = repoDir.appendingPathComponent("Sources", isDirectory: true)
+        let readmeURL = repoDir.appendingPathComponent("README.md")
+        let archURL = docsDir.appendingPathComponent("architecture.md")
+        let tokensURL = docsDir.appendingPathComponent("design-tokens.md")
+        let swiftURL = srcDir.appendingPathComponent("ThemeEngine.swift")
+
+        let showcaseMarkdown = """
+        # Galley Appearance Showcase
+
+        Galley renders **plain-text Markdown** with *quiet, readable prose*, ~~deprecated markup~~, `NSTextLayoutManager` tokens, and [adaptive palettes](https://example.com/galley).
+
+        ## Typography & Contrast
+
+        > Native macOS System, Light, and Dark appearances update every window, floating panel, conflict banner, and TextKit 2 paragraph in place without populating `renderingAttributes`.
+
+        Move the caret into **revealed bold delimiters** or inspect the crisp contrast on both Light and Dark canvases.
+
+        ## Architecture
+
+        ```swift
+        @MainActor
+        public func applyAppearance(_ preference: AppearancePreference) {
+            NSApplication.shared.appearance = AppearanceController.nsAppearance(for: preference)
+        }
+        ```
+
+        ### Verification Checklist
+
+        Every `CALayer` border, surface tint, selection card, and diff hunk resolves against `effectiveAppearance` with `0` TextKit 1 fallbacks.
+        """
+
+        do {
+            try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+            try Data(showcaseMarkdown.utf8).write(to: readmeURL)
+            try Data("# Architecture\n\nTextKit 2 pipeline notes.\n".utf8).write(to: archURL)
+            try Data("# Design Tokens\n\nLight and Dark palette pairs.\n".utf8).write(to: tokensURL)
+            try Data("struct ThemeEngine {}\n".utf8).write(to: swiftURL)
+        } catch {
+            fputs("error: failed creating appearance probe fixture: \(error)\n", stderr)
+            return false
+        }
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        do {
+            let session = try controller.openWorkspace(
+                at: repoDir,
+                initialFileURL: readmeURL,
+                chromeMode: .technicalIDE
+            )
+            let now = Date().timeIntervalSinceReferenceDate
+            controller.panelCoordinator.recordFileVisit(
+                relativePath: "docs/architecture.md",
+                workspaceId: session.id,
+                at: now - 120
+            )
+            controller.panelCoordinator.recordFileVisit(
+                relativePath: "docs/design-tokens.md",
+                workspaceId: session.id,
+                at: now - 600
+            )
+            controller.panelCoordinator.recordFileVisit(
+                relativePath: "docs/design-tokens.md",
+                workspaceId: session.id,
+                at: now - 300
+            )
+        } catch {
+            fputs("error: failed opening appearance probe workspace: \(error)\n", stderr)
+            return false
+        }
+
+        func cgColorsMatch(_ lhs: CGColor?, _ rhs: CGColor?, tolerance: CGFloat = 0.015) -> Bool {
+            guard let lhs, let rhs,
+                  let leftNS = NSColor(cgColor: lhs)?.usingColorSpace(.sRGB),
+                  let rightNS = NSColor(cgColor: rhs)?.usingColorSpace(.sRGB)
+            else {
+                return false
+            }
+            return abs(leftNS.redComponent - rightNS.redComponent) <= tolerance
+                && abs(leftNS.greenComponent - rightNS.greenComponent) <= tolerance
+                && abs(leftNS.blueComponent - rightNS.blueComponent) <= tolerance
+                && abs(leftNS.alphaComponent - rightNS.alphaComponent) <= tolerance
+        }
+
+        let editor = controller.editorController
+        let textView = editor.textView
+        let panelCoordinator = controller.panelCoordinator
+        let diskConflictText = showcaseMarkdown.replacingOccurrences(
+            of: "Every `CALayer` border",
+            with: "External disk edit: every `CALayer` border"
+        )
+        let conflictIdentity = FileIdentity(
+            inode: 888_123,
+            sha256: FileIdentity.sha256(of: Data(diskConflictText.utf8))
+        )
+
+        func applyAppearanceAndFlush(_ preference: AppearancePreference) {
+            NSApplication.shared.appearance = AppearanceController.nsAppearance(for: preference)
+            window.layoutIfNeeded()
+            editor.layoutVisibleViewport()
+            window.displayIfNeeded()
+            panelCoordinator.quickSwitcherPanel.window.layoutIfNeeded()
+            panelCoordinator.quickSwitcherPanel.window.displayIfNeeded()
+            panelCoordinator.commandPalettePanel.window.layoutIfNeeded()
+            panelCoordinator.commandPalettePanel.window.displayIfNeeded()
+            editor.activeDiffSheet?.sheetWindow.layoutIfNeeded()
+            editor.activeDiffSheet?.sheetWindow.displayIfNeeded()
+            CATransaction.flush()
+        }
+
+        controller.setChromeMode(.technicalIDE)
+        window.makeFirstResponder(textView)
+
+        editor.handleWatcherEvent(
+            .documentReloaded(
+                url: readmeURL,
+                outcome: .conflictDetected(
+                    diskInode: conflictIdentity.inode,
+                    diskSHA256: conflictIdentity.sha256,
+                    diskText: diskConflictText
+                ),
+                state: .conflict(
+                    baseInode: 1,
+                    diskInode: conflictIdentity.inode,
+                    diskSHA256: conflictIdentity.sha256
+                )
+            )
+        )
+        editor.presentConflictDiffSheet()
+
+        let probeQuickSwitcher = panelCoordinator.quickSwitcherPanel
+        probeQuickSwitcher.configureLayout(forParentFrame: window.frame)
+        let probeCommandPalette = panelCoordinator.commandPalettePanel
+        probeCommandPalette.configureLayout(forParentFrame: window.frame)
+        let probeSwitcherBackdrop = probeQuickSwitcher.window.contentView as? PanelBackdropView
+        let probePaletteBackdrop = probeCommandPalette.window.contentView as? PanelBackdropView
+
+        let baselineScrollY = editor.scrollView.contentView.bounds.origin.y
+        var layerChecksPassed = 0
+        var layerChecksTotal = 0
+        var maxScrollDelta: CGFloat = 0
+
+        for step in 0..<10 {
+            let preference: AppearancePreference = (step % 2 == 0) ? .light : .dark
+            guard let expectedAppearance = AppearanceController.nsAppearance(for: preference) else {
+                return false
+            }
+
+            applyAppearanceAndFlush(preference)
+            let scrollDelta = abs(editor.scrollView.contentView.bounds.origin.y - baselineScrollY)
+            maxScrollDelta = max(maxScrollDelta, scrollDelta)
+
+            let checks: [(CGColor?, NSColor)] = [
+                (controller.chromeRootView.layer?.backgroundColor, ChromePalette.canvasBackground),
+                (controller.breadcrumbBar.layer?.backgroundColor, ChromePalette.chromeSurface),
+                (controller.statusStripView.layer?.backgroundColor, ChromePalette.statusStripBackground),
+                (controller.worktreeSidebarView.layer?.backgroundColor, ChromePalette.chromeSurface),
+                (controller.documentSymbolsView.layer?.backgroundColor, ChromePalette.chromeSurface),
+                (controller.floatingOutlinePopoverView.contentBackgroundLayerColor, ChromePalette.popoverTintOverlay),
+                (editor.conflictBannerView.cardBackgroundLayerColor, BannerPalette.cardFill),
+                (editor.conflictBannerView.cardBorderLayerColor, BannerPalette.cardBorder),
+                (editor.activeDiffSheet?.rootBackgroundLayerColor, BannerPalette.canvasBackground),
+                (editor.activeDiffSheet?.headerBackgroundLayerColor, BannerPalette.sheetHeaderBackground),
+                (probeSwitcherBackdrop?.contentContainerView.layer?.backgroundColor, PanelPalette.sheetTintOverlay),
+                (probePaletteBackdrop?.contentContainerView.layer?.backgroundColor, PanelPalette.sheetTintOverlay)
+            ]
+
+            for (actual, expectedToken) in checks {
+                layerChecksTotal += 1
+                if cgColorsMatch(actual, expectedToken.resolvedCGColor(for: expectedAppearance)) {
+                    layerChecksPassed += 1
+                }
+            }
+        }
+
+        editor.dismissConflictDiffSheet()
+        editor.keepMyEdits()
+
+        var screenshotsSaved = 0
+        var screenshotsExpected = 0
+        if let rawDir = screenshotsDir, !rawDir.isEmpty {
+            let expandedDir = (rawDir as NSString).expandingTildeInPath
+            let baseDirURL = URL(fileURLWithPath: expandedDir, isDirectory: true)
+            let captureRootView = window.contentView?.superview ?? window.contentView
+
+            if let captureRootView {
+                for preference in [AppearancePreference.light, AppearancePreference.dark] {
+                    let suffix = preference.rawValue
+                    applyAppearanceAndFlush(preference)
+
+                    controller.setChromeMode(.technicalIDE)
+                    controller.setOutlineVisible(true)
+                    editor.setSelection(NSRange(location: 0, length: 0))
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if saveScreenshot(
+                        of: captureRootView,
+                        window: window,
+                        to: baseDirURL.appendingPathComponent("technical-ide-\(suffix).png").path
+                    ) {
+                        screenshotsSaved += 1
+                    }
+
+                    controller.setChromeMode(.monospaceWriter)
+                    controller.setOutlineVisible(false)
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if saveScreenshot(
+                        of: captureRootView,
+                        window: window,
+                        to: baseDirURL.appendingPathComponent("monospace-writer-\(suffix).png").path
+                    ) {
+                        screenshotsSaved += 1
+                    }
+
+                    controller.setOutlineVisible(true)
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if saveScreenshot(
+                        of: captureRootView,
+                        window: window,
+                        to: baseDirURL.appendingPathComponent("floating-outline-\(suffix).png").path
+                    ) {
+                        screenshotsSaved += 1
+                    }
+                    controller.setOutlineVisible(false)
+
+                    controller.setChromeMode(.technicalIDE)
+                    controller.setOutlineVisible(true)
+                    applyAppearanceAndFlush(preference)
+
+                    panelCoordinator.presentQuickSwitcher()
+                    _ = panelCoordinator.quickSwitcherPanel.updateQuery("md")
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if let panelContent = panelCoordinator.quickSwitcherPanel.window.contentView,
+                       saveCompositeScreenshot(
+                           baseView: captureRootView,
+                           baseWindow: window,
+                           overlayView: panelContent,
+                           overlayWindow: panelCoordinator.quickSwitcherPanel.window,
+                           cornerRadius: PanelBackdropView.cornerRadius,
+                           to: baseDirURL.appendingPathComponent("quick-switcher-\(suffix).png").path
+                       )
+                    {
+                        screenshotsSaved += 1
+                    }
+                    panelCoordinator.dismissActivePanel(restoreFocus: true)
+
+                    panelCoordinator.presentCommandPalette()
+                    _ = panelCoordinator.commandPalettePanel.updateQuery("")
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if let panelContent = panelCoordinator.commandPalettePanel.window.contentView,
+                       saveCompositeScreenshot(
+                           baseView: captureRootView,
+                           baseWindow: window,
+                           overlayView: panelContent,
+                           overlayWindow: panelCoordinator.commandPalettePanel.window,
+                           cornerRadius: PanelBackdropView.cornerRadius,
+                           to: baseDirURL.appendingPathComponent("command-palette-\(suffix).png").path
+                       )
+                    {
+                        screenshotsSaved += 1
+                    }
+                    panelCoordinator.dismissActivePanel(restoreFocus: true)
+
+                    editor.handleWatcherEvent(
+                        .documentReloaded(
+                            url: readmeURL,
+                            outcome: .conflictDetected(
+                                diskInode: conflictIdentity.inode,
+                                diskSHA256: conflictIdentity.sha256,
+                                diskText: diskConflictText
+                            ),
+                            state: .conflict(
+                                baseInode: 1,
+                                diskInode: conflictIdentity.inode,
+                                diskSHA256: conflictIdentity.sha256
+                            )
+                        )
+                    )
+                    applyAppearanceAndFlush(preference)
+                    screenshotsExpected += 1
+                    if saveScreenshot(
+                        of: captureRootView,
+                        window: window,
+                        to: baseDirURL.appendingPathComponent("conflict-banner-\(suffix).png").path
+                    ) {
+                        screenshotsSaved += 1
+                    }
+
+                    editor.presentConflictDiffSheet()
+                    if let diffSheet = editor.activeDiffSheet,
+                       let sheetView = diffSheet.sheetWindow.contentView
+                    {
+                        let sheetSize = diffSheet.sheetWindow.frame.size
+                        let sheetOrigin = NSPoint(
+                            x: floor(window.frame.midX - sheetSize.width * 0.5),
+                            y: floor(window.frame.midY - sheetSize.height * 0.5)
+                        )
+                        diffSheet.sheetWindow.setFrameOrigin(sheetOrigin)
+                        applyAppearanceAndFlush(preference)
+                        screenshotsExpected += 1
+                        if saveCompositeScreenshot(
+                            baseView: captureRootView,
+                            baseWindow: window,
+                            overlayView: sheetView,
+                            overlayWindow: diffSheet.sheetWindow,
+                            cornerRadius: 10,
+                            to: baseDirURL.appendingPathComponent("conflict-diff-sheet-\(suffix).png").path
+                        ) {
+                            screenshotsSaved += 1
+                        }
+                    }
+                    editor.dismissConflictDiffSheet()
+                    editor.keepMyEdits()
+                }
+            }
+        }
+
+        let diagnostics = editor.diagnosticsSnapshot()
+        let emptyRendering = textView.hasEmptyRenderingAttributes()
+        let allOK = layerChecksPassed == layerChecksTotal
+            && maxScrollDelta <= 0.001
+            && diagnostics.willSwitchToNSLayoutManagerCount == 0
+            && diagnostics.unsupportedAttributeAddedCount == 0
+            && emptyRendering
+            && screenshotsSaved == screenshotsExpected
+
+        print(
+            String(
+                format: "appearance_live_probe_summary switches=10 layer_checks=%d/%d scroll_delta=%.4f tk1=%d unsupported=%d empty_rendering=%@ screenshots=%d/%d ok=%@",
+                layerChecksPassed,
+                layerChecksTotal,
+                maxScrollDelta,
+                diagnostics.willSwitchToNSLayoutManagerCount,
+                diagnostics.unsupportedAttributeAddedCount,
+                emptyRendering ? "true" : "false",
+                screenshotsSaved,
+                screenshotsExpected,
+                allOK ? "true" : "false"
+            )
+        )
+        fflush(stdout)
+        return allOK
     }
 }
 

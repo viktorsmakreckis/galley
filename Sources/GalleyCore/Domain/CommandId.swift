@@ -7,6 +7,9 @@ public enum CommandId: String, Sendable, Equatable, Hashable, Codable, CaseItera
     case copyPathAndHeadingReference
     case toggleOutline
     case toggleViewMode
+    case setAppearanceSystem
+    case setAppearanceLight
+    case setAppearanceDark
     case selectWorkspace1
     case selectWorkspace2
     case selectWorkspace3

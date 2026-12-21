@@ -14,7 +14,6 @@ public final class FloatingPanelWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
-        appearance = NSAppearance(named: .darkAqua)
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -55,16 +54,13 @@ public final class PanelBackdropView: NSVisualEffectView {
     public override init(frame frameRect: NSRect) {
         let container = FlippedPanelContainerView(frame: frameRect)
         container.wantsLayer = true
-        container.layer?.backgroundColor = PanelPalette.sheetTintOverlay.cgColor
         container.layer?.cornerRadius = Self.cornerRadius
         container.layer?.masksToBounds = true
         container.layer?.borderWidth = 1
-        container.layer?.borderColor = PanelPalette.sheetBorder.cgColor
         self.contentContainerView = container
 
         super.init(frame: frameRect)
 
-        appearance = NSAppearance(named: .darkAqua)
         material = .hudWindow
         blendingMode = .behindWindow
         state = .active
@@ -73,6 +69,7 @@ public final class PanelBackdropView: NSVisualEffectView {
         autoresizesSubviews = false
 
         addSubview(container)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -82,6 +79,20 @@ public final class PanelBackdropView: NSVisualEffectView {
 
     public override var isFlipped: Bool {
         true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        contentContainerView.layer?.backgroundColor = PanelPalette.sheetTintOverlay.resolvedCGColor(for: appearance)
+        contentContainerView.layer?.borderColor = PanelPalette.sheetBorder.resolvedCGColor(for: appearance)
+        if let window, window.isVisible {
+            window.invalidateShadow()
+        }
     }
 
     public override func layout() {
@@ -117,7 +128,12 @@ public final class PanelSearchTextField: NSTextField, NSTextFieldDelegate {
     public var onCommit: (() -> Void)?
     public var onCancel: (() -> Void)?
 
+    private let placeholderText: String
+    private let fieldFont: NSFont
+
     public init(placeholder: String, font: NSFont) {
+        self.placeholderText = placeholder
+        self.fieldFont = font
         super.init(frame: .zero)
 
         isBordered = false
@@ -129,24 +145,38 @@ public final class PanelSearchTextField: NSTextField, NSTextFieldDelegate {
         usesSingleLineMode = true
         lineBreakMode = .byTruncatingHead
         self.font = font
-        textColor = PanelPalette.primaryText
-        placeholderAttributedString = NSAttributedString(
-            string: placeholder,
-            attributes: [
-                .font: font,
-                .foregroundColor: PanelPalette.placeholderText
-            ]
-        )
         if let textCell = cell as? NSTextFieldCell {
             textCell.isScrollable = true
             textCell.wraps = false
         }
         delegate = self
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        textColor = PanelPalette.primaryText
+        placeholderAttributedString = NSAttributedString(
+            string: placeholderText,
+            attributes: [
+                .font: fieldFont,
+                .foregroundColor: PanelPalette.placeholderText
+            ]
+        )
+        if let editor = currentEditor() as? NSTextView {
+            editor.insertionPointColor = PanelPalette.highlightBlue
+            editor.textColor = PanelPalette.primaryText
+        }
+        needsDisplay = true
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -283,8 +313,9 @@ public final class PanelBadgePillView: NSView {
 
         let colors = Self.colors(for: style)
         label.textColor = colors.text
-        layer?.backgroundColor = colors.fill.cgColor
-        layer?.borderColor = colors.border.cgColor
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = colors.fill.resolvedCGColor(for: appearance)
+        layer?.borderColor = colors.border.resolvedCGColor(for: appearance)
 
         label.sizeToFit()
         let width = ceil(label.frame.width) + horizontalPadding * 2
@@ -292,6 +323,16 @@ public final class PanelBadgePillView: NSView {
         cachedPreferredSize = NSSize(width: width, height: max(20, height))
         layer?.cornerRadius = min(11, cachedPreferredSize.height * 0.5)
         needsLayout = true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let colors = Self.colors(for: currentStyle)
+        let appearance = effectiveAppearance
+        label.textColor = colors.text
+        layer?.backgroundColor = colors.fill.resolvedCGColor(for: appearance)
+        layer?.borderColor = colors.border.resolvedCGColor(for: appearance)
+        needsDisplay = true
     }
 
     public func preferredSize() -> NSSize {
@@ -365,6 +406,11 @@ internal final class PanelKeycapView: NSView {
         true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     func setDimmed(_ dimmed: Bool) {
         guard isDimmed != dimmed else {
             return
@@ -376,7 +422,6 @@ internal final class PanelKeycapView: NSView {
             isDimmed: dimmed
         )
         applyAppearance()
-        needsDisplay = true
     }
 
     func preferredSize() -> NSSize {
@@ -388,25 +433,29 @@ internal final class PanelKeycapView: NSView {
         guard let context = NSGraphicsContext.current?.cgContext else {
             return
         }
-        let line = CTLineCreateWithAttributedString(attributedText)
-        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        guard glyphBounds.width > 0 else {
-            return
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let line = CTLineCreateWithAttributedString(attributedText)
+            let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            guard glyphBounds.width > 0 else {
+                return
+            }
+            let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
+            let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
+            context.saveGState()
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+            CTLineDraw(line, context)
+            context.restoreGState()
         }
-        let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
-        let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
-        context.saveGState()
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
-        CTLineDraw(line, context)
-        context.restoreGState()
     }
 
     private func applyAppearance() {
+        let appearance = effectiveAppearance
         let fill = isDimmed ? PanelPalette.disabledKeycapFill : PanelPalette.keycapFill
         let border = isDimmed ? PanelPalette.disabledKeycapBorder : PanelPalette.keycapBorder
-        layer?.backgroundColor = fill.cgColor
-        layer?.borderColor = border.cgColor
+        layer?.backgroundColor = fill.resolvedCGColor(for: appearance)
+        layer?.borderColor = border.resolvedCGColor(for: appearance)
+        needsDisplay = true
     }
 
     private func recomputeWidth() {

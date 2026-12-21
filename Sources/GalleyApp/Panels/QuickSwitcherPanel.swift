@@ -39,6 +39,11 @@ private final class QuickSwitcherRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         .normal
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 @MainActor
@@ -76,20 +81,52 @@ private final class QuickSwitcherCellView: NSTableCellView {
         .font: recencyFont,
         .foregroundColor: PanelPalette.mutedText
     ]
-    private static let ellipsisFileLine: CTLine = CTLineCreateWithAttributedString(
-        NSAttributedString(string: "…", attributes: baseNameAttrs)
+
+    private static func makeEllipsisLine(
+        attributes: [NSAttributedString.Key: Any],
+        appearanceName: NSAppearance.Name
+    ) -> CTLine {
+        var line: CTLine?
+        if let appearance = NSAppearance(named: appearanceName) {
+            appearance.performAsCurrentDrawingAppearance {
+                line = CTLineCreateWithAttributedString(
+                    NSAttributedString(string: "…", attributes: attributes)
+                )
+            }
+        }
+        return line ?? CTLineCreateWithAttributedString(
+            NSAttributedString(string: "…", attributes: attributes)
+        )
+    }
+
+    private static let ellipsisFileLightLine: CTLine = makeEllipsisLine(
+        attributes: baseNameAttrs,
+        appearanceName: .aqua
     )
-    private static let ellipsisDirLine: CTLine = CTLineCreateWithAttributedString(
-        NSAttributedString(string: "…", attributes: baseDirAttrs)
+    private static let ellipsisFileDarkLine: CTLine = makeEllipsisLine(
+        attributes: baseNameAttrs,
+        appearanceName: .darkAqua
+    )
+    private static let ellipsisDirLightLine: CTLine = makeEllipsisLine(
+        attributes: baseDirAttrs,
+        appearanceName: .aqua
+    )
+    private static let ellipsisDirDarkLine: CTLine = makeEllipsisLine(
+        attributes: baseDirAttrs,
+        appearanceName: .darkAqua
     )
 
     private var isMarkdownFile = false
     private var glyphColor: NSColor = ChromePalette.dimText
+    private var fileNameAttr: NSAttributedString?
+    private var directoryAttr: NSAttributedString?
+    private var recencyAttr: NSAttributedString?
     private var fileNameLine: CTLine?
     private var directoryLine: CTLine?
     private var recencyLine: CTLine?
     private var recencyWidth: CGFloat = 0
     private var lastRecencyText: String?
+    private var renderedAppearanceName: NSAppearance.Name?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -105,6 +142,16 @@ private final class QuickSwitcherCellView: NSTableCellView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshForEffectiveAppearance()
+    }
+
+    func refreshForEffectiveAppearance() {
+        rebuildCTLinesForEffectiveAppearance()
+        needsDisplay = true
     }
 
     func configure(
@@ -124,46 +171,56 @@ private final class QuickSwitcherCellView: NSTableCellView {
         }
 
         let fileRanges = rowModel.fileNameUTF16HighlightRanges()
-        let fileAttr: NSAttributedString
+        let nextFileAttr: NSAttributedString
         if fileRanges.isEmpty {
-            fileAttr = NSAttributedString(string: rowModel.fileName, attributes: Self.baseNameAttrs)
+            nextFileAttr = NSAttributedString(string: rowModel.fileName, attributes: Self.baseNameAttrs)
         } else {
             let mutable = NSMutableAttributedString(string: rowModel.fileName, attributes: Self.baseNameAttrs)
             let hl = useAmberAccent ? Self.highlightNameAmberAttrs : Self.highlightNameBlueAttrs
             for range in fileRanges {
                 mutable.addAttributes(hl, range: range)
             }
-            fileAttr = mutable
+            nextFileAttr = mutable
         }
-        fileNameLine = CTLineCreateWithAttributedString(fileAttr)
+        fileNameAttr = nextFileAttr
 
         let dirRanges = rowModel.directoryUTF16HighlightRanges()
-        let dirAttr: NSAttributedString
+        let nextDirAttr: NSAttributedString
         if dirRanges.isEmpty {
-            dirAttr = NSAttributedString(string: rowModel.directoryDisplay, attributes: Self.baseDirAttrs)
+            nextDirAttr = NSAttributedString(string: rowModel.directoryDisplay, attributes: Self.baseDirAttrs)
         } else {
             let mutable = NSMutableAttributedString(string: rowModel.directoryDisplay, attributes: Self.baseDirAttrs)
             let hl = useAmberAccent ? Self.highlightDirAmberAttrs : Self.highlightDirBlueAttrs
             for range in dirRanges {
                 mutable.addAttributes(hl, range: range)
             }
-            dirAttr = mutable
+            nextDirAttr = mutable
         }
-        directoryLine = CTLineCreateWithAttributedString(dirAttr)
+        directoryAttr = nextDirAttr
 
         let recencyText = rowModel.recencyLabelText(now: now)
+        let currentAppearanceName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        let recencyNeedsRebuild = lastRecencyText != recencyText || renderedAppearanceName != currentAppearanceName
         if lastRecencyText != recencyText {
             lastRecencyText = recencyText
-            if let recencyText {
-                let recencyAttr = NSAttributedString(string: recencyText, attributes: Self.recencyAttrs)
-                let line = CTLineCreateWithAttributedString(recencyAttr)
-                recencyLine = line
-                recencyWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-            } else {
-                recencyLine = nil
-                recencyWidth = 0
+            recencyAttr = recencyText.map { NSAttributedString(string: $0, attributes: Self.recencyAttrs) }
+        }
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            fileNameLine = CTLineCreateWithAttributedString(nextFileAttr)
+            directoryLine = CTLineCreateWithAttributedString(nextDirAttr)
+            if recencyNeedsRebuild {
+                if let recencyAttr {
+                    let line = CTLineCreateWithAttributedString(recencyAttr)
+                    recencyLine = line
+                    recencyWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                } else {
+                    recencyLine = nil
+                    recencyWidth = 0
+                }
             }
         }
+        renderedAppearanceName = currentAppearanceName
 
         setAccessibilityIdentifier("galley.panel.quickSwitcher.row.\(rowIndex)")
         setAccessibilityTitle(rowModel.fileName)
@@ -172,9 +229,31 @@ private final class QuickSwitcherCellView: NSTableCellView {
         needsDisplay = true
     }
 
+    private func rebuildCTLinesForEffectiveAppearance() {
+        let appearance = effectiveAppearance
+        let currentName = appearance.bestMatch(from: [.darkAqua, .aqua])
+        renderedAppearanceName = currentName
+        appearance.performAsCurrentDrawingAppearance {
+            fileNameLine = fileNameAttr.map { CTLineCreateWithAttributedString($0) }
+            directoryLine = directoryAttr.map { CTLineCreateWithAttributedString($0) }
+            if let recencyAttr {
+                let line = CTLineCreateWithAttributedString(recencyAttr)
+                recencyLine = line
+                recencyWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+            } else {
+                recencyLine = nil
+                recencyWidth = 0
+            }
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else {
             return
+        }
+        let currentName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        if renderedAppearanceName != currentName {
+            rebuildCTLinesForEffectiveAppearance()
         }
         context.saveGState()
         drawFileGlyph(in: context)
@@ -186,13 +265,14 @@ private final class QuickSwitcherCellView: NSTableCellView {
         } else {
             maxTextWidth = max(40, bounds.width - 26 - 48)
         }
-        drawTextLines(in: context, maxTextWidth: maxTextWidth)
+        drawTextLines(in: context, maxTextWidth: maxTextWidth, isDark: currentName == .darkAqua)
         context.restoreGState()
     }
 
     private func drawFileGlyph(in context: CGContext) {
         let glyphCenterX: CGFloat = 31
         let glyphCenterY: CGFloat = 19
+        let resolvedGlyphColor = glyphColor.resolvedCGColor(for: effectiveAppearance)
         if isMarkdownFile {
             let size: CGFloat = 7.0
             let rect = CGRect(
@@ -202,7 +282,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
                 height: size
             )
             let path = CGPath(roundedRect: rect, cornerWidth: 1.8, cornerHeight: 1.8, transform: nil)
-            context.setFillColor(glyphColor.cgColor)
+            context.setFillColor(resolvedGlyphColor)
             context.addPath(path)
             context.fillPath()
             return
@@ -215,7 +295,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
         path.addLine(to: CGPoint(x: glyphCenterX, y: glyphCenterY + r))
         path.addLine(to: CGPoint(x: glyphCenterX - r, y: glyphCenterY))
         path.closeSubpath()
-        context.setStrokeColor(glyphColor.cgColor)
+        context.setStrokeColor(resolvedGlyphColor)
         context.setLineWidth(1.25)
         context.addPath(path)
         context.strokePath()
@@ -233,7 +313,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
         return drawX
     }
 
-    private func drawTextLines(in context: CGContext, maxTextWidth: CGFloat) {
+    private func drawTextLines(in context: CGContext, maxTextWidth: CGFloat, isDark: Bool) {
         let textX: CGFloat = 48
         drawTruncatedLine(
             fileNameLine,
@@ -241,7 +321,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
             origin: CGPoint(x: textX, y: 23),
             maxWidth: maxTextWidth,
             truncationType: .end,
-            truncationToken: Self.ellipsisFileLine
+            truncationToken: isDark ? Self.ellipsisFileDarkLine : Self.ellipsisFileLightLine
         )
         drawTruncatedLine(
             directoryLine,
@@ -249,7 +329,7 @@ private final class QuickSwitcherCellView: NSTableCellView {
             origin: CGPoint(x: textX, y: 41),
             maxWidth: maxTextWidth,
             truncationType: .middle,
-            truncationToken: Self.ellipsisDirLine
+            truncationToken: isDark ? Self.ellipsisDirDarkLine : Self.ellipsisDirLightLine
         )
     }
 
@@ -295,6 +375,8 @@ private final class QuickSwitcherContentView: NSView {
     let footerLeftLabel = NSTextField(labelWithString: "↑↓ Navigate   ↵ Open   ⎋ Dismiss")
     let footerRightLabel = NSTextField(labelWithString: "")
 
+    var onEffectiveAppearanceDidChange: (() -> Void)?
+
     override init(frame frameRect: NSRect) {
         self.searchField = PanelSearchTextField(
             placeholder: "Search files...",
@@ -334,7 +416,6 @@ private final class QuickSwitcherContentView: NSView {
         telemetryLabel.setAccessibilityIdentifier("galley.panel.quickSwitcher.telemetry")
 
         topDivider.wantsLayer = true
-        topDivider.layer?.backgroundColor = PanelPalette.divider.cgColor
 
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
@@ -350,7 +431,6 @@ private final class QuickSwitcherContentView: NSView {
         emptyLabel.isHidden = true
 
         bottomDivider.wantsLayer = true
-        bottomDivider.layer?.backgroundColor = PanelPalette.divider.cgColor
 
         footerLeftLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
         footerLeftLabel.textColor = PanelPalette.mutedText
@@ -373,6 +453,7 @@ private final class QuickSwitcherContentView: NSView {
         addSubview(bottomDivider)
         addSubview(footerLeftLabel)
         addSubview(footerRightLabel)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -382,6 +463,23 @@ private final class QuickSwitcherContentView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+        onEffectiveAppearanceDidChange?()
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        topDivider.layer?.backgroundColor = PanelPalette.divider.resolvedCGColor(for: appearance)
+        bottomDivider.layer?.backgroundColor = PanelPalette.divider.resolvedCGColor(for: appearance)
+        searchIconView.contentTintColor = PanelPalette.mutedText
+        telemetryLabel.textColor = PanelPalette.mutedText
+        emptyLabel.textColor = PanelPalette.mutedText
+        footerLeftLabel.textColor = PanelPalette.mutedText
+        footerRightLabel.textColor = PanelPalette.mutedText
     }
 
     override func layout() {
@@ -573,6 +671,19 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         content.searchField.onCancel = { [weak self] in
             self?.onDismiss?()
         }
+        content.onEffectiveAppearanceDidChange = { [weak self] in
+            self?.refreshVisibleRowsForAppearanceChange()
+        }
+    }
+
+    private func refreshVisibleRowsForAppearanceChange() {
+        contentView.tableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? QuickSwitcherCellView {
+                cell.refreshForEffectiveAppearance()
+            }
+        }
+        contentView.tableView.needsDisplay = true
     }
 
     public func configureShortcutBadge(chord: KeyChord?) {}

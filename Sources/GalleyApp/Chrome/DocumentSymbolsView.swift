@@ -20,6 +20,11 @@ private final class SymbolPillRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
         .normal
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 @MainActor
@@ -36,8 +41,8 @@ private final class HeadingLevelBadgeView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.headingBadgeFill.cgColor
         layer?.cornerRadius = 4
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -47,6 +52,16 @@ private final class HeadingLevelBadgeView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = ChromePalette.headingBadgeFill.resolvedCGColor(for: effectiveAppearance)
+        needsDisplay = true
     }
 
     func setLevel(_ level: Int) {
@@ -66,18 +81,20 @@ private final class HeadingLevelBadgeView: NSView {
         guard let context = NSGraphicsContext.current?.cgContext else {
             return
         }
-        let line = CTLineCreateWithAttributedString(attributedText)
-        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        guard glyphBounds.width > 0 else {
-            return
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let line = CTLineCreateWithAttributedString(attributedText)
+            let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            guard glyphBounds.width > 0 else {
+                return
+            }
+            let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
+            let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
+            context.saveGState()
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
+            CTLineDraw(line, context)
+            context.restoreGState()
         }
-        let drawX = (bounds.width - glyphBounds.width) * 0.5 - glyphBounds.origin.x
-        let baselineY = (bounds.height + glyphBounds.height) * 0.5 + glyphBounds.origin.y
-        context.saveGState()
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: round(drawX * 2) * 0.5, y: round(baselineY * 2) * 0.5)
-        CTLineDraw(line, context)
-        context.restoreGState()
     }
 }
 
@@ -193,17 +210,9 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
     public override init(frame frameRect: NSRect) {
         let divider = NSView(frame: .zero)
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = ChromePalette.divider.cgColor
 
         let header = NSTextField(labelWithString: "")
-        header.attributedStringValue = NSAttributedString(
-            string: "SYMBOL OUTLINE",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: ChromePalette.mutedText,
-                .kern: 0.9
-            ]
-        )
+        header.attributedStringValue = Self.makeHeaderAttributedString()
 
         let empty = NSTextField(labelWithString: "No headings")
         empty.font = NSFont.systemFont(ofSize: 12, weight: .regular)
@@ -242,7 +251,6 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
         super.init(frame: frameRect)
 
         wantsLayer = true
-        layer?.backgroundColor = ChromePalette.chromeSurface.cgColor
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("galley.chrome.symbolOutline")
@@ -260,6 +268,7 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
         addSubview(scroll)
         addSubview(empty)
 
+        applyAppearanceColors()
         updateEmptyState()
     }
 
@@ -270,6 +279,37 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
 
     public override var isFlipped: Bool {
         true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = ChromePalette.chromeSurface.resolvedCGColor(for: appearance)
+        topDividerView.layer?.backgroundColor = ChromePalette.divider.resolvedCGColor(for: appearance)
+        headerLabel.needsDisplay = true
+        emptyLabel.needsDisplay = true
+        symbolsTableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? NSView {
+                cell.needsDisplay = true
+            }
+        }
+        symbolsTableView.needsDisplay = true
+    }
+
+    private static func makeHeaderAttributedString() -> NSAttributedString {
+        NSAttributedString(
+            string: "SYMBOL OUTLINE",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: ChromePalette.mutedText,
+                .kern: 0.9
+            ]
+        )
     }
 
     public func apply(symbols: [DocumentSymbol], activeIndex: Int?) {

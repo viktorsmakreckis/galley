@@ -15,6 +15,11 @@ private final class ConflictDiffRowView: NSTableRowView {
         rowBackgroundColor.setFill()
         dirtyRect.fill()
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }
 
 @MainActor
@@ -76,7 +81,6 @@ public final class ConflictDiffRowCellView: NSTableCellView {
 
         let divider = NSView(frame: .zero)
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = BannerPalette.sheetDivider.cgColor
 
         let content = NSTextField(wrappingLabelWithString: "")
         content.font = Self.monoFont
@@ -97,6 +101,7 @@ public final class ConflictDiffRowCellView: NSTableCellView {
         addSubview(memoryLabel)
         addSubview(divider)
         addSubview(content)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -106,6 +111,16 @@ public final class ConflictDiffRowCellView: NSTableCellView {
 
     public override var isFlipped: Bool {
         true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        gutterDivider.layer?.backgroundColor = BannerPalette.sheetDivider.resolvedCGColor(for: effectiveAppearance)
+        needsDisplay = true
     }
 
     public override func accessibilityValue() -> Any? {
@@ -188,6 +203,8 @@ public final class ConflictDiffRowCellView: NSTableCellView {
 @MainActor
 private final class DiffLegendBadgeView: NSView {
     private let label: NSTextField
+    private let backgroundColorToken: NSColor
+    private let foregroundColorToken: NSColor
     private let horizontalPadding: CGFloat
     private let badgeHeight: CGFloat
 
@@ -198,6 +215,8 @@ private final class DiffLegendBadgeView: NSView {
         horizontalPadding: CGFloat = 9,
         height: CGFloat = 22
     ) {
+        self.backgroundColorToken = background
+        self.foregroundColorToken = foreground
         self.horizontalPadding = horizontalPadding
         self.badgeHeight = height
 
@@ -212,10 +231,10 @@ private final class DiffLegendBadgeView: NSView {
         super.init(frame: .zero)
 
         wantsLayer = true
-        layer?.backgroundColor = background.cgColor
         layer?.cornerRadius = 5
         layer?.masksToBounds = true
         addSubview(field)
+        applyAppearanceColors()
     }
 
     @available(*, unavailable)
@@ -225,6 +244,17 @@ private final class DiffLegendBadgeView: NSView {
 
     override var isFlipped: Bool {
         true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        layer?.backgroundColor = backgroundColorToken.resolvedCGColor(for: effectiveAppearance)
+        label.textColor = foregroundColorToken
+        needsDisplay = true
     }
 
     var preferredSize: NSSize {
@@ -250,6 +280,7 @@ private final class DiffLegendBadgeView: NSView {
 private final class ConflictDiffSheetRootView: NSView {
     var onLayout: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onEffectiveAppearanceDidChange: (() -> Void)?
 
     override var isFlipped: Bool {
         true
@@ -262,6 +293,11 @@ private final class ConflictDiffSheetRootView: NSView {
 
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onEffectiveAppearanceDidChange?()
     }
 }
 
@@ -329,7 +365,6 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
         )
         window.minSize = NSSize(width: 560, height: 340)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = BannerPalette.canvasBackground
         window.title = "\(fileName) — Disk vs. Unsaved Buffer"
         window.identifier = NSUserInterfaceItemIdentifier("galley.conflictDiffSheet")
@@ -337,15 +372,12 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
 
         let root = ConflictDiffSheetRootView(frame: window.contentLayoutRect)
         root.wantsLayer = true
-        root.layer?.backgroundColor = BannerPalette.canvasBackground.cgColor
 
         let header = FlippedBannerContainerView(frame: .zero)
         header.wantsLayer = true
-        header.layer?.backgroundColor = BannerPalette.sheetHeaderBackground.cgColor
 
         let hDivider = NSView(frame: .zero)
         hDivider.wantsLayer = true
-        hDivider.layer?.backgroundColor = BannerPalette.sheetDivider.cgColor
 
         let title = NSTextField(labelWithString: "\(fileName) — Disk vs. Unsaved Buffer")
         title.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
@@ -398,11 +430,9 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
 
         let footer = FlippedBannerContainerView(frame: .zero)
         footer.wantsLayer = true
-        footer.layer?.backgroundColor = BannerPalette.sheetHeaderBackground.cgColor
 
         let fDivider = NSView(frame: .zero)
         fDivider.wantsLayer = true
-        fDivider.layer?.backgroundColor = BannerPalette.sheetDivider.cgColor
 
         let closeBtn = BannerActionButton(
             title: "Close",
@@ -490,9 +520,40 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
         root.onCancel = { [weak self] in
             self?.dismiss()
         }
+        root.onEffectiveAppearanceDidChange = { [weak self] in
+            self?.refreshAppearanceColors()
+        }
 
+        refreshAppearanceColors()
         layoutSubviews()
         table.reloadData()
+    }
+
+    internal var headerBackgroundLayerColor: CGColor? {
+        headerView.layer?.backgroundColor
+    }
+
+    internal var rootBackgroundLayerColor: CGColor? {
+        rootView.layer?.backgroundColor
+    }
+
+    private func refreshAppearanceColors() {
+        let appearance = rootView.effectiveAppearance
+        sheetWindow.backgroundColor = BannerPalette.canvasBackground
+        rootView.layer?.backgroundColor = BannerPalette.canvasBackground.resolvedCGColor(for: appearance)
+        headerView.layer?.backgroundColor = BannerPalette.sheetHeaderBackground.resolvedCGColor(for: appearance)
+        headerDivider.layer?.backgroundColor = BannerPalette.sheetDivider.resolvedCGColor(for: appearance)
+        footerView.layer?.backgroundColor = BannerPalette.sheetHeaderBackground.resolvedCGColor(for: appearance)
+        footerDivider.layer?.backgroundColor = BannerPalette.sheetDivider.resolvedCGColor(for: appearance)
+        tableView.backgroundColor = BannerPalette.canvasBackground
+        tableScrollView.backgroundColor = BannerPalette.canvasBackground
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+            if let cell = rowView.view(atColumn: 0) as? NSView {
+                cell.needsDisplay = true
+            }
+        }
+        tableView.needsDisplay = true
     }
 
     public func update(fileName: String, diskText: String, memoryText: String) {
