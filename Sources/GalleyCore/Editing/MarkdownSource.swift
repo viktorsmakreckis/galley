@@ -101,9 +101,12 @@ struct MarkdownSource {
 
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
     private static func endsAbove(_ line: SourceLine, _ block: TSNode) -> Bool {
-        let fences = SyntaxNode.namedChildren(of: block).filter { SyntaxNode.isType($0, "fenced_code_block_delimiter") }
-        if fences.count > 1 {
-            return ts_node_end_byte(fences[1]) <= line.byteRange.lowerBound
+        // Only a fence is worth asking for its children. Other blocks have one for every line in them.
+        if SyntaxNode.isType(block, "fenced_code_block") {
+            let fences = SyntaxNode.namedChildren(of: block).filter { SyntaxNode.isType($0, "fenced_code_block_delimiter") }
+            if fences.count > 1 {
+                return ts_node_end_byte(fences[1]) <= line.byteRange.lowerBound
+            }
         }
         return ts_node_start_byte(block) < line.byteRange.lowerBound && ts_node_end_byte(block) < line.byteRange.upperBound
     }
