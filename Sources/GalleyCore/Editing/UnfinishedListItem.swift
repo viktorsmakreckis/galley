@@ -117,13 +117,15 @@ struct UnfinishedListItem {
 
 extension DualGrammarEngine {
     /// The text that looks different while the caret is at `selection`: an empty item, and the paragraph above,
-    /// which the dash turns into a heading once the caret is gone. Nearly always `nil`.
+    /// which the dash turns into a heading once the caret is gone. Includes the line break. Nearly always `nil`.
     public func textShapedByCaret(at selection: UTF16Range?) -> UTF16Range? {
-        guard let selection, selection.isEmpty, UnfinishedListItem(engine: self, at: selection.lowerBound) != nil else {
+        let source = MarkdownSource(engine: self)
+        // An item that ends the file is one wherever the caret is.
+        guard let selection, selection.isEmpty, UnfinishedListItem(engine: self, at: selection.lowerBound) != nil,
+              case let item = source.line(at: selection.lowerBound.rawValue), let ending = item.ending
+        else {
             return nil
         }
-        let source = MarkdownSource(engine: self)
-        let item = source.line(at: selection.lowerBound.rawValue)
         var first = item
         while let above = source.line(before: first),
               !above.units.allSatisfy({ $0.isBlank || $0 == UInt16(ascii: ">") })
@@ -135,6 +137,6 @@ extension DualGrammarEngine {
                 break
             }
         }
-        return UTF16Range(nsRange: NSRange(location: first.start, length: item.end - first.start))
+        return UTF16Range(nsRange: NSRange(location: first.start, length: item.end + ending.string.utf16.count - first.start))
     }
 }

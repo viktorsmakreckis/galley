@@ -369,10 +369,11 @@ public final class EditorDocumentState {
         let newPlan = currentPlan
 
         let deltaUTF16 = replacement.utf16.count - safeOldRange.length
-        var extraDirtyRanges = [
-            shapedByOldCaret.flatMap { remapRange($0, past: safeOldRange, delta: deltaUTF16) },
-            engine.textShapedByCaret(at: clampedSelection)
-        ].compactMap { $0 }
+        var extraDirtyRanges: [UTF16Range] = []
+        // The caret has left for the place of the edit. An edit in the item itself does not change its look.
+        if let shifted = shapedByOldCaret.flatMap({ shift($0, past: safeOldRange, delta: deltaUTF16) }) {
+            extraDirtyRanges.append(shifted)
+        }
 
         for changedBlock in editResult.changedBlockRanges {
             if let changedUTF16 = engine.bridge.utf16Range(for: changedBlock.byteRange, in: engine.buffer),

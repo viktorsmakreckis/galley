@@ -153,9 +153,10 @@ final class UnfinishedListItemTests: XCTestCase {
                 .map { (start.text as NSString).substring(with: $0.nsRange) }
         }
         let paragraph = "- two\n" + String(repeating: "  more\n", count: 150)
-        XCTAssertEqual(shaped("- one\n" + paragraph + "  - ¦\n\nend"), paragraph + "  - ")
-        XCTAssertEqual(shaped("text\n\none\n- ¦\nnext"), "one\n- ")
-        XCTAssertEqual(shaped("> text\n>\n> one\n> - ¦\n"), "> one\n> - ")
+        XCTAssertEqual(shaped("- one\n" + paragraph + "  - ¦\n\nend"), paragraph + "  - \n")
+        XCTAssertEqual(shaped("text\n\none\n- ¦\nnext"), "one\n- \n")
+        XCTAssertEqual(shaped("> text\n>\n> one\n> - ¦\n"), "> one\n> - \n")
+        XCTAssertNil(shaped("- one\n  - ¦"))
         XCTAssertNil(shaped("- one\n  - tw¦o\n"))
         XCTAssertNil(shaped("- one\n  ‹- ›\n"))
     }
