@@ -1,7 +1,6 @@
 import Foundation
 import GalleyCore
 
-/// Why a document wasn't saved, in words for the person who tried.
 struct SaveFailure: LocalizedError, Equatable {
     enum Reason: Equatable {
         case changedOnDisk

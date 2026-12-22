@@ -10,7 +10,6 @@ public enum UnsavedChangesChoice: Sendable, Equatable {
 public struct UnsavedChangesQuestion: Sendable, Equatable {
     /// `nil` for text that was never saved to a file.
     public var fileName: String?
-    /// How many other documents the user will be asked about after this one.
     public var documentsAfterThis = 0
 }
 
@@ -21,7 +20,7 @@ public typealias UnsavedChangesPrompt = @MainActor (
 ) -> Void
 
 public struct SaveLocationSuggestion: Sendable, Equatable {
-    /// `nil` lets the panel start where it was last used.
+    /// `nil` leaves the choice to the panel.
     public var folder: URL?
     public var fileName: String
 }

@@ -2,7 +2,6 @@ import Foundation
 import GalleyCore
 
 extension WorkspaceCoordinator {
-    /// The other workspace that shows `fileURL`, if there is one.
     func workspace(showing fileURL: URL, besides session: WorkspaceSession) -> WorkspaceSession? {
         let target = CanonicalFilePath(url: fileURL)
         return workspaces.first {
@@ -13,17 +12,17 @@ extension WorkspaceCoordinator {
     /// Records that the text in `session` was just written to `fileURL`, and returns the workspace
     /// that shows it now.
     ///
-    /// With `findsItsPlace`, a new note that was saved into the open folder it came from joins that
-    /// folder's workspace, and a file saved outside its folder gets a workspace of its own. The
-    /// editor moves along with its undo history.
-    func rebind(_ session: WorkspaceSession, to fileURL: URL, findsItsPlace: Bool) -> WorkspaceSession {
+    /// With `mayChangeWorkspace`, a new note that was saved into the open folder it came from joins that
+    /// folder's workspace, unless that one has unsaved edits. A file saved outside its folder gets a
+    /// workspace of its own. The editor moves along with its undo history.
+    func rebind(_ session: WorkspaceSession, to fileURL: URL, mayChangeWorkspace: Bool) -> WorkspaceSession {
         let previousURL = session.activeFileURL
-        let owner = findsItsPlace ? moveToItsPlace(session, savedTo: fileURL) : session
+        let owner = mayChangeWorkspace ? moveToItsPlace(session, savedTo: fileURL) : session
 
         owner.activeFileURL = fileURL
         owner.fallbackDocumentTitle = fileURL.lastPathComponent
         owner.scratchDirty = false
-        owner.untitledSaveFolder = nil
+        owner.untitledOriginFolder = nil
 
         if case .directory(let rootURL) = owner.kind {
             owner.activeRelativePath = Self.relativePath(for: fileURL, under: rootURL)
@@ -38,7 +37,6 @@ extension WorkspaceCoordinator {
             }
         }
 
-        // The editor stopped tracking its old file, which another workspace may still show.
         makeSharedDocumentIOGuard(for: previousURL, excluding: owner.id)?()
         return owner
     }
@@ -62,7 +60,7 @@ extension WorkspaceCoordinator {
             return standalone
         }
 
-        guard let folder = session.untitledSaveFolder,
+        guard let folder = session.untitledOriginFolder,
               Self.relativePath(for: fileURL, under: folder) != nil,
               let folderWorkspace = findWorkspace(matchingCanonicalRootPath: CanonicalFilePath(url: folder).path),
               !folderWorkspace.isDirty
@@ -87,7 +85,6 @@ extension WorkspaceCoordinator {
         refreshSessionMetadata(for: owner, stack: stack)
     }
 
-    /// What `session` needs to open its folder and the file it showed again from disk.
     private func reopeningState(
         of session: WorkspaceSession,
         stack: WarmWorkspaceStack,

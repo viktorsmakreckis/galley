@@ -27,7 +27,6 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
-    /// Nobody is there to answer a question.
     public var isUnattended: Bool {
         smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
             || workspaceRelaunchProbePath != nil || holdSeconds != nil

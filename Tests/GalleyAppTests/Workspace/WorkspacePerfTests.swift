@@ -387,8 +387,6 @@ final class WorkspacePerfTests: XCTestCase {
         XCTAssertEqual(totalUnsupportedAttrs, 0)
     }
 
-    /// Each cycle makes a note, saves it into the open folder, saves it again outside the folder,
-    /// closes it, and goes back to the folder.
     func testNewFileSaveAsCloseCyclesDoNotGrowOpenFilesOrMemory() async throws {
         let isBenchmark = EditorBenchRunner.isBenchmarkModeEnabled
         let warmupCycles = 10

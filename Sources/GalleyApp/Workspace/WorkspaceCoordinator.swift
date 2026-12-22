@@ -108,9 +108,7 @@ public final class WorkspaceSession {
     public internal(set) var activeSymbolIndex: Int?
     public internal(set) var scratchDirty: Bool
     public internal(set) var scrollSelectionState: WorkspaceScrollSelectionState
-    /// Where the save panel starts for text that has no file yet: the folder that was open when the
-    /// user made it.
-    public internal(set) var untitledSaveFolder: URL?
+    public internal(set) var untitledOriginFolder: URL?
 
     internal let watcherBox = WorkspaceWatcherBox()
 
@@ -932,8 +930,6 @@ public final class WorkspaceCoordinator {
         return closing
     }
 
-    /// Returns the session's editor to the shell pool and stops tracking its file, unless another
-    /// workspace shows the same one.
     func releaseEditor(of session: WorkspaceSession) {
         let stack: WarmWorkspaceStack
         let wasDetached: Bool

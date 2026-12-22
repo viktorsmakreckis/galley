@@ -413,7 +413,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     /// Writes the text to `fileURL` and makes that the document's file. The undo history stays, and
-    /// the file the document had before isn't touched.
+    /// the file the document had before isn't touched. When the editor loads something else during
+    /// the write, it stays with that.
     @discardableResult
     public func saveDocument(as fileURL: URL) async throws -> AtomicWriteResult {
         try await write(to: fileURL)
@@ -432,7 +433,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         if capturedFileURL.map(CanonicalFilePath.init(url:)) == canonicalPath,
            let newerVersion = try await versionWrittenByAnotherApp(at: fileURL, since: bufferSyncState?.knownDiskSHA256)
         {
-            // The watcher may have been faster, and then the editor knows this version already.
             if documentLoadGeneration == capturedLoadGeneration,
                bufferSyncState?.knownDiskSHA256 != newerVersion.identity.sha256
             {
@@ -494,8 +494,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return result
     }
 
-    /// The file on disk when it isn't the version with `knownSHA256`. A file that is gone has nothing
-    /// to lose, so it counts as unchanged.
     private func versionWrittenByAnotherApp(at fileURL: URL, since knownSHA256: Data?) async throws -> DocumentSnapshot? {
         let onDisk: DocumentSnapshot
         do {

@@ -1,22 +1,17 @@
 import AppKit
 import GalleyCore
 
-/// What asking about one document's unsaved work came to.
 enum UnsavedWorkOutcome {
-    /// The file holds all of the text.
     case saved
     case discarded
     case cancelled
-    /// The save didn't work. The user was told why, and the text is still in the editor.
     case failed
 }
 
-/// Saves documents, and asks about unsaved work before anything replaces it, closes it or quits.
 @MainActor
 final class FileLifecycleCoordinator {
     private weak var controller: MainWindowController?
 
-    /// A question, a save panel or the save that follows is still open.
     private(set) var isAsking = false
     private var runningSave: Task<Void, Never>?
 
@@ -40,7 +35,7 @@ final class FileLifecycleCoordinator {
             self.askWhereToSave(session) { fileURL in
                 finish()
                 if let fileURL {
-                    self.write(session, to: fileURL, findsItsPlace: true) { _ in }
+                    self.write(session, to: fileURL, mayChangeWorkspace: true) { _ in }
                 }
             }
         }
@@ -57,7 +52,7 @@ final class FileLifecycleCoordinator {
             return
         }
         perform { finish in
-            self.settle(session, findsItsPlace: false) { outcome in
+            self.settle(session, mayChangeWorkspace: false) { outcome in
                 finish()
                 if outcome == .saved || outcome == .discarded {
                     proceed()
@@ -79,15 +74,14 @@ final class FileLifecycleCoordinator {
             return .terminateNow
         }
 
-        let activeWorkspaceId = controller.activeWorkspaceId
+        let workspaceForNextLaunch = controller.activeWorkspaceId
         var decision: Bool?
         var isWaiting = false
         perform { finish in
             self.settleAll(discarded: []) { mayQuit in
                 finish()
-                if mayQuit, let activeWorkspaceId {
-                    // The session file remembers the workspace the user was in.
-                    _ = try? self.controller?.selectWorkspace(id: activeWorkspaceId)
+                if mayQuit, let workspaceForNextLaunch {
+                    _ = try? self.controller?.selectWorkspace(id: workspaceForNextLaunch)
                 }
                 if isWaiting {
                     reply(mayQuit)
@@ -126,7 +120,7 @@ final class FileLifecycleCoordinator {
                 finish(false)
                 return
             }
-            self.settle(next, documentsAfterThis: unsettled.count - 1, findsItsPlace: true) { outcome in
+            self.settle(next, documentsAfterThis: unsettled.count - 1, mayChangeWorkspace: true) { outcome in
                 switch outcome {
                 case .saved:
                     self.settleAll(discarded: discarded, then: finish)
@@ -142,7 +136,7 @@ final class FileLifecycleCoordinator {
     private func settle(
         _ session: WorkspaceSession,
         documentsAfterThis: Int = 0,
-        findsItsPlace: Bool,
+        mayChangeWorkspace: Bool,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
         afterRunningSave {
@@ -165,16 +159,15 @@ final class FileLifecycleCoordinator {
                 case .discard:
                     finish(.discarded)
                 case .save:
-                    self.saveBeforeLettingGo(of: session, findsItsPlace: findsItsPlace) { outcome in
+                    self.saveBeforeLettingGo(of: session, mayChangeWorkspace: mayChangeWorkspace) { outcome in
                         guard outcome == .saved else {
                             finish(outcome)
                             return
                         }
-                        // Text typed while the file was being written isn't in it yet.
                         self.settle(
                             session,
                             documentsAfterThis: documentsAfterThis,
-                            findsItsPlace: findsItsPlace,
+                            mayChangeWorkspace: mayChangeWorkspace,
                             then: finish
                         )
                     }
@@ -185,7 +178,7 @@ final class FileLifecycleCoordinator {
 
     private func saveBeforeLettingGo(
         of session: WorkspaceSession,
-        findsItsPlace: Bool,
+        mayChangeWorkspace: Bool,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
         guard let editor = editorReadyToSave(session) else {
@@ -198,12 +191,10 @@ final class FileLifecycleCoordinator {
                     finish(.cancelled)
                     return
                 }
-                self.write(session, to: fileURL, findsItsPlace: findsItsPlace, then: finish)
+                self.write(session, to: fileURL, mayChangeWorkspace: mayChangeWorkspace, then: finish)
             }
             return
         }
-        // Cmd+S overwrites the version the conflict banner shows. This question didn't mention that
-        // version, so its Save must not.
         if session.hasConflict {
             report(SaveFailure(fileName: fileURL.lastPathComponent, reason: .changedOnDisk))
             finish(.failed)
@@ -220,7 +211,7 @@ final class FileLifecycleCoordinator {
         let suggestion = SaveLocationSuggestion(
             folder: session.activeFileURL?.deletingLastPathComponent()
                 ?? session.workspaceRootURL
-                ?? session.untitledSaveFolder,
+                ?? session.untitledOriginFolder,
             fileName: session.activeFileURL?.lastPathComponent ?? "Untitled.md"
         )
         controller.askWhereToSave(controller, suggestion) { chosenURL in
@@ -241,7 +232,7 @@ final class FileLifecycleCoordinator {
     private func write(
         _ session: WorkspaceSession,
         to fileURL: URL,
-        findsItsPlace: Bool,
+        mayChangeWorkspace: Bool,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
         guard let controller, let editor = editorReadyToSave(session) else {
@@ -253,9 +244,8 @@ final class FileLifecycleCoordinator {
                 throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .openInAnotherWorkspace)
             }
             try await editor.saveDocument(as: fileURL)
-            // When the editor loaded another version or file during the write, it stays with that one.
             if editor.currentFileURL == fileURL {
-                controller.documentWasSaved(session, to: fileURL, findsItsPlace: findsItsPlace)
+                controller.documentWasSaved(session, to: fileURL, mayChangeWorkspace: mayChangeWorkspace)
             }
         }
     }

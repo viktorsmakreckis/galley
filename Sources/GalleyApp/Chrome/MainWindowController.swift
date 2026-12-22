@@ -909,7 +909,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
             return
         }
-        // The first attempt throws to the caller. After a question there is no caller left.
         var failure: (any Error)?
         var isWaiting = false
         fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
@@ -1287,7 +1286,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         let previous = activeWorkspace
         let session = openScratchDocument(text: "", chromeMode: .monospaceWriter)
-        session.untitledSaveFolder = previous?.workspaceRootURL ?? previous?.untitledSaveFolder
+        session.untitledOriginFolder = previous?.workspaceRootURL ?? previous?.untitledOriginFolder
         closeIfEmptyUntitled(previous)
     }
 
@@ -1303,14 +1302,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    /// Follows a document to the file it was just saved to.
-    func documentWasSaved(_ session: WorkspaceSession, to fileURL: URL, findsItsPlace: Bool) {
+    func documentWasSaved(_ session: WorkspaceSession, to fileURL: URL, mayChangeWorkspace: Bool) {
         guard workspaceCoordinator.workspace(for: session.id) === session else {
             return
         }
         syncActiveSessionChromeState()
         let wasActive = session === activeWorkspace
-        let owner = workspaceCoordinator.rebind(session, to: fileURL, findsItsPlace: findsItsPlace)
+        let owner = workspaceCoordinator.rebind(session, to: fileURL, mayChangeWorkspace: mayChangeWorkspace)
         panelCoordinator.invalidateSearchIndex(for: owner.id)
         if owner !== session, workspaceCoordinator.workspace(for: session.id) == nil {
             panelCoordinator.removeWorkspaceState(for: session.id)
@@ -1326,7 +1324,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         askWhereToSave = { _, _, answer in answer(nil) }
     }
 
-    /// `NSApplicationDelegate.applicationShouldTerminate` for the documents in this window.
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         fileLifecycle.prepareToQuit(reply: reply)
     }
@@ -1580,8 +1577,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         return placeholder
     }
 
-    /// Typing in the empty editor makes it an untitled document, so everything that works on a
-    /// document works on that text too.
     private func adoptPlaceholderAsUntitledDocument() {
         guard workspaces.isEmpty, let placeholder = unusedPlaceholderStack else {
             return
@@ -1592,7 +1587,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         routeSaveRequests(of: editorController)
     }
 
-    /// An untitled document without text makes way for whatever opens next.
     private func closeIfEmptyUntitled(_ session: WorkspaceSession?) {
         guard let session, session !== activeWorkspace, session.kind == .scratch, session.holdsNoText else {
             return
@@ -2060,11 +2054,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func handleTextStorageDidProcessEditing() {
         let storage = editorController.textView.galleyTextStorage
-        // An editor that leaves the warm cache is taken apart and then emptied. That is no edit.
-        let isTakenApart = storage.delegate == nil
+        let isBeingRecycled = storage.delegate == nil
         guard storage.editedMask.contains(.editedCharacters),
               editorController.syncPhase != .refreshingAttributes,
-              !isTakenApart
+              !isBeingRecycled
         else {
             return
         }
@@ -2100,7 +2093,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         setScratchDirty(editorController.undoManager(for: editorController.textView)?.canUndo ?? false)
     }
 
-    /// Text that was typed and deleted again leaves nothing to lose.
     private func setScratchDirty(_ isEdited: Bool) {
         let isDirty = isEdited && editorController.textView.galleyTextStorage.length > 0
         guard scratchDirty != isDirty else {

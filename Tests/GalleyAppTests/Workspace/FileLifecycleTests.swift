@@ -15,7 +15,6 @@ final class FileLifecycleTests: XCTestCase {
         var suggestions: [SaveLocationSuggestion] = []
         var errors: [any Error] = []
         var replies: [Bool] = []
-        /// The answer to each question in turn. The last one repeats.
         var answers: [UnsavedChangesChoice] = [.cancel]
         var saveTo: URL?
         var whileAsking: (() -> Void)?
@@ -122,19 +121,15 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(condition(), what, line: line)
     }
 
-    /// A save has taken its copy of the text once its task ran up to the first file access.
     private func letTheSaveStart() async {
         await Task.yield()
     }
 
-    /// Long enough for a wrong follow-up to show.
-    private func settle() async throws {
+    private func giveWrongFollowUpsTime() async throws {
         try await Task.sleep(for: .milliseconds(100))
     }
 
     private let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
-
-    // MARK: New File
 
     func testNewFileRemembersTheOpenFolder() throws {
         let desk = try makeDesk(notes)
@@ -170,8 +165,6 @@ final class FileLifecycleTests: XCTestCase {
         }
         XCTAssertEqual(desk.openFiles, ["untitled"])
     }
-
-    // MARK: Save and Save As
 
     func testANoteSavedIntoItsFolderJoinsThatWorkspace() async throws {
         let desk = try makeDesk(notes)
@@ -364,12 +357,12 @@ final class FileLifecycleTests: XCTestCase {
         desk.press("S", [.command, .shift])
         try await waitUntil { desk.controller.activeFileURL == desk.url("far/c.md") }
         desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
-        try await settle()
+        try await giveWrongFollowUpsTime()
 
         try Data("old file changed\n".utf8).write(to: desk.url("notes/a.md"))
         try Data("new file changed\n".utf8).write(to: desk.url("far/c.md"))
         try await waitUntil { desk.text == "new file changed\n" }
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.text, "new file changed\n")
         XCTAssertFalse(desk.editor.conflictBannerState.isVisible)
     }
@@ -388,8 +381,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(desk.controller.isDocumentDirty)
         XCTAssertEqual(desk.controller.window?.title, "new.md — Edited")
     }
-
-    // MARK: Close
 
     func testClosingWithoutUnsavedEditsIsImmediate() throws {
         let desk = try makeDesk(notes)
@@ -411,7 +402,7 @@ final class FileLifecycleTests: XCTestCase {
             desk.type("edit ")
             desk.answers = [answer]
             desk.press("w")
-            try await settle()
+            try await giveWrongFollowUpsTime()
             XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "a.md")], "\(answer)")
             XCTAssertEqual(desk.openFiles, stays ? ["other.md", "a.md"] : ["other.md"], "\(answer)")
             XCTAssertEqual(desk.text, stays ? "edit # A\n" : "# Other\n", "\(answer)")
@@ -430,7 +421,7 @@ final class FileLifecycleTests: XCTestCase {
         desk.type("note")
         desk.answers = [.save]
         desk.press("w")
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: nil)])
         XCTAssertEqual(desk.suggestions.count, 1)
         XCTAssertEqual(desk.openFiles, ["a.md", "untitled"], "cancelling the panel cancels the close")
@@ -478,7 +469,7 @@ final class FileLifecycleTests: XCTestCase {
                 desk.answers = [.save]
                 desk.press("w")
                 try await waitUntil(name) { !desk.errors.isEmpty }
-                try await settle()
+                try await giveWrongFollowUpsTime()
                 XCTAssertEqual(desk.errors.count, 1, name)
                 let failure = try XCTUnwrap(desk.errors.first as? SaveFailure)
                 XCTAssertEqual(failure.reason, .other(explanation), name)
@@ -542,7 +533,7 @@ final class FileLifecycleTests: XCTestCase {
         desk.type("late ")
         try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
         try await waitUntil { try! desk.contents("notes/a.md") == "edit # A\n" }
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.questions.count, 1)
         XCTAssertEqual(desk.openFiles, ["b.md", "a.md"])
         XCTAssertEqual(desk.controller.workspaces.map(\.isDirty), [false, true])
@@ -556,7 +547,7 @@ final class FileLifecycleTests: XCTestCase {
         desk.answers = [.save]
         desk.press("w")
         XCTAssertEqual(desk.quit(), .terminateCancel)
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
         XCTAssertEqual(desk.openFiles, ["a.md"])
         XCTAssertTrue(desk.editor.textView.hasMarkedText())
@@ -572,8 +563,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.text, "か")
     }
 
-    // MARK: Quit
-
     func testQuittingWithNothingUnsavedIsImmediateAndSilent() throws {
         let desk = try makeDesk(notes)
         XCTAssertEqual(desk.quit(), .terminateNow)
@@ -584,7 +573,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(desk.replies.isEmpty)
     }
 
-    /// One warm slot, so every workspace but the active one is evicted.
     private func makeDeskWithThreeUnsaved() throws -> Desk {
         let desk = try makeDesk(["a.md": "# A\n", "b.md": "# B\n", "c.md": "# C\n"], warmCapacity: 1)
         for name in ["a.md", "b.md", "c.md"] {
@@ -610,7 +598,7 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.quit(), .terminateLater)
         XCTAssertEqual(desk.quit(), .terminateCancel, "a second quit doesn't start over")
         try await waitUntil { !desk.replies.isEmpty }
-        try await settle()
+        try await giveWrongFollowUpsTime()
 
         XCTAssertEqual(desk.replies, [true])
         XCTAssertEqual(shown, ["edit # A\n", "edit # C\n", "note"], "the user sees what each question is about")
@@ -672,7 +660,7 @@ final class FileLifecycleTests: XCTestCase {
         let desk = try makeDeskWithThreeUnsaved()
         desk.answers = [.discard, .discard, .cancel]
         XCTAssertEqual(desk.quit(), .terminateCancel, "nothing had to be saved, so the answer is there at once")
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertTrue(desk.replies.isEmpty)
         XCTAssertEqual(desk.controller.workspaces.map(\.isDirty), [true, false, true, true])
         var texts: [String] = []
@@ -755,7 +743,7 @@ final class FileLifecycleTests: XCTestCase {
         desk.press("S", [.command, .shift])
         try desk.controller.openFile(atRelativePath: "b.md")
         XCTAssertEqual(desk.quit(), .terminateCancel)
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.questions.count, 1)
         XCTAssertTrue(desk.suggestions.isEmpty)
         XCTAssertEqual(desk.openFiles, ["a.md"])
@@ -811,8 +799,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(desk.controller.workspaces.isEmpty)
         XCTAssertNil(desk.controller.window?.attachedSheet)
     }
-
-    // MARK: Changes on disk
 
     func testSaveNeverOverwritesAVersionTheUserHasNotSeen() async throws {
         let saves: [(String, (Desk) -> Void)] = [
@@ -870,7 +856,7 @@ final class FileLifecycleTests: XCTestCase {
         await letTheSaveStart()
         try desk.controller.openFile(atRelativePath: "b.md")
         try await waitUntil { FileManager.default.fileExists(atPath: desk.url("notes/c.md").path) }
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(try desk.contents("notes/c.md"), "# A\n")
         XCTAssertEqual(desk.openFiles, ["b.md"])
         XCTAssertEqual(desk.editor.currentFileURL, desk.url("notes/b.md"))
@@ -890,7 +876,7 @@ final class FileLifecycleTests: XCTestCase {
         await letTheSaveStart()
         desk.editor.handleWatcherEvent(.documentReloaded(url: file, outcome: theirs.outcome, state: theirs.state))
         desk.type("late ")
-        try await settle()
+        try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.text, "late theirs\n")
         XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
         XCTAssertTrue(desk.controller.isDocumentDirty)
@@ -925,8 +911,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.text, "edit # A\n")
         XCTAssertEqual(desk.questions.count, 2)
     }
-
-    // MARK: The empty editor
 
     func testTextTypedInTheEmptyEditorIsADocument() async throws {
         let desk = try makeDesk(notes)
