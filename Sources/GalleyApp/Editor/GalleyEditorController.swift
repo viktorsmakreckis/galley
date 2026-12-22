@@ -1364,6 +1364,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             }
         }
         textView.scrollRangeToVisible(range)
+        // A line that was just edited has its old height until it is laid out.
+        layoutVisibleViewport()
+        textView.scrollRangeToVisible(range)
     }
 
     public func layoutVisibleViewport() {

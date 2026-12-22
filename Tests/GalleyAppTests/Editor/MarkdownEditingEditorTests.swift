@@ -374,6 +374,20 @@ final class MarkdownEditingEditorTests: XCTestCase {
         editor.frame(at: editor.textView.selectedRange().location)
     }
 
+    /// AppKit rounds the distance it scrolls to whole device pixels, so a line can end up half a pixel short.
+    private func assertCaretLineInView(_ editor: EditorHarness, _ message: String, line: UInt = #line) {
+        let caret = editor.textView.selectedRange().location
+        let isAtTheEnd = caret == editor.text.utf16.count
+        let frame = editor.frame(at: isAtTheEnd ? caret - 1 : caret)
+        let halfPixel = 0.5 / editor.window.backingScaleFactor
+        XCTAssertGreaterThan(frame.height, 0, message, line: line)
+        XCTAssertTrue(
+            editor.textView.visibleRect.insetBy(dx: 0, dy: -halfPixel - 0.001).contains(frame),
+            "\(message): \(frame) in \(editor.textView.visibleRect)",
+            line: line
+        )
+    }
+
     func testActionsOnAVisibleLineDoNotScroll() {
         for action in Self.scrolledActions {
             let editor = makeLongList()
@@ -434,26 +448,26 @@ final class MarkdownEditingEditorTests: XCTestCase {
             let before = editor.scrollY
             editor.type("x")
             editor.press(.enter)
-            let caret = caretFrame(in: editor)
-            XCTAssertTrue(editor.textView.visibleRect.contains(caret), "\(caret) in \(editor.textView.visibleRect)")
-            XCTAssertLessThan(editor.scrollY - before, caret.height * 2.5)
+            assertCaretLineInView(editor, "after Return")
+            XCTAssertLessThan(editor.scrollY - before, caretFrame(in: editor).height * 2.5)
             XCTAssertGreaterThanOrEqual(editor.scrollY, before)
         }
     }
 
     func testEnterAtTheEndOfTheFileKeepsTheCaretInView() {
-        let editor = makeEditor((0..<200).map { "- item \($0)\n" }.joined() + "- last¦")
-        editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
-        editor.layout()
-        for _ in 0..<5 {
-            editor.press(.enter)
-            editor.type("more")
-            XCTAssertTrue(
-                editor.textView.visibleRect.contains(editor.frame(at: editor.text.utf16.count - 1)),
-                "\(editor.frame(at: editor.text.utf16.count - 1)) in \(editor.textView.visibleRect)"
-            )
+        // Each length puts the last line at another fraction of a pixel.
+        for count in 100..<110 {
+            let editor = makeEditor((0..<count).map { "- item \($0)\n" }.joined() + "- last¦")
+            editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
+            editor.layout()
+            for _ in 0..<5 {
+                editor.press(.enter)
+                assertCaretLineInView(editor, "after Return")
+                editor.type("more")
+                assertCaretLineInView(editor, "after typing")
+            }
+            XCTAssertTrue(editor.text.hasSuffix("- last\n- more\n- more\n- more\n- more\n- more"))
         }
-        XCTAssertTrue(editor.text.hasSuffix("- last\n- more\n- more\n- more\n- more\n- more"))
     }
 
     func testASelectionThatIsPartlyOnScreenDoesNotScroll() {
