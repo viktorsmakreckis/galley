@@ -159,9 +159,12 @@ public final class FindController: FindBarViewDelegate {
         )
         refreshTask = Task { [weak self] in
             try? await Task.sleep(for: Self.refreshDelay)
-            if !Task.isCancelled {
-                self?.search(then: .none)
+            guard !Task.isCancelled, let self else {
+                return
             }
+            // The search cancels a waiting refresh. It must not find this one, or it would stop itself.
+            refreshTask = nil
+            search(then: .none)
         }
     }
 
@@ -221,14 +224,17 @@ public final class FindController: FindBarViewDelegate {
             let notice = Task { [weak self] in
                 try? await Task.sleep(for: Self.searchingNoticeDelay)
                 if !Task.isCancelled {
+                    self?.highlight([])
                     self?.showResults()
                 }
             }
             let result = await Self.searchInBackground(query, options: options, in: buffer)
             notice.cancel()
-            if !Task.isCancelled {
-                self?.finishSearch(result)
+            guard !Task.isCancelled, let self else {
+                return
             }
+            searchTask = nil
+            finishSearch(result)
         }
     }
 

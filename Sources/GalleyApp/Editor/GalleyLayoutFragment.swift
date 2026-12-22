@@ -438,21 +438,18 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     }
 
     private func drawMatchHighlights(at origin: CGPoint, in context: CGContext) {
-        guard let layoutDelegate, let paragraph = textElement?.elementRange, let content = textLayoutManager?.textContentManager
-        else {
+        guard let layoutDelegate, let drawn = drawnText(at: origin, in: context) else {
             return
         }
         let highlights = MainActor.assumeIsolated { layoutDelegate.matchHighlights }
-        let start = Self.startOffset(of: textElement)
-        let end = start + content.offset(from: paragraph.location, to: paragraph.endLocation)
-        for index in highlights.indices(touching: start..<end) {
+        for index in highlights.indices(touching: drawn) {
             let match = highlights.ranges[index].lowerBound.rawValue..<highlights.ranges[index].upperBound.rawValue
-            guard match.isEmpty || match.overlaps(start..<end) else {
+            guard match.isEmpty || match.overlaps(drawn) else {
                 continue
             }
             let isCurrent = index == highlights.currentIndex
             var boxes = boxes(ofText: match, at: origin) + boxes(ofHangingMarkerIn: match, at: origin)
-            if boxes.isEmpty, isCurrent, (start..<end).contains(match.lowerBound) {
+            if boxes.isEmpty, isCurrent, drawn.contains(match.lowerBound) {
                 boxes = self.boxes(ofText: match.lowerBound..<match.lowerBound, at: origin)
                 if boxes.isEmpty, case .pipeTable(let row) = decoration.blockSurface {
                     // The line break after a rendered table row.
@@ -463,6 +460,25 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
             MatchHighlightStyle.draw(boxes, isCurrent: isCurrent, in: context)
         }
+    }
+
+    /// The text on the lines being drawn now. One paragraph can be many times as high as the window.
+    private func drawnText(at origin: CGPoint, in context: CGContext) -> Range<Int>? {
+        var lines = textLineFragments
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
+            // A rendered row does not use the lines TextKit laid out.
+        } else {
+            let clip = context.boundingBoxOfClipPath
+            lines = lines.filter { line in
+                let minY = origin.y + line.typographicBounds.minY
+                return minY <= clip.maxY && minY + line.typographicBounds.height >= clip.minY
+            }
+        }
+        guard let first = lines.first, let last = lines.last else {
+            return nil
+        }
+        let start = Self.startOffset(of: textElement)
+        return start + first.characterRange.location..<start + NSMaxRange(last.characterRange)
     }
 
     /// The `#` of a heading, the `>` of a quote and the fences of a code block are drawn beside the text.

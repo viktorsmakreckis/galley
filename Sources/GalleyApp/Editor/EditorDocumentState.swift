@@ -334,7 +334,9 @@ public final class EditorDocumentState {
             )
         }
 
-        let viewportUTF8 = currentViewportUTF8Range(paddingBytes: replacement.utf8.count + 256)
+        // Inserted text can push the viewport down. Whatever is still missing is parsed when it is shown, so a
+        // replacement of the whole document must not count as one big viewport.
+        let viewportUTF8 = currentViewportUTF8Range(paddingBytes: min(replacement.utf8.count, 65_536) + 256)
         guard let editResult = engine.applyEdit(
             utf16Range: safeOldRange,
             replacement: replacement,

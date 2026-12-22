@@ -540,7 +540,7 @@ public enum PipeTableLayoutEngine {
                         maxX: textRect.minX + origin.x + max(minX, maxX),
                         baseline: textRect.minY + frameHeight - origin.y,
                         font: row.kind == .header ? theme.tableHeaderFont : theme.tableBodyFont
-                    ).intersection(CGRect(x: colX, y: cardRect.minY, width: colWidth, height: cardRect.height))
+                    )
                 )
             }
         }

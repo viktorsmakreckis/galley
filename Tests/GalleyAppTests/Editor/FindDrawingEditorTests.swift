@@ -130,9 +130,64 @@ final class FindDrawingEditorTests: XCTestCase {
         editor.openFind(#"two\nthree"#, .regularExpression)
         XCTAssertEqual(editor.count, "1 of 1")
         let match = editor.selection.location..<NSMaxRange(editor.selection)
-        XCTAssertEqual(editor.fragment(of: "one").boxes(ofText: match, at: .zero).count, 1)
+        let boxes = editor.fragment(of: "one").boxes(ofText: match, at: .zero)
+        XCTAssertEqual(boxes.count, 1)
+        XCTAssertLessThan(boxes[0].width, 50, "the line break does not reach to the edge of the page")
         XCTAssertEqual(editor.fragment(of: "three").boxes(ofText: match, at: .zero).count, 1)
         XCTAssertEqual(editor.fragment(of: "Last").boxes(ofText: match, at: .zero).count, 0)
+    }
+
+    func testMarksBesideTheTextAreHighlighted() {
+        for (text, mark) in [("# Heading", "#"), ("> quote", ">"), ("```swift\ncode\n```", "```")] {
+            for mode in EditorChromeMode.allCases {
+                let editor = EditorHarness("Intro\n\n\(text)\n\nLast\n")
+                editor.controller.setChromeMode(mode)
+                let plain = Drawing(of: editor.controller.scrollView)
+                editor.controller.layoutManagerDelegate.matchHighlights = MatchHighlights(
+                    ranges: [UTF16Range(nsRange: editor.range(mark))!], currentIndex: nil
+                )
+                editor.textView.redrawVisibleText()
+                XCTAssertFalse(plain.rows(differingFrom: Drawing(of: editor.controller.scrollView)).isEmpty, "\(mark) \(mode)")
+            }
+        }
+    }
+
+    func testAMatchAtTheEndOfATableRowHigherThanTheWindowIsDrawn() {
+        let words = String(repeating: "some words ", count: 1_500)
+        let editor = EditorHarness("| a |\n| --- |\n| \(words)end |\n\nLast\n")
+        let clipView = editor.controller.scrollView.contentView
+        for _ in 0..<3 {
+            clipView.scroll(to: NSPoint(x: 0, y: editor.textView.frame.height - clipView.bounds.height))
+            editor.layout()
+        }
+        let view = editor.controller.scrollView
+        let plain = Drawing(of: view)
+        let match = UTF16Range(nsRange: editor.range("end"))!
+        editor.controller.layoutManagerDelegate.matchHighlights = MatchHighlights(ranges: [match], currentIndex: nil)
+        editor.textView.redrawVisibleText()
+        XCTAssertFalse(plain.rows(differingFrom: Drawing(of: view)).isEmpty)
+    }
+
+    /// Only the lines on screen are searched for boxes, so each part of a long line needs its own look.
+    func testMatchesAreDrawnInEveryPartOfALineHigherThanTheWindow() {
+        let editor = EditorHarness(String(repeating: "some words ", count: 1_500) + "\n\nLast\n")
+        let view = editor.controller.scrollView
+        let highlights = editor.controller.layoutManagerDelegate
+        for location in [0, 5, 8_250, 16_494] {
+            let word = NSRange(location: location, length: 4)
+            editor.select(word)
+            editor.controller.reveal(word)
+            editor.waitForScrolling()
+            editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+            highlights.matchHighlights = .none
+            editor.textView.redrawVisibleText()
+            let plain = Drawing(of: view)
+            highlights.matchHighlights = MatchHighlights(ranges: [UTF16Range(nsRange: word)!], currentIndex: nil)
+            editor.textView.redrawVisibleText()
+            let rows = plain.rows(differingFrom: Drawing(of: view))
+            XCTAssertFalse(rows.isEmpty, "\(location)")
+            XCTAssertLessThan(rows.count, 30 * Drawing.scale, "one line at \(location)")
+        }
     }
 
     /// The count includes every character of the source, so stepping onto any of them has to show something.

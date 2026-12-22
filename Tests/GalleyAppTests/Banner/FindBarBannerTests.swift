@@ -33,6 +33,16 @@ final class FindBarBannerTests: XCTestCase {
         XCTAssertEqual(banner.frame.minY, editor.bar.frame.maxY)
         XCTAssertGreaterThan(editor.bar.frame.height, alone.height)
 
+        let size = scrollView.frame.size
+        for height in stride(from: CGFloat(0), through: 200, by: 25) {
+            scrollView.setFrameSize(NSSize(width: size.width, height: height))
+            scrollView.tile()
+            XCTAssertLessThanOrEqual(banner.frame.maxY, height, "nothing sticks out of a window this low")
+            XCTAssertGreaterThanOrEqual(scrollView.contentView.frame.height, 0)
+        }
+        scrollView.setFrameSize(size)
+        scrollView.tile()
+
         editor.press(.escape)
         XCTAssertEqual(banner.frame.minY, 0)
         XCTAssertEqual(scrollView.contentView.frame.minY, banner.frame.maxY)
@@ -107,6 +117,10 @@ final class FindBarBannerTests: XCTestCase {
             XCTAssertFalse(outline.isHidden)
             XCTAssertFalse(inWindow(outline).intersects(inWindow(find.bar)))
         }
+        window.setContentSize(NSSize(width: 480, height: 320))
+        window.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(inWindow(outline).minY, 0, "it stays inside a low window")
+        window.setContentSize(NSSize(width: 900, height: 700))
         find.close()
         window.layoutIfNeeded()
         XCTAssertEqual(inWindow(outline), before)

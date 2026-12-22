@@ -1047,6 +1047,12 @@ final class InputTests: XCTestCase {
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
         assertEnabled(false, "during composition")
+        coordinator.findInDocument(nil)
+        coordinator.findAndReplaceInDocument(nil)
+        coordinator.findNextMatch(nil)
+        coordinator.findPreviousMatch(nil)
+        XCTAssertFalse(editor.find.isOpen)
+        XCTAssertTrue(editor.textView.hasMarkedText())
         editor.textView.unmarkText()
 
         coordinator.findInDocument(nil)

@@ -283,6 +283,9 @@ final class EditorPerfTests: XCTestCase {
             window.contentView = nil
             window.orderOut(nil)
             window.close()
+            // Core Animation frees the layers of a closed window about half a second later, which would show up as one
+            // slow frame in the next test.
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
         }
     }
 

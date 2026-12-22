@@ -127,6 +127,7 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(counts, ["1 of 3", "2 of 3", "3 of 3", "1 of 3", "3 of 3", "2 of 3"])
         XCTAssertEqual(editor.text, "word a\nword b\nword c\n")
         XCTAssertTrue(editor.fieldEditor?.isDescendant(of: editor.bar.queryField) == true, "the field keeps the focus")
+        XCTAssertEqual(editor.fieldEditor?.selectedRange(), NSRange(location: 4, length: 0), "and its caret")
     }
 
     func testSteppingFromTheEditorStartsAtTheCaret() {
@@ -135,7 +136,9 @@ final class FindEditorTests: XCTestCase {
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 16, length: 0))
         XCTAssertEqual(editor.count, "4 matches")
+        XCTAssertFalse(editor.textView.selectedTextAttributes.isEmpty)
         editor.find.step(.forward)
+        XCTAssertTrue(editor.textView.selectedTextAttributes.isEmpty, "the highlight takes the place of the selection color")
         XCTAssertEqual(editor.count, "4 of 4")
         editor.select(NSRange(location: 16, length: 0))
         editor.find.step(.backward)
@@ -200,6 +203,14 @@ final class FindEditorTests: XCTestCase {
         }
     }
 
+    func testANewDocumentStopsTheScrollingInTheOldOne() {
+        let editor = EditorHarness(numbered)
+        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.loadDocument(text: numbered, stabilize: true)
+        editor.waitForScrolling()
+        XCTAssertEqual(editor.scrollY, 0)
+    }
+
     // MARK: Closing
 
     func testEscapeReturnsToTheExactPlace() {
@@ -217,6 +228,16 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01)
         XCTAssertTrue(editor.window.firstResponder === editor.textView)
         XCTAssertTrue(editor.highlights.ranges.isEmpty)
+    }
+
+    func testEscapeAfterMovingTheCaretStaysThere() {
+        let editor = EditorHarness("word a\nword b\nword c\n")
+        editor.openFind("word")
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 12, length: 0))
+        editor.window.makeFirstResponder(editor.bar.queryField)
+        editor.press(.escape)
+        XCTAssertEqual(editor.selection, NSRange(location: 12, length: 0))
     }
 
     func testEscapeAfterSteppingStaysOnTheMatch() {
@@ -275,6 +296,9 @@ final class FindEditorTests: XCTestCase {
         let field = editor.fieldEditor!
         let anywhere = NSRange(location: NSNotFound, length: 0)
         field.setMarkedText("とうきょう", selectedRange: NSRange(location: 5, length: 0), replacementRange: anywhere)
+        editor.bar.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: editor.bar.queryField)
+        )
         XCTAssertEqual(editor.count, "")
         editor.find.open()
         XCTAssertTrue(field.hasMarkedText(), "Cmd+F does not end the composition")
@@ -309,6 +333,21 @@ final class FindEditorTests: XCTestCase {
         editor.find.step(.forward)
         XCTAssertEqual(editor.count, "3 of 4", "stepping never uses matches from before an edit")
         XCTAssertEqual(editor.selectedText, "word")
+
+        editor.textView.insertText("other", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.highlighted, ["word", "word", "word"], "the match that was typed over is gone at once")
+    }
+
+    func testALongDocumentIsCountedAgainAfterAnEdit() {
+        for options in [DocumentSearchOptions(), .regularExpression] {
+            let editor = EditorHarness(String(repeating: numbered, count: 10))
+            editor.openFind("word", options)
+            editor.window.makeFirstResponder(editor.textView)
+            editor.select(NSRange(location: 0, length: 0))
+            editor.type("word ")
+            editor.waitForSearch()
+            XCTAssertEqual(editor.count, "20,001 matches")
+        }
     }
 
     func testAnEditStopsTheSearchForAPattern() {
@@ -390,8 +429,20 @@ final class FindEditorTests: XCTestCase {
         editor.find.findBarReplace(editor.bar)
         editor.find.findBarReplaceAll(editor.bar)
         editor.find.step(.forward)
+        editor.bar.caseButton.performClick(nil)
         XCTAssertEqual(editor.text, text)
         XCTAssertTrue(editor.textView.hasMarkedText())
+
+        let match = EditorHarness("cat\n")
+        match.openFind("か", replacement: "dog")
+        match.window.makeFirstResponder(match.textView)
+        match.textView.setMarkedText(
+            "か", selectedRange: NSRange(location: 0, length: 1), replacementRange: NSRange(location: 0, length: 0)
+        )
+        XCTAssertEqual(match.selectedText, "か")
+        match.find.findBarReplace(match.bar)
+        XCTAssertEqual(match.text, "かcat\n", "the text being composed is itself a match")
+        XCTAssertTrue(match.textView.hasMarkedText())
     }
 
     func testANewlineInAReplacementIsSavedWithTheFilesLineEnding() async throws {
@@ -421,6 +472,9 @@ final class FindEditorTests: XCTestCase {
         editor.openFind("zebra")
         XCTAssertEqual(editor.count, "No matches")
         XCTAssertFalse(editor.bar.nextButton.isEnabled)
+        editor.press(.enter)
+        editor.press(.shiftEnter)
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 0), "there is nothing to step to")
         editor.bar.query = "("
         editor.bar.regularExpressionButton.performClick(nil)
         editor.waitForSearch()
@@ -429,6 +483,24 @@ final class FindEditorTests: XCTestCase {
         editor.bar.query = ""
         editor.find.findBarQueryDidChange(editor.bar)
         XCTAssertEqual(editor.count, "")
+    }
+
+    func testASlowPatternSaysSoAndGivesWayToTheNextQuery() {
+        let editor = EditorHarness(String(repeating: "a", count: 5_000) + "b\n")
+        editor.openFind("b", .regularExpression)
+        XCTAssertEqual(editor.highlighted, ["b"])
+        editor.bar.query = "(a+)+$"
+        editor.find.findBarQueryDidChange(editor.bar)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+        XCTAssertEqual(editor.count, "Searching…")
+        XCTAssertEqual(editor.highlighted, [], "the matches of the last query are gone")
+
+        editor.bar.query = "ab"
+        editor.find.findBarQueryDidChange(editor.bar)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.count, "1 of 1")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        XCTAssertEqual(editor.highlighted, ["ab"], "the search that was given up does not report back")
     }
 
     // MARK: Other documents
@@ -444,8 +516,9 @@ final class FindEditorTests: XCTestCase {
 
         let editor = EditorHarness("")
         try editor.controller.loadFile(at: first)
+        editor.select(NSRange(location: 7, length: 0))
         editor.openFind("word")
-        XCTAssertEqual(editor.count, "1 of 3")
+        XCTAssertEqual(editor.count, "3 of 3")
         try editor.controller.loadFile(at: second)
         XCTAssertTrue(editor.find.isOpen)
         XCTAssertEqual(editor.bar.query, "word")
