@@ -32,7 +32,7 @@ final class UnfinishedListItemTests: XCTestCase {
             "", "text\n", "text\n\n", "# Title\n\n", "- a\n", "- a\n  ", "- a\n\t", "- a\n  - b\n", "- a\n  - b\n  ",
             "- a\n  - b\n    ", "- a\n  - b\n    - c\n    ", "- a\n\n  ", "- a\n  more\n  ", "1. a\n", "1. a\n   ",
             "- [ ] a\n  ", "> ", "> - a\n> ", "> - a\n>   ", "> > - a\n> >   ", "- a\n      ", "text\n     ", "* a\n  ",
-            "- a\n- b\n- c\n  ", "- a\n  - b\n- c\n  ", "- a\n\ntext\n\n  ", "```\n", "```\nx\n```\n", "---\nkey: v\n"
+            "- a\n- b\n- c\n  ", "- a\n  - b\n- c\n  ", "- a\n\ntext\n\n  ", "> - a\n  ", "- a\n> ", "```\n", "```\nx\n```\n", "---\nkey: v\n"
         ]
         for start in starts {
             for marker in ["- ", "* ", "+ ", "1. ", "2. ", "1) ", "- [ ] "] {
@@ -46,6 +46,43 @@ final class UnfinishedListItemTests: XCTestCase {
                     )
                 }
             }
+        }
+    }
+
+    func testAnEmptyItemKeepsRandomNestedListsInPlace() {
+        var random = SplitMix64(seed: 7)
+        for _ in 0..<3_000 {
+            let quote = Bool.random(using: &random) ? "> " : ""
+            var text = Bool.random(using: &random) ? "" : quote + "text\n" + quote + "\n"
+            var columns: [Int] = []
+            func startItem() -> String {
+                columns = Array(columns.prefix(Int.random(in: 0...columns.count, using: &random)))
+                let marker = ["- ", "* ", "1. "].randomElement(using: &random)!
+                let indent = columns.last ?? 0
+                columns.append(indent + marker.count)
+                return quote + String(repeating: " ", count: indent) + marker
+            }
+            for _ in 0..<Int.random(in: 1...8, using: &random) {
+                text += startItem() + "a\n"
+            }
+            text += startItem()
+            let end = ["", "\n", "\n\nnext\n"].randomElement(using: &random)!
+            let caret = text.utf16.count
+            XCTAssertEqual(
+                layout(text + end, caret: caret),
+                layout(text + "x" + end, caret: caret + 1),
+                (text + "¦" + end).debugDescription
+            )
+        }
+    }
+
+    func testALongNestedListKeepsItsDepth() {
+        for end in ["", "\n\nnext\n"] {
+            let text = "- a\n" + String(repeating: "  - b\n", count: 300) + "  - "
+            XCTAssertEqual(
+                layout(text + end, caret: text.utf16.count),
+                layout(text + "x" + end, caret: text.utf16.count + 1)
+            )
         }
     }
 

@@ -818,10 +818,10 @@ private struct PlanBuilder {
         guard let headingLevel = level else {
             return
         }
-        let isUnderlined = underlineNode.map { Int(ts_node_start_point($0).row) } != unfinishedItem?.line.rawValue
+        let isHeading = underlineNode.map { Int(ts_node_start_point($0).row) } != unfinishedItem?.line.rawValue
 
         if let paragraph = paragraphNode {
-            if isUnderlined {
+            if isHeading {
                 let pStart = Int(ts_node_start_byte(paragraph))
                 let pEnd = trimTrailingLineBreak(startByte: pStart, endByte: Int(ts_node_end_byte(paragraph)))
                 emitClippedSemanticSpan(
@@ -843,7 +843,7 @@ private struct PlanBuilder {
             }
         }
 
-        if isUnderlined, let underline = underlineNode {
+        if isHeading, let underline = underlineNode {
             let uStart = Int(ts_node_start_byte(underline))
             let uEnd = trimTrailingLineBreak(startByte: uStart, endByte: Int(ts_node_end_byte(underline)))
             emitClippedSemanticSpan(

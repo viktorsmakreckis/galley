@@ -6,8 +6,8 @@
 struct UnfinishedListItem {
     /// Longer lines are not looked at. An unfinished item is only markers and indentation.
     private static let maximumLineLength = 200
-    /// More lines than fit on a screen.
-    private static let maximumLinesAbove = 200
+    private static let maximumLinesAbove = 5_000
+    private static let linesOnScreen = 200
 
     let line: DocumentLineIndex
     let markerKind: ListMarkerKind
@@ -43,7 +43,8 @@ struct UnfinishedListItem {
             markerKind = .ordered(number: number, delimiter: delimiter == UInt16(ascii: ".") ? .dot : .parenthesis)
         }
 
-        let items = Self.itemsAbove(item, in: source, includingEarlierLists: sourceLine.ending == nil) + [item]
+        let isInErrorTree = sourceLine.ending == nil
+        let items = Self.items(downTo: item, in: source, minimumLines: isInErrorTree ? Self.linesOnScreen : 0)
         let relations = ListRelations(items.map { ($0.column, $0.contentColumn) })
         let parent = relations.parents.last.flatMap { $0 }
         // Four columns past its container, a marker is code or more of the paragraph above.
@@ -67,29 +68,33 @@ struct UnfinishedListItem {
         prefixRange = start + container.indent.lowerBound..<start + container.end
     }
 
-    /// The items above `item` in the same list, in order, starting at a top-level one.
-    private static func itemsAbove(
-        _ item: MarkdownListItem,
+    /// The items from a top-level one down to `item`, reaching at least `minimumLines` up when the list is
+    /// that long. Empty when the top-level item that holds `item` is too far up.
+    private static func items(
+        downTo item: MarkdownListItem,
         in source: MarkdownSource,
-        includingEarlierLists: Bool
+        minimumLines: Int
     ) -> [MarkdownListItem] {
-        var items: [MarkdownListItem] = []
+        var items = [item]
+        var countFromTopLevel = item.column == 0 ? 1 : 0
         var line = item.line
-        for _ in 0..<maximumLinesAbove {
-            guard includingEarlierLists || (items.last ?? item).column > 0, let above = source.line(before: line) else {
-                break
-            }
-            if let candidate = MarkdownListItem(line: above, prefix: MarkdownLinePrefix(above.units)) {
-                guard candidate.quoteDepth == item.quoteDepth else {
-                    break
-                }
-                items.append(candidate)
-            } else if let first = above.units.first, !first.isBlank {
-                break
+        for count in 0..<maximumLinesAbove where countFromTopLevel == 0 || count < minimumLines {
+            guard let above = source.line(before: line) else {
+                return items.reversed()
             }
             line = above
+            if let candidate = MarkdownListItem(line: above, prefix: MarkdownLinePrefix(above.units)) {
+                guard candidate.quoteDepth == item.quoteDepth else {
+                    return items.reversed()
+                }
+                items.append(candidate)
+                if candidate.column == 0 {
+                    countFromTopLevel = items.count
+                }
+            } else if let first = above.units.first, !first.isBlank {
+                return items.reversed()
+            }
         }
-        let topLevel = items.lastIndex { $0.column == 0 }.map { $0 + 1 } ?? items.count
-        return items[..<topLevel].reversed()
+        return items[..<countFromTopLevel].reversed()
     }
 }

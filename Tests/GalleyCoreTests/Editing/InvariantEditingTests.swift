@@ -3,18 +3,6 @@ import XCTest
 
 /// Sweeps generated documents and selections, including offsets a text view would never produce.
 final class InvariantEditingTests: XCTestCase {
-    private struct SplitMix64: RandomNumberGenerator {
-        var state: UInt64
-
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return z ^ (z >> 31)
-        }
-    }
-
     private static let linePrefixes = [
         "", "", "", "- ", "* ", "+ ", "1. ", "2) ", "10. ", "- [ ] ", "1. [x] ", "  - ", "\t- ", "    - ", "   1. ",
         "> ", "> > ", "> - ", ">   1. ", "- > ", "- - ", "# ", "    ", "  ", "```", "~~~", "---", "- - -", "| ", "-"
@@ -94,7 +82,7 @@ final class InvariantEditingTests: XCTestCase {
         selectionsPerDocument: Int = 6,
         _ check: (MarkedText, MarkdownEditAssistant) -> String?
     ) {
-        var random = SplitMix64(state: seed)
+        var random = SplitMix64(seed: seed)
         var failures = 0
         for _ in 0..<documents {
             let text = makeDocument(using: &random)
