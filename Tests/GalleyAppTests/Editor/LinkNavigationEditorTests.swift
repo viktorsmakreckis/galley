@@ -37,8 +37,8 @@ final class LinkNavigationEditorTests: XCTestCase {
                 openedURLs.append($0)
                 return $0.scheme != "nobody"
             }
-            controller.askAboutUnsavedChanges = { [unowned self] _, fileName, completion in
-                questions.append(fileName)
+            controller.askAboutUnsavedChanges = { [unowned self] _, question, completion in
+                questions.append(question.fileName)
                 completion(answer)
             }
             _ = try controller.openWorkspace(at: root)
@@ -455,8 +455,8 @@ final class LinkNavigationEditorTests: XCTestCase {
         }
     }
 
-    func testTheSheetForNeverSavedTextOnlyOffersToDiscardIt() async throws {
-        for (button, text) in [("Cancel", "typed"), ("Discard", "# B\n\n## Two\n")] {
+    func testTheSheetForNeverSavedText() async throws {
+        for (button, text) in [("Cancel", "typed"), ("Don’t Save", "# B\n\n## Two\n")] {
             let browser = try makeBrowser([:])
             browser.controller.askAboutUnsavedChanges = MainWindowController(autoWatchFiles: false).askAboutUnsavedChanges
             let window = browser.controller.window!
@@ -465,7 +465,7 @@ final class LinkNavigationEditorTests: XCTestCase {
             try Data(linked["b.md"]!.utf8).write(to: browser.root.appendingPathComponent("b.md"))
             try browser.open("b.md")
             let sheet = try XCTUnwrap(window.attachedSheet, button)
-            XCTAssertEqual(buttons(in: sheet).map(\.title).filter { !$0.isEmpty }.sorted(), ["Cancel", "Discard"])
+            XCTAssertEqual(buttons(in: sheet).map(\.title).filter { !$0.isEmpty }.sorted(), ["Cancel", "Don’t Save", "Save…"])
             try click(button, in: sheet)
             try await waitUntil { browser.text == text && window.sheets.isEmpty }
         }

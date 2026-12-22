@@ -759,7 +759,11 @@ final class ChromeTests: XCTestCase {
 
         XCTAssertTrue(controller.validateUserInterfaceItem(toggleModeItem))
         XCTAssertTrue(controller.validateUserInterfaceItem(toggleOutlineItem))
+        XCTAssertTrue(controller.validateUserInterfaceItem(saveItem))
+        let textView = controller.editorController.textView
+        textView.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertFalse(controller.validateUserInterfaceItem(saveItem))
+        textView.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
 
         let dir = try makeTempDirectory()
         let file = dir.appendingPathComponent("backed.md")

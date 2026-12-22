@@ -32,6 +32,7 @@ public final class CoordinatedDocumentIO: Sendable {
 
     private struct State: Sendable {
         var buffers: [CanonicalFilePath: TrackedBufferRecord] = [:]
+        var queues: [CanonicalFilePath: DispatchQueue] = [:]
         var epochCounter: UInt64 = 0
         var mainThreadIOBlocks: Int = 0
 
@@ -47,11 +48,11 @@ public final class CoordinatedDocumentIO: Sendable {
         var epoch: UInt64 = 0
     }
 
-    private let ioQueue: DispatchQueue
+    private let queueLabel: String
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
 
     public init(queueLabel: String = "com.galley.filesystem.io") {
-        self.ioQueue = DispatchQueue(label: queueLabel, qos: .userInitiated)
+        self.queueLabel = queueLabel
     }
 
     public var mainThreadIOBlockCount: Int {
@@ -59,7 +60,7 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     public func load(url: URL, track: Bool = true) async throws -> DocumentSnapshot {
-        try await runOnIOQueue {
+        try await runOnIOQueue(for: url) {
             try self.loadSync(url: url, track: track)
         }
     }
@@ -67,15 +68,16 @@ public final class CoordinatedDocumentIO: Sendable {
     public func save(
         text: String,
         metadata: DocumentMetadata,
-        to url: URL
+        to url: URL,
+        replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
-        try await runOnIOQueue {
-            try self.saveSync(text: text, metadata: metadata, to: url)
+        try await runOnIOQueue(for: url) {
+            try self.saveSync(text: text, metadata: metadata, to: url, replacing: replaceable)
         }
     }
 
     public func reloadFromDisk(url: URL) async throws -> DocumentSnapshot {
-        try await runOnIOQueue {
+        try await runOnIOQueue(for: url) {
             try self.reloadFromDiskSync(url: url)
         }
     }
@@ -84,7 +86,7 @@ public final class CoordinatedDocumentIO: Sendable {
         at url: URL
     ) async throws -> (outcome: DocumentReloadOutcome, state: BufferSyncState)? {
         let canonicalPath = CanonicalFilePath(url: url)
-        return try await runOnIOQueue {
+        return try await runOnIOQueue(for: url) {
             guard let evaluated = try self.evaluateExternalChangeOnIOQueue(for: canonicalPath) else {
                 return nil
             }
@@ -175,7 +177,7 @@ public final class CoordinatedDocumentIO: Sendable {
         guard isTracked else {
             return nil
         }
-        return try ioQueue.sync {
+        return try ioQueue(for: canonicalPath).sync {
             try self.evaluateExternalChangeOnIOQueue(for: canonicalPath)
         }
     }
@@ -226,10 +228,24 @@ public final class CoordinatedDocumentIO: Sendable {
         }
     }
 
+    /// Work on one file runs in order. A file on a disk that doesn't answer holds up no other file.
+    private func ioQueue(for canonicalPath: CanonicalFilePath) -> DispatchQueue {
+        stateLock.withLock { state in
+            if let queue = state.queues[canonicalPath] {
+                return queue
+            }
+            let queue = DispatchQueue(label: queueLabel, qos: .userInitiated)
+            state.queues[canonicalPath] = queue
+            return queue
+        }
+    }
+
     private func runOnIOQueue<T: Sendable>(
+        for url: URL,
         _ work: @escaping @Sendable () throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        let ioQueue = ioQueue(for: CanonicalFilePath(url: url))
+        return try await withCheckedThrowingContinuation { continuation in
             ioQueue.async {
                 do {
                     continuation.resume(returning: try work())
@@ -288,7 +304,8 @@ public final class CoordinatedDocumentIO: Sendable {
     private func saveSync(
         text: String,
         metadata: DocumentMetadata,
-        to url: URL
+        to url: URL,
+        replacing replaceable: ReplaceableFile?
     ) throws -> AtomicWriteResult {
         assertNotOnMainThread()
         guard url.isFileURL, !url.hasDirectoryPath else {
@@ -320,6 +337,7 @@ public final class CoordinatedDocumentIO: Sendable {
                     encoded,
                     to: coordinatedURL,
                     permissions: metadata.posixPermissions,
+                    replacing: replaceable,
                     beforeRename: { pendingIdentity in
                         let (nextEpoch, created) = self.stateLock.withLock { state -> (UInt64, Bool) in
                             let nextEpoch = state.nextEpoch()

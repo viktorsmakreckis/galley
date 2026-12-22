@@ -46,7 +46,9 @@ Galley defines these default shortcuts:
 | `Cmd+Return` | Follow the link at the caret |
 | `Cmd+Click` a link | Follow the link |
 | Click a task checkbox | Check or uncheck the task |
+| `Cmd+N` | New File |
 | `Cmd+S` | Save active buffer |
+| `Cmd+Shift+S` | Save As |
 | `Cmd+C` | Copy raw Markdown source |
 | `Cmd+Shift+C` | Copy rendered rich text as HTML, RTF, and plain-text fallback |
 | `Cmd+Shift+Opt+C` | Copy repo-relative path and heading anchor |

@@ -1,0 +1,238 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+@MainActor
+class FileLifecycleTestCase: XCTestCase {
+    @MainActor
+    final class Desk {
+        let base: URL
+        let root: URL
+        let controller: MainWindowController
+        let coordinator: GalleyInputCoordinator
+        var questions: [UnsavedChangesQuestion] = []
+        var suggestions: [SaveLocationSuggestion] = []
+        var errors: [any Error] = []
+        var replies: [Bool] = []
+        var ignoredCommands = 0
+        var answers: [UnsavedChangesChoice] = [.cancel]
+        var saveTo: URL?
+        var whileAsking: (() -> Void)?
+
+        var editor: GalleyEditorController { controller.editorController }
+        var text: String { editor.textView.galleyTextStorage.string }
+        var openFiles: [String] {
+            controller.workspaces.map { $0.activeFileURL?.lastPathComponent ?? "untitled" }
+        }
+
+        init(
+            files: [String: String] = [:],
+            in folder: URL = FileManager.default.temporaryDirectory,
+            warmCapacity: Int = 6,
+            watches: Bool = false
+        ) throws {
+            _ = NSApplication.shared
+            base = folder
+                .appendingPathComponent("galley-lifecycle-\(UUID().uuidString)", isDirectory: true)
+            root = base.appendingPathComponent("notes", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for (path, text) in files {
+                let url = base.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
+            controller = MainWindowController(
+                contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 760),
+                autoWatchFiles: watches,
+                sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
+                warmCapacity: warmCapacity
+            )
+            coordinator = GalleyInputCoordinator(builtMainMenu: MainMenuBuilder.build(registry: .default))
+            coordinator.attach(to: controller, installEventMonitor: false)
+            controller.onError = { [weak self] in self?.errors.append($0) }
+            controller.fileLifecycle.signalIgnoredCommand = { [weak self] in self?.ignoredCommands += 1 }
+            controller.askAboutUnsavedChanges = { [weak self] _, question, completion in
+                guard let self else { return }
+                questions.append(question)
+                whileAsking?()
+                completion(answers.count > 1 ? answers.removeFirst() : answers[0])
+            }
+            controller.askWhereToSave = { [weak self] _, suggestion, completion in
+                guard let self else { return }
+                suggestions.append(suggestion)
+                completion(saveTo)
+            }
+        }
+
+        func url(_ path: String) -> URL {
+            base.appendingPathComponent(path).standardizedFileURL
+        }
+
+        func contents(_ path: String) throws -> String {
+            try String(contentsOf: url(path), encoding: .utf8)
+        }
+
+        func type(_ text: String) {
+            editor.setSelection(NSRange(location: 0, length: 0))
+            editor.textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            editor.textView.breakUndoCoalescing()
+        }
+
+        /// Types at the caret like a keyboard does. "\u{7F}" is the Delete key.
+        func typeKeys(_ keys: String) {
+            let window = controller.window!
+            window.makeFirstResponder(editor.textView)
+            for key in keys.map(String.init) {
+                for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                    window.sendEvent(
+                        NSEvent.keyEvent(
+                            with: kind, location: .zero, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil,
+                            characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+                            keyCode: key == "\u{7F}" ? 51 : 0
+                        )!
+                    )
+                }
+                // Between two real events, AppKit ends the undo group.
+                RunLoop.current.run(until: Date())
+            }
+        }
+
+        func compose(_ text: String) {
+            editor.textView.setMarkedText(
+                text,
+                selectedRange: NSRange(location: (text as NSString).length, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+        }
+
+        func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) {
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: controller.window!.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0
+            )!
+            XCTAssertTrue(coordinator.dispatchKeyEvent(event), "nothing took \(key)")
+        }
+
+        func quit() -> NSApplication.TerminateReply {
+            controller.prepareToQuit { [weak self] in self?.replies.append($0) }
+        }
+
+        func close() {
+            coordinator.detach()
+            controller.shutdownWorkspaces()
+            controller.close()
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: base)
+        }
+    }
+
+    func makeDesk(
+        _ files: [String: String] = [:],
+        in folder: URL = FileManager.default.temporaryDirectory,
+        warmCapacity: Int = 6,
+        watches: Bool = false
+    ) throws -> Desk {
+        let desk = try Desk(files: files, in: folder, warmCapacity: warmCapacity, watches: watches)
+        addTeardownBlock { @MainActor in desk.close() }
+        return desk
+    }
+
+    func makeSlow(_ fileURL: URL) -> SlowDisk {
+        let disk = SlowDisk(fileURL)
+        addTeardownBlock { disk.remove() }
+        return disk
+    }
+
+    func saveCopy(_ desk: Desk, to path: String) {
+        desk.saveTo = desk.url(path)
+        desk.press("S", [.command, .shift])
+    }
+
+    func waitUntil(
+        _ what: String = "",
+        line: UInt = #line,
+        _ condition: @escaping () -> Bool
+    ) async throws {
+        for _ in 0..<500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), what, line: line)
+    }
+
+    func waitForSaves(_ desk: Desk) async throws {
+        try await waitUntil("a save never ended") { !desk.controller.workspaces.contains(where: \.isBeingSaved) }
+    }
+
+    func letTheSaveStart() async {
+        await Task.yield()
+    }
+
+    func giveWrongFollowUpsTime() async throws {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
+
+    func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
+        func found(under view: NSView) -> [View] {
+            (view as? View).map { [$0] } ?? view.subviews.flatMap(found)
+        }
+        return sheet?.contentView.map(found) ?? []
+    }
+
+    func texts(in sheet: NSWindow?) -> [String] {
+        views(NSTextField.self, in: sheet).map(\.stringValue)
+    }
+
+    func click(_ title: String, in sheet: NSWindow?) throws {
+        try XCTUnwrap(views(NSButton.self, in: sheet).first { $0.title == title }, "no \(title) button").performClick(nil)
+    }
+}
+
+/// Another app that has a file open and doesn't give it up right away, like a slow share or a sync client.
+final class SlowDisk: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let gate = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var hasBeenAsked = false
+
+    var isHoldingASave: Bool {
+        lock.withLock { hasBeenAsked }
+    }
+
+    init(_ fileURL: URL) {
+        presentedItemURL = fileURL
+        super.init()
+        NSFileCoordinator.addFilePresenter(self)
+    }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        waitForTheDisk()
+        reader(nil)
+    }
+
+    func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        waitForTheDisk()
+        writer(nil)
+    }
+
+    func letGo() {
+        gate.signal()
+    }
+
+    func remove() {
+        letGo()
+        NSFileCoordinator.removeFilePresenter(self)
+    }
+
+    private func waitForTheDisk() {
+        lock.withLock { hasBeenAsked = true }
+        gate.wait()
+        gate.signal()
+    }
+}

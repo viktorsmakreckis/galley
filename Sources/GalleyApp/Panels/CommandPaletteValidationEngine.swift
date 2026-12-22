@@ -26,9 +26,8 @@ public final class CommandPaletteValidationEngine {
         let hasSelection = (textView?.selectedRange().length ?? 0) > 0
         let hasLinkAtCaret = textView?.linkAtCaret != nil
         let hasConflict = windowController?.hasDocumentConflict ?? false
-        let hasBackedFile = windowController?.activeFileURL != nil
         let openWorkspaceCount = windowController?.workspaces.count ?? 0
-        let hasActiveDocument = Self.hasActiveDocument(in: windowController)
+        let hasActiveDocument = windowController?.activeWorkspace != nil
         let chromeMode = windowController?.layoutState.mode ?? .technicalIDE
         let livePathReferencePreview = Self.computePathReferencePreview(
             windowController: windowController,
@@ -55,7 +54,6 @@ public final class CommandPaletteValidationEngine {
                     for: descriptor,
                     focusContext: focusContext,
                     hasActiveDocument: hasActiveDocument,
-                    hasBackedFile: hasBackedFile,
                     hasSelection: hasSelection,
                     hasLinkAtCaret: hasLinkAtCaret,
                     hasConflict: hasConflict,
@@ -515,16 +513,6 @@ public final class CommandPaletteValidationEngine {
         return nil
     }
 
-    private static func hasActiveDocument(in controller: MainWindowController?) -> Bool {
-        guard let controller, let workspace = controller.activeWorkspace else {
-            return false
-        }
-        if controller.activeFileURL != nil {
-            return true
-        }
-        return workspace.kind == .scratch
-    }
-
     private static func computePathReferencePreview(
         windowController: MainWindowController?,
         focusContext: FocusContext,
@@ -564,7 +552,6 @@ public final class CommandPaletteValidationEngine {
         for descriptor: CommandDescriptor,
         focusContext: FocusContext,
         hasActiveDocument: Bool,
-        hasBackedFile: Bool,
         hasSelection: Bool,
         hasLinkAtCaret: Bool,
         hasConflict: Bool,
@@ -584,7 +571,7 @@ public final class CommandPaletteValidationEngine {
                 return "Disabled · editor focus"
             }
         }
-        if (rule.requiresUnmarkedIME || descriptor.id == .saveDocument) && hasMarkedText {
+        if rule.requiresUnmarkedIME && hasMarkedText {
             return "Disabled · IME active"
         }
         if (descriptor.id == .copyMarkdown || descriptor.id == .copyRenderedRichText) && !hasSelection {
@@ -595,9 +582,6 @@ public final class CommandPaletteValidationEngine {
         }
         if rule.requiresConflict && !hasConflict {
             return "Disabled · no conflict"
-        }
-        if descriptor.id == .saveDocument && !hasBackedFile {
-            return "Disabled · unsaved buffer"
         }
         if rule.requiresActiveDocument && !hasActiveDocument {
             return "Disabled · no active document"
@@ -638,11 +622,15 @@ public final class CommandPaletteValidationEngine {
             return "Search and run commands"
         case .followLink:
             return "Open the link at the caret"
+        case .newFile:
+            return "Start an untitled Markdown document"
         case .saveDocument:
             if let fileName = windowController?.activeFileURL?.lastPathComponent, !fileName.isEmpty {
                 return "Save \(fileName) losslessly to disk"
             }
-            return "Save active buffer losslessly to disk"
+            return "Choose where to save this document"
+        case .saveDocumentAs:
+            return "Save under a new name or in another folder"
         case .copyMarkdown:
             return "Copy raw Markdown source of current selection"
         case .copyRenderedRichText:

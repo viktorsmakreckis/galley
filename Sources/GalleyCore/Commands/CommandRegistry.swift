@@ -317,13 +317,34 @@ public struct CommandRegistry: Sendable, Equatable {
                 )
             ),
             makeDescriptor(
+                id: .newFile,
+                title: "New File",
+                category: .file,
+                defaultChord: makeChord("n", [.command]),
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: nonPaletteContexts
+                )
+            ),
+            makeDescriptor(
                 id: .saveDocument,
                 title: "Save",
                 category: .file,
                 defaultChord: makeChord("s", [.command]),
                 enablementRule: CommandEnablementRule(
                     allowedFocusContexts: workspaceContexts,
-                    requiresActiveDocument: true
+                    requiresActiveDocument: true,
+                    requiresUnmarkedIME: true
+                )
+            ),
+            makeDescriptor(
+                id: .saveDocumentAs,
+                title: "Save As…",
+                category: .file,
+                defaultChord: makeChord("s", [.command, .shift]),
+                enablementRule: CommandEnablementRule(
+                    allowedFocusContexts: workspaceContexts,
+                    requiresActiveDocument: true,
+                    requiresUnmarkedIME: true
                 )
             ),
             makeDescriptor(

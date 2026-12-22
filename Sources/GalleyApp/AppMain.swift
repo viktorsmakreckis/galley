@@ -27,6 +27,11 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
+    public var isUnattended: Bool {
+        smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
+            || workspaceRelaunchProbePath != nil || holdSeconds != nil
+    }
+
     public init(
         smokeExit: Bool = false,
         printLaunchMilliseconds: Bool = false,
@@ -266,9 +271,11 @@ private final class LiveProbePaletteFocusSource: GalleyPaletteFocusSource {
 final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceValidations {
     private let configuration: LaunchConfiguration
     private let launchStart: ContinuousClock.Instant
-    private var windowController: MainWindowController?
+    private(set) var windowController: MainWindowController?
     private var inputCoordinator: GalleyInputCoordinator?
     private var pendingOpenURL: URL?
+    private var isQuitWaiting = false
+    var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
     private var shouldPersistSessionOnTerminate = false
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
@@ -348,6 +355,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             let alert = NSAlert(error: error)
             alert.beginSheetModal(for: window)
         }
+        if configuration.isUnattended {
+            controller.answerPromptsWithoutAsking()
+        }
         windowController = controller
 
         let coordinator = GalleyInputCoordinator(builtMainMenu: builtMainMenu)
@@ -356,6 +366,13 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         }
         coordinator.onOpenFolder = { [weak self] in
             self?.openFolder(nil)
+        }
+        coordinator.onCloseWindow = { [weak self] in
+            // While a quit waits for its answer, another `terminate` exits without asking.
+            guard let self, !self.isQuitWaiting else {
+                return
+            }
+            self.terminate()
         }
         coordinator.attach(to: controller)
         inputCoordinator = coordinator
@@ -541,6 +558,15 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             print("ready pid=\(getpid())")
             fflush(stdout)
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let answer = windowController?.prepareToQuit { [weak self] mayQuit in
+            self?.isQuitWaiting = false
+            sender.reply(toApplicationShouldTerminate: mayQuit)
+        } ?? .terminateNow
+        isQuitWaiting = answer == .terminateLater
+        return answer
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1210,9 +1236,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 let inMenu = coordinator.validateCommandViaResponderChain(commandId)
                 let inPalette = paletteRows?.isEnabled(commandId)
                 var expected = coordinator.registry.isEnabled(commandId, in: state)
-                if commandId == .saveDocument {
-                    expected = expected && !state.hasMarkedText && controller.activeFileURL != nil
-                }
                 if caretDependentCommands.contains(commandId) {
                     expected = expected && caretAllows.contains(commandId)
                 }

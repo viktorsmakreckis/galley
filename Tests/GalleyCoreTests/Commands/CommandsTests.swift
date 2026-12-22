@@ -264,7 +264,9 @@ final class CommandsTests: XCTestCase {
             (.openQuickSwitcher, "Quick Switcher", .navigation, "Cmd+T"),
             (.openCommandPalette, "Command Palette", .navigation, "Cmd+Shift+P"),
             (.followLink, "Follow Link", .navigation, "Cmd+Return"),
+            (.newFile, "New File", .file, "Cmd+N"),
             (.saveDocument, "Save", .file, "Cmd+S"),
+            (.saveDocumentAs, "Save As…", .file, "Cmd+Shift+S"),
             (.copyMarkdown, "Copy Markdown", .clipboard, "Cmd+C"),
             (.copyRenderedRichText, "Copy Rendered Rich Text", .clipboard, "Cmd+Shift+C"),
             (.copyPathAndHeadingReference, "Copy Path and Heading Reference", .clipboard, "Cmd+Shift+Opt+C"),
@@ -318,6 +320,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(
             emptyWorkspaceEnabled,
             [
+                .newFile,
                 .openFolder,
                 .openFile,
                 .openCommandPalette,
@@ -384,7 +387,8 @@ final class CommandsTests: XCTestCase {
             hasMarkedText: true,
             openWorkspaceCount: 2
         )
-        XCTAssertTrue(registry.isEnabled(.saveDocument, in: activeDocMarkedIME))
+        XCTAssertFalse(registry.isEnabled(.saveDocument, in: activeDocMarkedIME))
+        XCTAssertFalse(registry.isEnabled(.saveDocumentAs, in: activeDocMarkedIME))
         XCTAssertTrue(registry.isEnabled(.toggleOutline, in: activeDocMarkedIME))
         XCTAssertTrue(registry.isEnabled(.previousWorkspace, in: activeDocMarkedIME))
         XCTAssertTrue(registry.isEnabled(.nextWorkspace, in: activeDocMarkedIME))
@@ -449,6 +453,7 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(
             Set(registry.enabledCommands(in: zeroWorkspaceEditor).map(\.id)),
             [
+                .newFile,
                 .openFolder,
                 .openFile,
                 .openCommandPalette,

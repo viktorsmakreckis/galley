@@ -91,7 +91,7 @@ public enum WorkspaceResidency {
 @MainActor
 public final class WorkspaceSession {
     public let id: WorkspaceID
-    public let kind: WorkspaceKind
+    public internal(set) var kind: WorkspaceKind
 
     public internal(set) var residency: WorkspaceResidency
     public internal(set) var worktreeSnapshot: WorktreeSnapshot?
@@ -108,6 +108,7 @@ public final class WorkspaceSession {
     public internal(set) var activeSymbolIndex: Int?
     public internal(set) var scratchDirty: Bool
     public internal(set) var scrollSelectionState: WorkspaceScrollSelectionState
+    public internal(set) var untitledOriginFolder: URL?
 
     internal let watcherBox = WorkspaceWatcherBox()
 
@@ -199,18 +200,51 @@ public final class WorkspaceSession {
         return nil
     }
 
+    /// Text that has a file is clean only when it is known to match that file.
     public var isDirty: Bool {
         switch residency {
         case .warm(let stack):
             if activeFileURL != nil {
-                return stack.editorController.bufferSyncState?.isDirty ?? false
+                return stack.editorController.bufferSyncState?.isDirty ?? true
             }
             return scratchDirty
         case .dehydrated(let state):
             if activeFileURL != nil {
-                return state.bufferSyncState?.isDirty ?? false
+                return state.bufferSyncState?.isDirty ?? true
             }
             return state.scratchDirty
+        case .pendingRestore:
+            return false
+        }
+    }
+
+    var isBeingSaved: Bool {
+        (warmStack?.unfinishedSaves ?? 0) > 0
+    }
+
+    /// Whether closing the document or replacing it now could lose something.
+    var hasUnfinishedWork: Bool {
+        isDirty || isBeingSaved
+    }
+
+    /// `nil` for a workspace that wasn't opened yet since the launch.
+    var text: String? {
+        switch residency {
+        case .warm(let stack):
+            return stack.editorController.textView.galleyTextStorage.string
+        case .dehydrated(let state):
+            return state.gapBuffer.fullString()
+        case .pendingRestore:
+            return nil
+        }
+    }
+
+    var holdsNoText: Bool {
+        switch residency {
+        case .warm(let stack):
+            return stack.editorController.textView.galleyTextStorage.length == 0
+        case .dehydrated(let state):
+            return state.gapBuffer.byteCount == 0
         case .pendingRestore:
             return false
         }
@@ -266,8 +300,8 @@ public final class WorkspaceCoordinator {
         public var scrollRestoreMs: Double = 0
     }
 
-    public private(set) var workspaces: [WorkspaceSession] = []
-    public private(set) var activeWorkspaceId: WorkspaceID?
+    public internal(set) var workspaces: [WorkspaceSession] = []
+    public internal(set) var activeWorkspaceId: WorkspaceID?
     public private(set) var lastSwitchMetrics: WorkspaceSwitchMetrics?
     internal private(set) var lastRehydrationTimings = RehydrationPhaseTimings()
 
@@ -346,6 +380,8 @@ public final class WorkspaceCoordinator {
         )
     }
 
+    /// A folder that is already open keeps the file it shows, whatever `initialFileURL` says. The
+    /// caller has to ask about unsaved edits before it replaces that file.
     @discardableResult
     public func openDirectoryWorkspace(
         at directoryURL: URL,
@@ -369,13 +405,6 @@ public final class WorkspaceCoordinator {
             )
             existing.worktreeSnapshot = snapshot
             existing.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: canonicalRootURL)
-            if let initialFileURL,
-               existing.activeFileURL.map(CanonicalFilePath.init(url:)) != CanonicalFilePath(url: initialFileURL),
-               case .warm(let stack) = existing.residency
-            {
-                try loadFile(initialFileURL, into: existing, stack: stack)
-                mountAndLayout(existing, stack)
-            }
             if let chromeMode, existing.chromeMode != chromeMode {
                 existing.chromeMode = chromeMode
                 if case .warm(let stack) = existing.residency {
@@ -594,9 +623,9 @@ public final class WorkspaceCoordinator {
         return (session, metrics)
     }
 
-    func adoptAsScratchWorkspace(_ stack: WarmWorkspaceStack) -> WorkspaceSession {
+    func adoptAsScratchWorkspace(_ stack: WarmWorkspaceStack, chromeMode: EditorChromeMode) -> WorkspaceSession {
         stack.undoController.bind(to: stack.editorController, resetHistory: false)
-        let session = WorkspaceSession(kind: .scratch, residency: .warm(stack))
+        let session = WorkspaceSession(kind: .scratch, residency: .warm(stack), chromeMode: chromeMode)
         workspaces.append(session)
         warmCache.insert(stack, for: session.id, isRehydration: false)
         activeWorkspaceId = session.id
@@ -899,38 +928,7 @@ public final class WorkspaceCoordinator {
 
         let closing = workspaces.remove(at: index)
         closing.watcherBox.stopAndShutdown()
-
-        if let stack = warmCache.remove(id) {
-            let sharedGuard = makeSharedDocumentIOGuard(
-                for: closing.activeFileURL,
-                excluding: closing.id
-            )
-            warmCache.shellPool.recycle(
-                editorController: stack.editorController,
-                lineNumberGutterView: stack.lineNumberGutterView,
-                undoController: stack.undoController,
-                wasDetached: false,
-                preserveSharedDocumentIO: sharedGuard
-            )
-            if sharedGuard == nil, let closingURL = closing.activeFileURL {
-                documentIO.unregisterBuffer(url: closingURL)
-            }
-        } else if case .dehydrated(let dehydratedState) = closing.residency {
-            let sharedGuard = makeSharedDocumentIOGuard(
-                for: closing.activeFileURL,
-                excluding: closing.id
-            )
-            warmCache.shellPool.recycle(
-                editorController: dehydratedState.detachedEditorController,
-                lineNumberGutterView: dehydratedState.lineNumberGutterView,
-                undoController: dehydratedState.undoController,
-                wasDetached: true,
-                preserveSharedDocumentIO: sharedGuard
-            )
-            if sharedGuard == nil, let closingURL = closing.activeFileURL {
-                documentIO.unregisterBuffer(url: closingURL)
-            }
-        }
+        releaseEditor(of: closing)
 
         guard activeWorkspaceId == id else {
             return closing
@@ -952,6 +950,35 @@ public final class WorkspaceCoordinator {
             mountAndLayout: mountAndLayout
         )
         return closing
+    }
+
+    func releaseEditor(of session: WorkspaceSession) {
+        let stack: WarmWorkspaceStack
+        let wasDetached: Bool
+        if let warmStack = warmCache.remove(session.id) {
+            stack = warmStack
+            wasDetached = false
+        } else if case .dehydrated(let state) = session.residency {
+            stack = WarmWorkspaceStack(
+                editorController: state.detachedEditorController,
+                lineNumberGutterView: state.lineNumberGutterView,
+                undoController: state.undoController
+            )
+            wasDetached = true
+        } else {
+            return
+        }
+        let sharedGuard = makeSharedDocumentIOGuard(for: session.activeFileURL, excluding: session.id)
+        warmCache.shellPool.recycle(
+            editorController: stack.editorController,
+            lineNumberGutterView: stack.lineNumberGutterView,
+            undoController: stack.undoController,
+            wasDetached: wasDetached,
+            preserveSharedDocumentIO: sharedGuard
+        )
+        if sharedGuard == nil, let fileURL = session.activeFileURL {
+            documentIO.unregisterBuffer(url: fileURL)
+        }
     }
 
     @discardableResult
@@ -1225,21 +1252,22 @@ public final class WorkspaceCoordinator {
     }
 
     private func evictLRUWorkspaceIfFull(excluding protectedId: WorkspaceID?) -> WorkspaceID? {
-        guard let (evictedId, evictedStack) = warmCache.popLRUIfFull(excluding: protectedId) else {
-            return nil
+        var lastEvictedId: WorkspaceID?
+        // Documents that are being saved can take the cache over its limit for a while.
+        while let (evictedId, evictedStack) = warmCache.popLRUIfFull(excluding: protectedId) {
+            if let evictedSession = workspace(for: evictedId) {
+                dehydrate(session: evictedSession, stack: evictedStack)
+            } else {
+                warmCache.shellPool.recycle(
+                    editorController: evictedStack.editorController,
+                    lineNumberGutterView: evictedStack.lineNumberGutterView,
+                    undoController: evictedStack.undoController,
+                    preserveSharedDocumentIO: nil
+                )
+            }
+            lastEvictedId = evictedId
         }
-
-        if let evictedSession = workspace(for: evictedId) {
-            dehydrate(session: evictedSession, stack: evictedStack)
-        } else {
-            warmCache.shellPool.recycle(
-                editorController: evictedStack.editorController,
-                lineNumberGutterView: evictedStack.lineNumberGutterView,
-                undoController: evictedStack.undoController,
-                preserveSharedDocumentIO: nil
-            )
-        }
-        return evictedId
+        return lastEvictedId
     }
 
     private func dehydrate(session: WorkspaceSession, stack: WarmWorkspaceStack) {
@@ -1356,7 +1384,7 @@ public final class WorkspaceCoordinator {
         refreshSessionMetadata(for: session, stack: stack)
     }
 
-    private func refreshSessionMetadata(
+    func refreshSessionMetadata(
         for session: WorkspaceSession,
         stack: WarmWorkspaceStack
     ) {
@@ -1380,7 +1408,7 @@ public final class WorkspaceCoordinator {
         )
     }
 
-    private func startWatchingIfNeeded(session: WorkspaceSession, rootURL: URL) {
+    func startWatchingIfNeeded(session: WorkspaceSession, rootURL: URL) {
         let canonicalRoot = CanonicalFilePath(url: rootURL)
         guard let generation = session.watcherBox.beginGeneration(for: canonicalRoot) else {
             return
@@ -1461,7 +1489,7 @@ public final class WorkspaceCoordinator {
         onWorkspaceWatcherEvent?(workspaceId, event)
     }
 
-    private func makeSharedDocumentIOGuard(
+    func makeSharedDocumentIOGuard(
         for fileURL: URL?,
         excluding excludedWorkspaceId: WorkspaceID
     ) -> (() -> Void)? {
@@ -1510,7 +1538,7 @@ public final class WorkspaceCoordinator {
         return nil
     }
 
-    private static func relativePath(for fileURL: URL, under rootURL: URL) -> String? {
+    static func relativePath(for fileURL: URL, under rootURL: URL) -> String? {
         let rootPath = CanonicalFilePath(url: rootURL).path
         let filePath = CanonicalFilePath(url: fileURL).path
         let prefix = rootPath == "/" ? "/" : rootPath + "/"

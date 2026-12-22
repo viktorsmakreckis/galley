@@ -8,6 +8,18 @@ public final class WarmWorkspaceStack {
     public let lineNumberGutterView: LineNumberGutterView
     public let undoController: WorkspaceUndoController
 
+    /// Saves that were asked for and haven't ended. Each reads the text when its turn comes, so until
+    /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
+    /// file in it and quitting wait.
+    var unfinishedSaves = 0
+    var lastSave: Task<Void, Never>?
+    var fileBeingSaved: URL?
+    /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
+    /// before one of these may replace it.
+    var writtenVersions: [CanonicalFilePath: Data] = [:]
+    /// Until no save is left, so pressing Cmd+S twice doesn't report the same thing twice.
+    var lastSaveFailure: SaveFailure?
+
     public init(
         editorController: GalleyEditorController,
         lineNumberGutterView: LineNumberGutterView,
@@ -392,11 +404,8 @@ public final class WarmWorkspaceCache {
         guard stacksById.count >= capacity else {
             return nil
         }
-        let candidateIndex: Int?
-        if let protectedId {
-            candidateIndex = lruOrder.firstIndex(where: { $0 != protectedId })
-        } else {
-            candidateIndex = lruOrder.indices.first
+        let candidateIndex = lruOrder.firstIndex { id in
+            id != protectedId && stacksById[id]?.unfinishedSaves == 0
         }
         guard let index = candidateIndex else {
             return nil

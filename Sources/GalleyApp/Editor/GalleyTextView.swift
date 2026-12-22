@@ -23,7 +23,7 @@ public final class GalleyTextView: NSTextView {
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
 
-    internal unowned let documentState: EditorDocumentState
+    internal let documentState: EditorDocumentState
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
     private var pressedTarget: PointerTarget?
