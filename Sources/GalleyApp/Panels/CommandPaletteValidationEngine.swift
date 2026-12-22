@@ -641,13 +641,13 @@ public final class CommandPaletteValidationEngine {
             }
             return "Copy repo-relative path and active heading anchor"
         case .toggleBold:
-            return "Wrap or unwrap the selection in **"
+            return "Turn ** on or off for the selection or at the caret"
         case .toggleItalic:
-            return "Wrap or unwrap the selection in *"
+            return "Turn * on or off for the selection or at the caret"
         case .toggleStrikethrough:
-            return "Wrap or unwrap the selection in ~~"
+            return "Turn ~~ on or off for the selection or at the caret"
         case .toggleInlineCode:
-            return "Wrap or unwrap the selection in backticks"
+            return "Turn backticks on or off for the selection or at the caret"
         case .insertLink:
             return "Link the selection, to the copied URL if there is one"
         case .toggleTaskCheckbox:
