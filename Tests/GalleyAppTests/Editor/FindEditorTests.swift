@@ -395,6 +395,8 @@ final class FindEditorTests: XCTestCase {
         let replaced = original.replacingOccurrences(of: "cat", with: "horse")
         XCTAssertEqual(editor.text, replaced)
         XCTAssertEqual(editor.count, "4 replaced")
+        XCTAssertEqual(editor.selection, NSRange(location: 5, length: 0), "no selection is left on the replaced match")
+        XCTAssertFalse(editor.bar.nextButton.isEnabled)
         XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
 
         editor.bar.undo(nil)
@@ -404,6 +406,18 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, replaced)
         editor.undo()
         XCTAssertEqual(editor.text, original)
+    }
+
+    func testMatchesInsideTheReplacementCanStillBeVisited() {
+        let editor = EditorHarness("cat one\ncat two\n")
+        editor.openFind("cat", replacement: "cats")
+        editor.bar.replaceAllButton.performClick(nil)
+        editor.layout()
+        XCTAssertEqual(editor.text, "cats one\ncats two\n")
+        XCTAssertEqual(editor.count, "2 replaced")
+        XCTAssertEqual(editor.highlighted, ["cat", "cat"])
+        editor.bar.nextButton.performClick(nil)
+        XCTAssertEqual(editor.count, "2 of 2")
     }
 
     func testReplaceAllKeepsTheCaretInItsText() {

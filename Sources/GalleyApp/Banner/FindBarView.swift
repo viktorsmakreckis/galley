@@ -5,7 +5,7 @@ public enum FindBarStatus: Equatable {
     case empty
     case searching
     case matches(current: Int?, total: Int)
-    case replaced(Int)
+    case replaced(Int, remaining: Int)
     case failed(DocumentSearchFailure)
 
     var text: String {
@@ -16,7 +16,7 @@ public enum FindBarStatus: Equatable {
         case .matches(let current?, let total): "\(current.formatted()) of \(total.formatted())"
         case .matches(nil, total: 1): "1 match"
         case .matches(nil, let total): "\(total.formatted()) matches"
-        case .replaced(let count): "\(count.formatted()) replaced"
+        case .replaced(let count, _): "\(count.formatted()) replaced"
         case .failed(.invalidPattern): "Invalid pattern"
         case .failed: "Pattern too complex"
         }
@@ -309,11 +309,9 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         } else {
             statusLabel.textColor = ChromePalette.mutedText
         }
-        let hasMatches: Bool
-        if case .matches(_, let total) = status {
-            hasMatches = total > 0
-        } else {
-            hasMatches = false
+        let hasMatches = switch status {
+        case .matches(_, let count), .replaced(_, remaining: let count): count > 0
+        case .empty, .searching, .failed: false
         }
         for button in [previousButton, nextButton, replaceButton, replaceAllButton] {
             button.isEnabled = hasMatches

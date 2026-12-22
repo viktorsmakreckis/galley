@@ -260,7 +260,7 @@ public final class FindController: FindBarViewDelegate {
         case .replaceAll:
             replaceAllNow()
         case .report(let count):
-            bar.status = .replaced(count)
+            bar.status = .replaced(count, remaining: matches.count)
         }
     }
 
@@ -354,8 +354,8 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         let selection = textView.selectedRange()
-        let start = offsetAfterReplacingAll(selection.location)
         let end = offsetAfterReplacingAll(NSMaxRange(selection))
+        let start = currentIndex == nil ? offsetAfterReplacingAll(selection.location) : end
         apply(edit, actionName: "Replace All", selection: NSRange(location: start, length: max(0, end - start)))
         search(then: .report(replaced: matches.count))
     }
