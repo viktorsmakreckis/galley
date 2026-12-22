@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.1.0](https://github.com/viktorsmakreckis/galley/compare/v1.0.0...v1.1.0) (2026-12-22)
+
+
+### Features
+
+* **appearance:** add System, Light, and Dark AppearanceController and adaptive palettes ([#31](https://github.com/viktorsmakreckis/galley/issues/31)) ([bf827bd](https://github.com/viktorsmakreckis/galley/commit/bf827bdcf4e1fbb243ff887ee2f7e5688f683333))
+* **chrome,panels:** clean up PathBreadcrumbBar, FloatingOutlinePopoverView, and panel chrome ([#29](https://github.com/viktorsmakreckis/galley/issues/29)) ([1977ba2](https://github.com/viktorsmakreckis/galley/commit/1977ba291aa4e9314dd0d2f7e37fc8ee47c6feb5))
+* **concealment,editor:** add Tier 1 Markdown classification in ConcealmentPlan and TextKit 2 rendering ([#32](https://github.com/viktorsmakreckis/galley/issues/32)) ([4ea7930](https://github.com/viktorsmakreckis/galley/commit/4ea793051d0d14f0b79f92332b9fd6e253513852))
+* **editing:** add smart Enter, list indent, and formatting commands with MarkdownEditAssistant ([#35](https://github.com/viktorsmakreckis/galley/issues/35)) ([7fb9f83](https://github.com/viktorsmakreckis/galley/commit/7fb9f83f18ff1489c3ea33a52bd0a1e12657944e))
+* **find:** add in-document Find and Replace ([#37](https://github.com/viktorsmakreckis/galley/issues/37)) ([af592fa](https://github.com/viktorsmakreckis/galley/commit/af592fa125792aa274871fa8478a10c1b685df21))
+* **links,editor:** add LinkTargetResolver, Cmd+Click navigation, and clickable task checkboxes ([#34](https://github.com/viktorsmakreckis/galley/issues/34)) ([5ea563f](https://github.com/viktorsmakreckis/galley/commit/5ea563f55bccceb828603a8a9c78b63132f890ee))
+* **workspace:** add New File, Save As, and unsaved-changes prompts on close and quit ([#36](https://github.com/viktorsmakreckis/galley/issues/36)) ([6d861e2](https://github.com/viktorsmakreckis/galley/commit/6d861e214683ca07eece013d552f9e5af5a4752f))
+
+
+### Bug Fixes
+
+* **editing:** leave a blank line when Return ends a list or quote ([#40](https://github.com/viktorsmakreckis/galley/issues/40)) ([c8f85c8](https://github.com/viktorsmakreckis/galley/commit/c8f85c87a6e940f339d6aa9728af507b7d1e1034))
+* **editor,oracles:** keep pipe tables inside legacy-scroller width and derive parity gate ([#33](https://github.com/viktorsmakreckis/galley/issues/33)) ([e1e29b8](https://github.com/viktorsmakreckis/galley/commit/e1e29b89d80acde4d5d56cc14d5efbc93c3a43b6))
+* **workspace:** never replace another app's version without asking ([#38](https://github.com/viktorsmakreckis/galley/issues/38)) ([6298824](https://github.com/viktorsmakreckis/galley/commit/62988244c840ecf3f4b7250164f15ad886c16110))
+
 ## 1.0.0 (2026-12-20)
 
 
