@@ -1176,8 +1176,17 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
         }
 
+        // What each caret position allows is stated from the document above, because comparing the app with its
+        // own answer could never fail. A command listed anywhere here must be disabled at the other positions.
+        let document = archMarkdown as NSString
+        let caretPlaces: [(selection: NSRange, allows: Set<CommandId>)] = [
+            (document.range(of: "Preamble"), [.copyMarkdown, .copyRenderedRichText]),
+            (NSRange(location: document.range(of: "Galley](").location, length: 0), [.followLink])
+        ]
+        let caretDependentCommands = caretPlaces.reduce(into: Set<CommandId>()) { $0.formUnion($1.allows) }
+
         var parityMatches = 0
-        let parityTotal = CommandId.allCases.count * 4
+        var parityTotal = 0
 
         if let worktreeSession = controller.workspaces.first(where: { $0.workspaceRootURL != nil }) {
             _ = try? controller.selectWorkspace(id: worktreeSession.id)
@@ -1185,34 +1194,38 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         controller.setChromeMode(.technicalIDE)
         controller.setOutlineVisible(true)
         let editorTextView = controller.editorController.textView
-        let editorLen = editorTextView.galleyTextStorage.length
-        if editorLen > 4 {
-            controller.editorController.setSelection(NSRange(location: 0, length: 4))
-        }
-        window.makeFirstResponder(editorTextView)
         window.layoutIfNeeded()
 
-        func checkContextParity(expectedContext: FocusContext) {
+        func checkContextParity(expectedContext: FocusContext, caretAllows: Set<CommandId> = []) {
+            parityTotal += CommandId.allCases.count
             guard coordinator.currentFocusContext() == expectedContext else {
                 return
             }
             let state = coordinator.currentRuntimeState()
+            // The palette fills its rows before it takes focus, so it has none to check in its own context.
+            let paletteRows = expectedContext == .palette
+                ? nil
+                : controller.panelCoordinator.evaluateCurrentCommandPaletteSnapshot()
             for commandId in CommandId.allCases {
-                let actual = coordinator.validateCommandViaResponderChain(commandId)
+                let inMenu = coordinator.validateCommandViaResponderChain(commandId)
+                let inPalette = paletteRows?.isEnabled(commandId)
                 var expected = coordinator.registry.isEnabled(commandId, in: state)
                 if commandId == .saveDocument {
                     expected = expected && !state.hasMarkedText && controller.activeFileURL != nil
                 }
-                if actual == expected {
+                if caretDependentCommands.contains(commandId) {
+                    expected = expected && caretAllows.contains(commandId)
+                }
+                if inMenu == expected, inPalette == nil || inPalette == expected {
                     parityMatches += 1
+                } else {
+                    print(
+                        "focus_parity_mismatch context=\(expectedContext) command=\(commandId.rawValue)",
+                        "expected=\(expected) menu=\(inMenu) palette=\(inPalette.map(String.init) ?? "none")"
+                    )
                 }
             }
         }
-
-        checkContextParity(expectedContext: .editor)
-
-        window.makeFirstResponder(controller.documentSymbolsView.tableView)
-        checkContextParity(expectedContext: .outline)
 
         let palettePanel = NSPanel(
             contentRect: NSRect(x: 200, y: 200, width: 420, height: 240),
@@ -1224,10 +1237,21 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         let paletteGate = GalleyPaletteCommandGate(registry: coordinator.registry)
         palettePanel.delegate = paletteGate
         let paletteSource = LiveProbePaletteFocusSource(isPaletteActive: true, paletteWindow: palettePanel)
-        coordinator.paletteFocusSource = paletteSource
-        window.makeFirstResponder(editorTextView)
-        checkContextParity(expectedContext: .palette)
-        coordinator.paletteFocusSource = nil
+
+        for place in caretPlaces {
+            controller.editorController.setSelection(place.selection)
+
+            window.makeFirstResponder(editorTextView)
+            checkContextParity(expectedContext: .editor, caretAllows: place.allows)
+
+            window.makeFirstResponder(controller.documentSymbolsView.tableView)
+            checkContextParity(expectedContext: .outline, caretAllows: place.allows)
+
+            coordinator.paletteFocusSource = paletteSource
+            window.makeFirstResponder(editorTextView)
+            checkContextParity(expectedContext: .palette, caretAllows: place.allows)
+            coordinator.paletteFocusSource = nil
+        }
         palettePanel.delegate = nil
         palettePanel.orderOut(nil)
         palettePanel.close()
