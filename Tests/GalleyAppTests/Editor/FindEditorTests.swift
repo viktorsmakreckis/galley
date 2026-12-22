@@ -50,12 +50,7 @@ extension EditorHarness {
 
     /// Starts a search for `cat` that is slow in `slowText`.
     func startSlowSearch(replacement: String) {
-        find.open(showingReplace: true)
-        bar.regularExpressionButton.state = .on
-        bar.replacementField.stringValue = replacement
-        bar.query = "(a+)+$|cat"
-        find.findBarQueryDidChange(bar)
-        XCTAssertFalse(find.isUpToDate)
+        find.startSlowSearch(replacement: replacement)
     }
 
     func waitUntilASlowSearchWouldHaveEnded() {
@@ -72,6 +67,17 @@ extension EditorHarness {
     var currentMatchIsVisible: Bool {
         let frames = controller.selectionFrames(for: selection)
         return frames.contains { $0.width > 1 && textView.visibleRect.contains($0) }
+    }
+}
+
+extension FindController {
+    func startSlowSearch(replacement: String) {
+        open(showingReplace: true)
+        bar.regularExpressionButton.state = .on
+        bar.replacementField.stringValue = replacement
+        bar.query = "(a+)+$|cat"
+        findBarQueryDidChange(bar)
+        XCTAssertFalse(isUpToDate)
     }
 }
 
