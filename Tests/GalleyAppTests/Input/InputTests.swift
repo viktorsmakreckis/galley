@@ -1000,6 +1000,16 @@ final class InputTests: XCTestCase {
         }
     }
 
+    func testAnOpenPaletteKeepsCommandsFromTheEditor() {
+        let registry = CommandRegistry.default
+        let gate = GalleyPaletteCommandGate(registry: registry)
+        for command in CommandId.allCases where !registry.isEnabled(command, in: .palette) {
+            let action = Selector(registry.descriptor(for: command).selectorName)
+            XCTAssertTrue(gate.responds(to: action), "\(command)")
+            XCTAssertFalse(gate.validateUserInterfaceItem(NSMenuItem(title: "", action: action, keyEquivalent: "")), "\(command)")
+        }
+    }
+
     func testAllThreePasteboardWritersAndWorkspaceContextSwitching() throws {
         let tempDir = try makeTempDirectory(prefix: "galley-pasteboard")
         let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)

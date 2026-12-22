@@ -200,6 +200,25 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    func testKeysTellTheInputMethodThatTheCompositionIsOver() throws {
+        final class InputContext: NSTextInputContext {
+            nonisolated(unsafe) static var discards = 0
+            override func discardMarkedText() {
+                Self.discards += 1
+                super.discardMarkedText()
+            }
+        }
+        for key in [EditorHarness.Key.enter, .tab, .backtab] {
+            let editor = makeEditor("- one\n  - two ¦\n")
+            object_setClass(try XCTUnwrap(editor.textView.inputContext), InputContext.self)
+            InputContext.discards = 0
+            editor.compose("にほん")
+            XCTAssertEqual(InputContext.discards, 0, "\(key)")
+            editor.press(key)
+            XCTAssertEqual(InputContext.discards, 1, "\(key)")
+        }
+    }
+
     func testCommandsDuringCompositionDoNothing() {
         for command in Self.commands {
             let editor = makeEditor("- [ ] one ¦\n")
