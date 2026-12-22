@@ -190,12 +190,18 @@ extension MarkdownEditAssistant {
             return [placed(run)]
         }
 
-        // An empty line or list item has no inline text in the tree yet.
-        guard caret >= prefix.textStart, isEmptyPair || source.literalBlockQuoteDepth(on: line) == nil else {
+        // An empty line or list item has no inline text in the tree yet. Text typed between the spaces after
+        // a list marker, as in `-   two`, becomes the start of the item's text.
+        let isInItemPadding = prefix.containers.last.map {
+            $0.padding.lowerBound < caret && caret < $0.padding.upperBound
+        } ?? false
+        guard isInItemPadding || caret >= prefix.textStart,
+              isEmptyPair || source.literalBlockQuoteDepth(on: line) == nil
+        else {
             return []
         }
         // Text typed at the caret would become part of a paragraph on the lines around it.
-        var range = line.start + prefix.contentStart..<line.end
+        var range = line.start + (isInItemPadding ? caret : prefix.contentStart)..<line.end
         if let above = source.line(before: line), prefix.continuesParagraph(of: MarkdownLinePrefix(above.units)) {
             range = (paragraph(on: above)?.lowerBound ?? range.lowerBound)..<range.upperBound
         }

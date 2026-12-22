@@ -43,6 +43,7 @@ final class FormattingEditingTests: XCTestCase {
     }
 
     func testEmptySelectionPutsTheCaretBetweenDelimiters() {
+        assertRoundTrip(.bold, "- ¦ two", "- **¦** two")
         for prefix in ["", "text ", "te", "- ", "> ", "- [ ] ", "# ", "a\n\n"] {
             assertRoundTrip(.bold, "\(prefix)¦", "\(prefix)**¦**")
             assertRoundTrip(.italic, "\(prefix)¦", "\(prefix)*¦*")
