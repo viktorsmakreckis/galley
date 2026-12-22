@@ -217,13 +217,13 @@ cat > "$V11_CLAUSES" <<'EOF'
 6 | No TSan race and no ASan error | step:sanitizer_tsan; step:sanitizer_asan
 6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
 EOF
-V11_TESTS="$(grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$V11_CLAUSES" | grep -v '^full:' | sort -u | paste -sd '|' -)"
+V11_TESTS="$(grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$V11_CLAUSES" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -)"
 
 run_step "preflight_corpus" python3 "$REPO_ROOT/scripts/generate-corpus.py"
 run_step "preflight_build_release_app" "$REPO_ROOT/scripts/build-app.sh" release
 run_step "preflight_codesign" codesign --verify --strict "$REPO_ROOT/.build/release/Galley.app"
 run_step "preflight_galleycore_no_appkit" check_galley_core_no_appkit
-run_step "unit_oracles_tests" swift test --filter OraclesTests
+run_step "unit_oracles_tests" swift test -c release --filter OraclesTests
 
 run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
 run_step "oracle1_live_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
@@ -260,7 +260,7 @@ run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTest
 APPEARANCE_DIR="$SCREENSHOTS_DIR/appearance"
 rm -rf "$APPEARANCE_DIR"
 run_step "v11_appearance_probe" "$APP_BIN" --appearance-live-probe --appearance-screenshots "$APPEARANCE_DIR" --smoke-exit
-run_step "v11_tests" swift test -c release --filter "$V11_TESTS|V11OraclesTests/testFarCaretMoves"
+run_step "v11_tests" swift test -c release --filter "$V11_TESTS"
 
 if [[ "$MODE" == "full" ]]; then
     run_step "xctrace_audit" "$REPO_ROOT/scripts/xctrace-audit.sh" \
@@ -656,9 +656,9 @@ SINGLE_ACTION_BENCHMARKS = [
     "Workspace.hostile_50k.return_to_unloaded",
     "GalleyEditor.hostile_50k.far_caret_jump",
 ]
-v11_benches = parse_bench_lines(steps["v11_tests"]["log"])
+caret_benches = parse_bench_lines(steps["unit_oracles_tests"]["log"])
 freeze_benches = {
-    name: {**o3_benches, **o5_benches, **v11_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
+    name: {**o3_benches, **o5_benches, **caret_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
 }
 freeze_pass = all(value is not None and value <= FREEZE_LIMIT_MS for value in freeze_benches.values())
 
