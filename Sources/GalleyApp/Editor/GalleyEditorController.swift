@@ -1330,7 +1330,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let storage = textView.galleyTextStorage
         let reversed = edit.reversed(restoring: (storage.string as NSString).substring(with: edit.range))
         let selection = edit.selection?.after ?? textView.selectedRange()
-        let scrollY = scrollView.contentView.bounds.origin.y
 
         textView.breakUndoCoalescing()
         editorUndoManager.registerUndo(withTarget: self) { editor in
@@ -1344,19 +1343,17 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.didChangeText()
         textView.clearSelectionAnchor()
         setSelection(selection)
-        restoreScrollY(scrollY)
         scrollIntoView(edit.selection?.after ?? edit.editedRange)
     }
 
-    /// Does not scroll when part of a selection is already on screen, so formatting a selection taller
-    /// than the window stays in place.
+    /// Leaves the scroll position alone when part of a selection is already on screen.
     private func scrollIntoView(_ range: NSRange) {
-        let ends = [range.location, max(range.location, NSMaxRange(range) - 1)]
-        let frames = ends.flatMap { selectionFrames(for: NSRange(location: $0, length: 1)) }
-        if range.length > 0, let first = frames.first {
-            let lines = frames.dropFirst().reduce(first) { $0.union($1) }
+        if range.length > 0 {
+            let first = selectionFrames(for: NSRange(location: range.location, length: 1))
+            let last = selectionFrames(for: NSRange(location: NSMaxRange(range) - 1, length: 1))
+            let lines = (first + last).reduce(CGRect.null) { $0.union($1) }
             let visible = textView.visibleRect
-            if lines.minY < visible.maxY, lines.maxY > visible.minY {
+            if lines.minY < visible.maxY, visible.minY < lines.maxY {
                 return
             }
         }

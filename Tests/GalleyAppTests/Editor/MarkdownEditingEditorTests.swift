@@ -374,17 +374,24 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertTrue(editor.text.hasSuffix("- last\n- more\n- more\n- more\n- more\n- more"))
     }
 
-    func testFormattingASelectionTallerThanTheWindowDoesNotScroll() {
-        let editor = makeLongList()
-        let start = editor.range("one 20 ").location
-        editor.select(NSRange(location: start, length: editor.range("one 200 ").location - start))
-        editor.textView.scrollRangeToVisible(editor.range("two 100 "))
-        editor.layout()
-        let scrollY = editor.scrollY
-        for action in [Action.command(.toggleItalic), .key(.tab), .command(.toggleTaskCheckbox)] {
-            action.run(in: editor)
-            XCTAssertGreaterThan(editor.textView.selectedRange().length, 1_000, "\(action)")
-            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "\(action)")
+    func testASelectionThatIsPartlyOnScreenDoesNotScroll() {
+        for (first, last, visible) in [(20, 200, 100), (20, 100, 100), (100, 200, 100), (90, 100, 100), (100, 110, 100)] {
+            for action in [Action.command(.toggleItalic), .key(.tab), .command(.toggleTaskCheckbox)] {
+                let editor = makeLongList()
+                let start = editor.range("one \(first) ").location
+                editor.select(NSRange(location: start, length: editor.range("one \(last) ").location - start))
+                editor.textView.scrollRangeToVisible(editor.range("two \(visible) "))
+                editor.layout()
+                editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: editor.frame(at: editor.range("one \(visible) ").location).minY - 300))
+                editor.layout()
+                let scrollY = editor.scrollY
+                let text = editor.text
+                action.run(in: editor)
+                XCTAssertNotEqual(editor.text, text)
+                XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "\(action) on \(first)-\(last)")
+                editor.undo()
+                XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "undo \(action) on \(first)-\(last)")
+            }
         }
     }
 
