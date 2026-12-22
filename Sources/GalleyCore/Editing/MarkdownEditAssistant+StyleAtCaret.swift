@@ -145,7 +145,7 @@ extension MarkdownEditAssistant {
             return MarkdownEditPlan(replacing: selection, with: [], selecting: selection)
                 .map { MarkdownStyleToggle(plan: $0, openStyles: open) }
         }
-        if opensCodeBlock(replacing: range, with: text) {
+        if opensCodeBlock(at: caret, replacing: range, with: text) {
             text.insert(.space, at: caret - range.lowerBound)
             open.textChanged(in: selection, to: [.space])
             selection = caret..<caret + 1
@@ -157,14 +157,14 @@ extension MarkdownEditAssistant {
 
     /// `~~~~` at the start of a line would turn the rest of the document into a code block. The empty pair holds a
     /// selected space there, which the first typed letter replaces.
-    private func opensCodeBlock(replacing range: Range<Int>, with text: [UInt16]) -> Bool {
+    private func opensCodeBlock(at caret: Int, replacing range: Range<Int>, with text: [UInt16]) -> Bool {
         let line = source.line(at: range.lowerBound)
         guard range.upperBound <= line.end else {
             return false
         }
         let units = [TextSplice(range, text)].applied(to: line.units, base: line.start)
         let start = MarkdownLinePrefix.skipBlanks(in: units, from: MarkdownLinePrefix(units).contentStart)
-        return units[start...].starts(with: [.tilde, .tilde, .tilde, .tilde])
+        return start + 2 == caret - line.start && units[start...].starts(with: [.tilde, .tilde, .tilde, .tilde])
     }
 
     func isSpaceInEmptyPair(_ selection: Range<Int>, of openStyles: OpenStyles) -> Bool {

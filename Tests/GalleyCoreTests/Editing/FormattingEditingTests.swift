@@ -86,6 +86,8 @@ final class FormattingEditingTests: XCTestCase {
             assertRoundTrip(.strikethrough, "\(prefix)¦", "\(prefix)~~¦~~")
         }
         assertNoToggle(.strikethrough, "a ~~‹ ›~~")
+        // The tildes are the user's own, and so is the text at the caret.
+        assertToggle(.bold, "**~~~~a¦b**", "~~~~a¦b")
     }
 
     func testDelimitersInsideTheSelectionAreRemoved() {
