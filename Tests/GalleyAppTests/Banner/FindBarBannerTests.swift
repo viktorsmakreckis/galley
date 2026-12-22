@@ -48,6 +48,41 @@ final class FindBarBannerTests: XCTestCase {
         XCTAssertEqual(scrollView.contentView.frame.minY, banner.frame.maxY)
     }
 
+    private var isTilingAgain = false
+
+    @objc private func tileAgain(_ notification: Notification) {
+        guard !isTilingAgain, let view = notification.object as? NSView else {
+            return
+        }
+        isTilingAgain = true
+        view.enclosingScrollView?.tile()
+        isTilingAgain = false
+    }
+
+    func testTheTextStartsRightBelowTheBarsWhenAppKitTilesAgainMeanwhile() throws {
+        let editor = EditorHarness(String(repeating: "word\n\n", count: 200))
+        let scrollView = editor.controller.scrollView
+        editor.find.open()
+        showConflict(in: editor)
+        let clipView = scrollView.contentView
+        let scroller = try XCTUnwrap(scrollView.verticalScroller)
+        for view in [clipView, scroller, editor.bar] {
+            view.postsFrameChangedNotifications = true
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(tileAgain), name: NSView.frameDidChangeNotification, object: view)
+            defer { center.removeObserver(self) }
+            for showsReplaceRow in [true, false] {
+                editor.bar.showsReplaceRow = showsReplaceRow
+                scrollView.tile()
+                let bottom = editor.controller.conflictBannerView.frame.maxY
+                XCTAssertGreaterThan(bottom, editor.bar.frame.maxY)
+                XCTAssertEqual(clipView.frame.minY, bottom, "\(view.className)")
+                XCTAssertEqual(clipView.frame.maxY, scrollView.bounds.maxY, "\(view.className)")
+                XCTAssertEqual(scroller.frame.minY, bottom, "\(view.className)")
+            }
+        }
+    }
+
     func testEveryControlFitsAtEveryWidth() {
         for width in stride(from: CGFloat(320), through: 1_400, by: 60) {
             let editor = EditorHarness("word word\n", width: width)

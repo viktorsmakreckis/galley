@@ -56,13 +56,14 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             return
         }
 
+        // AppKit can tile again while it moves these views, so moving them down by `top` could move them twice.
+        let minY = isFlipped ? bounds.minY + top : bounds.minY
+        let maxY = isFlipped ? bounds.maxY : bounds.maxY - top
         for view in [contentView, verticalScroller].compactMap({ $0 }) where !view.isHidden {
-            view.frame = NSRect(
-                x: view.frame.minX,
-                y: isFlipped ? view.frame.minY + top : view.frame.minY,
-                width: view.frame.width,
-                height: max(0, view.frame.height - top)
-            )
+            var frame = view.frame
+            frame.size.height = max(0, min(frame.maxY, maxY) - max(frame.minY, minY))
+            frame.origin.y = max(frame.minY, minY)
+            view.frame = frame
         }
     }
 
