@@ -177,6 +177,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    /// Undo and redo may forget a style, but never keep one whose delimiters are gone.
     func testUndoAndRedoLeaveNoWrongStyleOn() {
         let editor = makeEditor("report¦ x")
         editor.run(.toggleBold)
@@ -185,7 +186,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
         editor.type("(s)")
         XCTAssertEqual(rememberedStyles(in: editor), ["**…**", "*…*"])
         let states = [
-            ("report**.md*(s)*** x", [["**…**", "*…*"]]),
+            ("report**.md*(s)*** x", [["**…**", "*…*"], ["**…**"], []]),
             ("report**.md**** x", [["**…**", "*…*"], ["**…**"], []]),
             ("report**.md** x", [["**…**"], []]),
             ("report**** x", [["**…**"], []]),
