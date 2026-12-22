@@ -63,6 +63,8 @@ enum SavePrompts {
         discard.keyEquivalentModifierMask = .command
         let choices: [UnsavedChangesChoice] = [.save, .cancel, .discard]
         alert.beginSheetModal(for: window) { response in
+            // The window has no room for the sheet that may follow until this one is gone.
+            alert.window.orderOut(nil)
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             completion(choices.indices.contains(index) ? choices[index] : .cancel)
         }
@@ -85,6 +87,7 @@ enum SavePrompts {
         panel.allowedContentTypes = contentTypes(forSaving: suggestion.fileName)
         panel.allowsOtherFileTypes = true
         panel.beginSheetModal(for: window) { response in
+            panel.orderOut(nil)
             completion(response == .OK ? panel.url : nil)
         }
     }
@@ -102,6 +105,10 @@ enum SavePrompts {
     private static func windowReadyForSheet(of controller: MainWindowController) -> NSWindow? {
         guard let window = controller.window, window.attachedSheet == nil else {
             return nil
+        }
+        // Quitting from the Dock or at logout can find the window hidden.
+        if NSApplication.shared.isHidden {
+            NSApplication.shared.unhide(nil)
         }
         if window.isMiniaturized {
             window.deminiaturize(nil)

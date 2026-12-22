@@ -558,6 +558,8 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(desk.editor.textView.hasMarkedText())
         XCTAssertFalse(desk.coordinator.validateCommand(.saveDocument))
         XCTAssertFalse(desk.coordinator.validateCommand(.saveDocumentAs))
+        let menuItem = NSMenuItem(title: "", action: #selector(MainWindowController.saveDocumentAs(_:)), keyEquivalent: "")
+        XCTAssertFalse(desk.controller.validateUserInterfaceItem(menuItem))
 
         desk.answers = [.discard]
         desk.press("w")
@@ -621,6 +623,47 @@ final class FileLifecycleTests: XCTestCase {
         let session = try desk.controller.saveSession()
         XCTAssertEqual(session.workspaces.map { ($0.rootPath as NSString).lastPathComponent }, ["a.md", "b.md", "c.md", "note.md"])
         XCTAssertEqual(session.activeWorkspaceId, desk.controller.workspaces[1].id, "the next launch opens where the user was")
+    }
+
+    func testOneSheetFollowsAnother() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        desk.press("n")
+        desk.type("note")
+        let window = desk.controller.window!
+        window.orderBack(nil)
+        desk.controller.askAboutUnsavedChanges = SavePrompts.showUnsavedChangesSheet
+        var sheetUnderPanel: NSWindow?
+        desk.controller.askWhereToSave = { _, _, completion in
+            sheetUnderPanel = window.attachedSheet
+            completion(desk.url("notes/new.md"))
+        }
+
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        XCTAssertTrue(texts(in: window.attachedSheet).contains { $0.contains("1 other document has unsaved changes") })
+        try click("Save…", in: window.attachedSheet)
+        try await waitUntil { texts(in: window.attachedSheet).contains { $0.contains("“a.md”") } }
+        XCTAssertNil(sheetUnderPanel)
+        XCTAssertEqual(try desk.contents("notes/new.md"), "note")
+        try click("Don’t Save", in: window.attachedSheet)
+        try await waitUntil { desk.replies == [true] }
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    private func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
+        func found(under view: NSView) -> [View] {
+            (view as? View).map { [$0] } ?? view.subviews.flatMap(found)
+        }
+        return sheet?.contentView.map(found) ?? []
+    }
+
+    private func texts(in sheet: NSWindow?) -> [String] {
+        views(NSTextField.self, in: sheet).map(\.stringValue)
+    }
+
+    private func click(_ title: String, in sheet: NSWindow?) throws {
+        try XCTUnwrap(views(NSButton.self, in: sheet).first { $0.title == title }, "no \(title) button").performClick(nil)
     }
 
     func testCancellingAQuitLeavesEveryDocument() async throws {
