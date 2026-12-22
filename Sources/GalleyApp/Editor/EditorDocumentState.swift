@@ -244,6 +244,14 @@ public final class EditorDocumentState {
             }
         }
 
+        // The caret alone can make a line a list item. Without it, the `-` there may underline a heading.
+        if oldPlan.listItems.count != newPlan.listItems.count {
+            let isBlockSpan = { (span: SemanticSpan) in Self.isBlockStructuralSemanticSpan(span.kind) }
+            let changed = Set(oldPlan.semanticSpans.filter(isBlockSpan))
+                .symmetricDifference(newPlan.semanticSpans.filter(isBlockSpan))
+            dirtyUTF16Ranges += changed.map(\.range)
+        }
+
         let oldActiveLine = oldSelection.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
         let newActiveLine = clampedSelection.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
         if oldActiveLine != newActiveLine {

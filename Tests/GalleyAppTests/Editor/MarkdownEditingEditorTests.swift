@@ -397,6 +397,47 @@ final class MarkdownEditingEditorTests: XCTestCase {
 
     // MARK: - Concealment
 
+    func testANewItemKeepsItsPlaceOnceTyped() {
+        let starts = [
+            "- two¦", "- two¦\n", "- two\n  - deep¦", "> - two¦\n", "* two¦\n\nnext\n", "1. two¦\n", "+ one\n+ two¦\n+ three\n"
+        ]
+        for start in starts {
+            for keys in [[EditorHarness.Key.enter], [.enter, .tab]] {
+                for mode in EditorChromeMode.allCases {
+                    let editor = makeEditor(start)
+                    editor.controller.setChromeMode(mode)
+                    let word = editor.range(editor.text.contains("deep") ? "deep" : "two")
+                    let above = editor.frame(at: word.location)
+                    keys.forEach(editor.press)
+                    let empty = editor.caretX
+                    XCTAssertEqual(editor.frame(at: word.location), above, "\(editor.marked) moved the item above")
+                    editor.type("x")
+                    XCTAssertEqual(empty, editor.frame(at: editor.textView.selectedRange().location - 1).minX, accuracy: 0.5, editor.marked)
+                }
+            }
+        }
+    }
+
+    func testAHeadingUnderlinedByOneDashShowsOnceTheCaretLeaves() {
+        let editor = makeEditor("- two\n  - ¦\n\nnext\n")
+        let asItem = editor.frame(at: 2).height
+        editor.select(editor.range("next"))
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+        editor.select(NSRange(location: 10, length: 0))
+        XCTAssertEqual(editor.frame(at: 2).height, asItem)
+    }
+
+    func testTheSelectionShowsThroughTheRevealedSpan() {
+        let editor = EditorHarness("a plain word")
+        editor.select(editor.range("plain"))
+        editor.run(.toggleBold)
+        let paragraph = editor.fragment(of: "plain").textElement as! NSTextParagraph
+        let background = paragraph.attributedString.attribute(.backgroundColor, at: 5, effectiveRange: nil) as? NSColor
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            XCTAssertLessThan(background!.resolvedColor(for: NSAppearance(named: name)!).alphaComponent, 0.5)
+        }
+    }
+
     func testDelimitersShowAroundTheCaretAndHideAfterIt() {
         for (command, delimiter) in [
             (CommandId.toggleBold, "**"), (.toggleItalic, "*"), (.toggleStrikethrough, "~~"), (.toggleInlineCode, "`")

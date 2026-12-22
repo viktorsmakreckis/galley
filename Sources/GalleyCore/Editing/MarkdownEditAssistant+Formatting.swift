@@ -8,17 +8,59 @@ extension MarkdownEditAssistant {
     /// one pair of delimiters in each. Returns `nil` where the style cannot apply, such as in code.
     public func toggle(_ style: MarkdownInlineStyle, selection: UTF16Range) -> MarkdownEditPlan? {
         let selection = source.snapped(selection)
+        if let edit = toggleInSpacedPair(style, selection: selection) {
+            return edit
+        }
         let runs = inlineRuns(touching: selection)
 
         let removals = runs.flatMap { $0.splices { run, local in run.removal(of: style, from: local) } }
         if !removals.isEmpty {
-            return plan(removals, selection: selection)
+            return plan(removals, selection: selection).map(spacingBareTildes)
         }
         let additions = runs.flatMap { placed in
             let splices = placed.splices { run, local in run.addition(of: style, to: local) }
             return changesBlocks(splices, of: placed, selection: selection) ? [] : splices
         }
-        return plan(additions, selection: selection)
+        return plan(additions, selection: selection).map(spacingBareTildes)
+    }
+
+    // MARK: - Strikethrough on an empty line
+
+    /// `~~~~` at the start of a line would turn the rest of the document into a code block, so the empty
+    /// pair holds a selected space there, which the first typed letter replaces.
+    private func spacingBareTildes(_ plan: MarkdownEditPlan) -> MarkdownEditPlan {
+        let start = plan.replacementRange.lowerBound.rawValue
+        let line = source.line(at: start)
+        let caret = plan.newSelection.lowerBound.rawValue
+        let end = plan.replacementRange.upperBound.rawValue
+        guard plan.newSelection.isEmpty, end <= line.end else {
+            return plan
+        }
+        var text = Array(plan.replacementText.utf16)
+        let edited = [TextSplice(start..<end, text)].applied(to: line.units, base: line.start)
+        guard MarkdownLinePrefix(edited).startsWithTildes(around: caret - line.start..<caret - line.start) else {
+            return plan
+        }
+        text.insert(.space, at: caret - start)
+        return MarkdownEditPlan(replacing: start..<end, with: text, selecting: caret..<caret + 1) ?? plan
+    }
+
+    /// Toggles `style` when the selection is the space that `spacingBareTildes` put there.
+    private func toggleInSpacedPair(_ style: MarkdownInlineStyle, selection: Range<Int>) -> MarkdownEditPlan? {
+        guard selection.count == 1, source.units(in: selection) == [.space] else {
+            return nil
+        }
+        let line = source.line(at: selection.lowerBound)
+        let space = selection.lowerBound - line.start..<selection.upperBound - line.start
+        guard MarkdownLinePrefix(line.units).startsWithTildes(around: space) else {
+            return nil
+        }
+        guard style != .strikethrough else {
+            let start = selection.lowerBound - 2
+            return MarkdownEditPlan(replacing: start..<selection.upperBound + 2, with: [], selecting: start..<start)
+        }
+        let caret = selection.lowerBound + style.delimiter.count
+        return MarkdownEditPlan(replacing: selection, with: style.delimiter + style.delimiter, selecting: caret..<caret)
     }
 
     /// Whether the edit would turn a line into a list item, thematic break or code fence, as when `**`
@@ -170,6 +212,14 @@ private extension MarkdownLinePrefix {
     /// Whether text on this line can belong to a paragraph that the line above, `previous`, is part of.
     func continuesParagraph(of previous: MarkdownLinePrefix) -> Bool {
         itemIndex == nil && quoteDepth <= previous.quoteDepth
+    }
+
+    /// Whether the text is `~~` on either side of `range`.
+    func startsWithTildes(around range: Range<Int>) -> Bool {
+        let tildes: [UInt16] = [.tilde, .tilde]
+        return range.lowerBound - 2 == Self.skipBlanks(in: units, from: contentStart)
+            && units[contentStart..<range.lowerBound].suffix(2).elementsEqual(tildes)
+            && units[range.upperBound...].starts(with: tildes)
     }
 
     /// Whether an empty pair of delimiters around the caret is what starts the text. Alone on a line,

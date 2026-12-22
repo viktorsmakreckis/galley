@@ -46,12 +46,21 @@ final class FormattingEditingTests: XCTestCase {
         for prefix in ["", "text ", "te", "- ", "> ", "- [ ] ", "# ", "a\n\n"] {
             assertRoundTrip(.bold, "\(prefix)¦", "\(prefix)**¦**")
             assertRoundTrip(.italic, "\(prefix)¦", "\(prefix)*¦*")
-            assertRoundTrip(.strikethrough, "\(prefix)¦", "\(prefix)~~¦~~")
             assertRoundTrip(.inlineCode, "\(prefix)¦", "\(prefix)`¦`")
         }
         assertRoundTrip(.bold, "wo¦rd", "wo**¦**rd")
         assertRoundTrip(.bold, "a\n¦\nb", "a\n**¦**\nb")
-        assertRoundTrip(.strikethrough, "a\n\n¦\n\nb", "a\n\n~~¦~~\n\nb")
+    }
+
+    func testStrikethroughAtTheStartOfALineDoesNotOpenACodeFence() {
+        for prefix in ["", "- ", "> ", "- [ ] ", "a\n\n", "a\n", "  ", "> - "] {
+            assertRoundTrip(.strikethrough, "\(prefix)¦\n\nb", "\(prefix)~~‹ ›~~\n\nb")
+            assertRoundTrip(.bold, "\(prefix)~~‹ ›~~\n\nb", "\(prefix)~~**¦**~~\n\nb")
+        }
+        for prefix in ["text ", "te", "# "] {
+            assertRoundTrip(.strikethrough, "\(prefix)¦", "\(prefix)~~¦~~")
+        }
+        assertNoToggle(.strikethrough, "a ~~‹ ›~~")
     }
 
     func testDelimitersInsideTheSelectionAreRemoved() {
@@ -135,7 +144,7 @@ final class FormattingEditingTests: XCTestCase {
         assertNoToggle(.strikethrough, "‹~a›")
         assertNoToggle(.bold, "#¦ a")
         assertRoundTrip(.bold, "* ¦", "* **¦**")
-        assertRoundTrip(.strikethrough, "- ¦a", "- ~~¦~~a")
+        assertRoundTrip(.strikethrough, "- ¦a", "- ~~‹ ›~~a")
     }
 
     func testOuterSpacesStayOutside() {

@@ -1,0 +1,95 @@
+/// The list item being started on the caret's line: a marker with no text after it yet.
+///
+/// The grammar sees something else there until text follows. In `- a⏎  - ` the second dash underlines a
+/// heading, and a nested `*` or `1.` is more text of the item above. A marker that ends the file is an
+/// error, which also costs the list above its nesting.
+struct UnfinishedListItem {
+    /// Longer lines are not looked at. An unfinished item is only markers and indentation.
+    private static let maximumLineLength = 200
+    /// More lines than fit on a screen.
+    private static let maximumLinesAbove = 200
+
+    let line: DocumentLineIndex
+    let markerKind: ListMarkerKind
+    /// UTF-8 ranges in the document.
+    let markerRange: Range<Int>
+    let prefixRange: Range<Int>
+    /// Nesting depth of this item, and of the items above it when the tree has lost theirs.
+    let depths: [DocumentLineIndex: Int]
+
+    init?(engine: DualGrammarEngine, caret: UTF16CodeUnitOffset) {
+        guard let line = engine.bridge.lineIndex(for: caret),
+              let lineRange = engine.bridge.lineUTF16Range(for: line),
+              lineRange.length <= Self.maximumLineLength
+        else {
+            return nil
+        }
+        let source = MarkdownSource(engine: engine)
+        let sourceLine = source.line(at: caret.rawValue)
+        let prefix = MarkdownLinePrefix(sourceLine.units)
+        guard let container = prefix.containers.last, prefix.isContentBlank,
+              let item = MarkdownListItem(line: sourceLine, prefix: prefix),
+              source.literalBlockQuoteDepth(on: sourceLine) == nil
+        else {
+            return nil
+        }
+
+        switch container.marker {
+        case .quote:
+            return nil
+        case .bullet(let bullet):
+            markerKind = .unordered(bullet == UInt16(ascii: "+") ? .plus : bullet == UInt16(ascii: "*") ? .star : .minus)
+        case .ordered(let number, let delimiter):
+            markerKind = .ordered(number: number, delimiter: delimiter == UInt16(ascii: ".") ? .dot : .parenthesis)
+        }
+
+        let items = Self.itemsAbove(item, in: source, includingEarlierLists: sourceLine.ending == nil) + [item]
+        let relations = ListRelations(items.map { ($0.column, $0.contentColumn) })
+        let parent = relations.parents.last.flatMap { $0 }
+        // Four columns past its container, a marker is code or more of the paragraph above.
+        guard item.column - (parent.map { items[$0].contentColumn } ?? 0) < 4 else {
+            return nil
+        }
+        var depths: [DocumentLineIndex: Int] = [:]
+        var levels: [Int] = []
+        for (item, parent) in zip(items, relations.parents) {
+            levels.append(parent.map { levels[$0] + 1 } ?? 1)
+            if let start = UTF16CodeUnitOffset(exact: item.line.start), let line = engine.bridge.lineIndex(for: start) {
+                depths[line] = levels.last
+            }
+        }
+
+        self.line = line
+        self.depths = depths
+        // Everything before the end of a marker is ASCII, so units and bytes match.
+        let start = sourceLine.byteRange.lowerBound
+        markerRange = start + container.markerRange.lowerBound..<start + container.markerRange.upperBound
+        prefixRange = start + container.indent.lowerBound..<start + container.end
+    }
+
+    /// The items above `item` in the same list, in order, starting at a top-level one.
+    private static func itemsAbove(
+        _ item: MarkdownListItem,
+        in source: MarkdownSource,
+        includingEarlierLists: Bool
+    ) -> [MarkdownListItem] {
+        var items: [MarkdownListItem] = []
+        var line = item.line
+        for _ in 0..<maximumLinesAbove {
+            guard includingEarlierLists || (items.last ?? item).column > 0, let above = source.line(before: line) else {
+                break
+            }
+            if let candidate = MarkdownListItem(line: above, prefix: MarkdownLinePrefix(above.units)) {
+                guard candidate.quoteDepth == item.quoteDepth else {
+                    break
+                }
+                items.append(candidate)
+            } else if let first = above.units.first, !first.isBlank {
+                break
+            }
+            line = above
+        }
+        let topLevel = items.lastIndex { $0.column == 0 }.map { $0 + 1 } ?? items.count
+        return items[..<topLevel].reversed()
+    }
+}

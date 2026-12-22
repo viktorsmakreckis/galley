@@ -55,6 +55,12 @@ final class EditorHarness {
         controller.selectionFrames(for: NSRange(location: offset, length: 1)).first ?? .null
     }
 
+    var caretX: CGFloat {
+        let caret = NSRange(location: textView.selectedRange().location, length: 0)
+        let onScreen = textView.firstRect(forCharacterRange: caret, actualRange: nil)
+        return textView.convert(window.convertFromScreen(onScreen), from: nil).minX
+    }
+
     func center(of needle: String) -> NSPoint {
         let range = range(needle)
         let frame = frame(at: range.location + range.length / 2)

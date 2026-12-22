@@ -437,7 +437,8 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 }
             } else {
                 leadingWhitespaceColumns = 0
-                markerWithSpaceColumns = 0
+                let markerRange = taskOnLine?.markerPrefixRange ?? item.prefixRange
+                markerWithSpaceColumns = item.isMarkerRevealed ? markerRange.length : 0
             }
 
             return ParagraphListContext(
@@ -541,7 +542,8 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 } else {
                     paragraphStyle = theme.listParagraphStyle(
                         depth: listContext.depth,
-                        blockquoteDepth: context.blockquoteDepth
+                        blockquoteDepth: context.blockquoteDepth,
+                        revealedMarkerColumns: listContext.markerWithSpaceColumns
                     )
                 }
                 return [

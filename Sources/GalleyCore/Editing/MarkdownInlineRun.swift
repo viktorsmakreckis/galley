@@ -319,7 +319,9 @@ private extension MarkdownInlineStyle {
             return .code
         }
     }
+}
 
+extension MarkdownInlineStyle {
     var delimiter: [UInt16] {
         switch self {
         case .bold:
