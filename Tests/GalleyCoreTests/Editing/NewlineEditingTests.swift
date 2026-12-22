@@ -129,6 +129,23 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("a‹\n›- [x] done")
     }
 
+    func testANumberInsideAParagraphIsText() {
+        assertPlainEnter("I was born in\n1986. A great year¦")
+        assertPlainEnter("I was born in\n1986. A great year¦\n\nNext")
+        assertPlainEnter("I was born in\r\n1986. A ¦great year\r\n")
+        assertPlainEnter("- I was born in\n  1986. A great year¦")
+        assertPlainEnter("I was born in\n1986. A great year ¦")
+        assertEnter("> I was born in\n> 1986. A great year¦", "> I was born in\n> 1986. A great year\n> ¦")
+
+        assertEnter("1986. A great year¦", "1986. A great year\n1987. ¦")
+        assertEnter("I was born in\n\n1986. A great year¦", "I was born in\n\n1986. A great year\n1987. ¦")
+        assertEnter("Buy\n1. milk¦", "Buy\n1. milk\n2. ¦")
+        assertEnter("Buy\n- milk¦", "Buy\n- milk\n- ¦")
+        assertEnter("Buy\n2. ¦\n", "Buy\n¦\n")
+        assertEnter("Buy\n* ¦\n", "Buy\n¦\n")
+        assertEnter("1. a\n   2. b¦", "1. a\n   2. b\n   3. ¦")
+    }
+
     func testLineEndingsArePreserved() {
         assertEnter("- a\r\n- b¦\r\n", "- a\r\n- b\r\n- ¦\r\n")
         assertEnter("- a\r- b¦\r- c", "- a\r- b\r- ¦\r- c")

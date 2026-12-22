@@ -166,6 +166,28 @@ struct MarkdownSource {
         return placement
     }
 
+    /// The markers at the start of `line`, without a list marker that is really text. In
+    /// `born in⏎1986. A great year` the number goes on with the paragraph.
+    func prefix(of line: SourceLine) -> MarkdownLinePrefix {
+        let prefix = MarkdownLinePrefix(line.units)
+        guard prefix.itemIndex != nil, !prefix.isContentBlank, continuesParagraph(line) else {
+            return prefix
+        }
+        return MarkdownLinePrefix(line.units, readsListMarkers: false)
+    }
+
+    private func continuesParagraph(_ line: SourceLine) -> Bool {
+        var result = false
+        forEachBlock(in: line.byteRange) { node in
+            guard SyntaxNode.isType(node, "paragraph") else {
+                return !result
+            }
+            result = result || ts_node_start_byte(node) < line.byteRange.lowerBound && !Self.endsAbove(line, node)
+            return false
+        }
+        return result
+    }
+
     private func forEachBlock(in bytes: Range<Int>, _ body: (TSNode) -> Bool) {
         guard let lower = UTF8ByteOffset(exact: bytes.lowerBound),
               let range = UTF8ByteRange(location: lower, length: bytes.count)

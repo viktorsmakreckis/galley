@@ -63,7 +63,7 @@ struct MarkdownLinePrefix {
     let checkbox: Range<Int>?
     let contentStart: Int
 
-    init(_ units: [UInt16]) {
+    init(_ units: [UInt16], readsListMarkers: Bool = true) {
         self.units = units
         var containers: [Container] = []
         var cursor = 0
@@ -88,7 +88,7 @@ struct MarkdownLinePrefix {
                 cursor = end
                 continue
             }
-            guard let (marker, markerEnd) = Self.itemMarker(in: units, at: markerStart),
+            guard readsListMarkers, let (marker, markerEnd) = Self.itemMarker(in: units, at: markerStart),
                   markerEnd < units.count, units[markerEnd].isBlank
             else {
                 break

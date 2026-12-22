@@ -10,7 +10,7 @@ extension MarkdownEditAssistant {
     public func insertNewline(selection: UTF16Range) -> MarkdownEditPlan? {
         let selection = source.snapped(selection)
         let line = source.line(at: selection.lowerBound)
-        let prefix = MarkdownLinePrefix(line.units)
+        let prefix = source.prefix(of: line)
         guard !prefix.containers.isEmpty else {
             return nil
         }
