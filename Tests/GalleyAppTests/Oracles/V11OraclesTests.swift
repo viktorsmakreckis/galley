@@ -455,21 +455,24 @@ final class V11OraclesTests: XCTestCase {
 
     // MARK: Freezes
 
-    /// A caret jump from one list item to another once redrew all text in between, which took seconds.
-    func testReturningToUnloadedLongDocumentsLeavesTheTextInBetweenAlone() throws {
+    /// A caret jump once redrew all text in between, which took seconds in a long document.
+    func testFarCaretMovesLeaveTheTextInBetweenAlone() throws {
         let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8) as NSString
         let carets = [0.9, 0.2].map { part in
             let start = Int(Double(text.length) * part)
-            return text.range(of: "\n- Item", options: [], range: NSRange(location: start, length: text.length - start)).location + 1
+            return text.range(of: "- Item", options: [], range: NSRange(location: start, length: text.length - start)).upperBound
         }
         let app = try HostedOracleApp(warmCapacity: 1)
         addTeardownBlock { @MainActor in app.tearDown() }
         let controller = app.controller
+        func moveCaret(to location: Int) {
+            controller.editorController.setSelection(NSRange(location: location, length: 0))
+            controller.editorController.textView.scrollRangeToVisible(NSRange(location: location, length: 0))
+        }
         let ids = try carets.map { caret in
             let folder = try makeFolder(["long.md": text as String])
             let session = try controller.openWorkspace(at: folder, initialFileURL: folder.appendingPathComponent("long.md"))
-            controller.editorController.setSelection(NSRange(location: caret, length: 0))
-            controller.editorController.textView.scrollRangeToVisible(NSRange(location: caret, length: 0))
+            moveCaret(to: caret)
             app.refreshLayout()
             return session.id
         }
@@ -489,27 +492,36 @@ final class V11OraclesTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        var milliseconds: [Double] = []
-        for round in 1...3 {
+        var milliseconds: [String: [Double]] = [:]
+        func measure(_ name: String, endingAt caret: Int, _ move: () throws -> Void) rethrows {
+            redrawn = 0
+            let start = ContinuousClock.now
+            try move()
+            app.refreshLayout()
+            milliseconds[name, default: []].append(EditorBenchRunner.milliseconds(from: start.duration(to: .now)))
+            XCTAssertEqual(controller.editorController.textView.selectedRange().location, caret, name)
+            XCTAssertLessThan(redrawn, 20_000, "\(name) to \(caret): redrew \(redrawn) of \(text.length)")
+        }
+        for _ in 1...3 {
             for (id, caret) in zip(ids, carets) {
-                redrawn = 0
-                let start = ContinuousClock.now
-                let metrics = try controller.selectWorkspace(id: id)
-                app.refreshLayout()
-                milliseconds.append(EditorBenchRunner.milliseconds(from: start.duration(to: .now)))
-                XCTAssertFalse(metrics.wasWarmHit, "round \(round): the document was unloaded")
-                XCTAssertEqual(controller.editorController.textView.selectedRange().location, caret)
-                XCTAssertLessThan(redrawn, 20_000, "round \(round), caret at \(caret): redrew \(redrawn) of \(text.length)")
+                try measure("Workspace.hostile_50k.return_to_unloaded", endingAt: caret) {
+                    XCTAssertFalse(try controller.selectWorkspace(id: id).wasWarmHit, "the document was unloaded")
+                }
+                for target in carets.filter({ $0 != caret }) + [caret] {
+                    measure("GalleyEditor.hostile_50k.far_caret_jump", endingAt: target) { moveCaret(to: target) }
+                }
             }
         }
-        let summary = EditorBenchRunner.summarize(
-            name: "Workspace.hostile_50k.return_to_unloaded",
-            warmupCount: 0,
-            samplesMilliseconds: milliseconds,
-            errorCount: 0,
-            workItemCount: milliseconds.count,
-            checksum: 0
-        )
-        print(summary.formattedSummary)
+        for (name, samples) in milliseconds {
+            let summary = EditorBenchRunner.summarize(
+                name: name,
+                warmupCount: 0,
+                samplesMilliseconds: samples,
+                errorCount: 0,
+                workItemCount: samples.count,
+                checksum: 0
+            )
+            print(summary.formattedSummary)
+        }
     }
 }

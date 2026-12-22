@@ -260,7 +260,7 @@ run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTest
 APPEARANCE_DIR="$SCREENSHOTS_DIR/appearance"
 rm -rf "$APPEARANCE_DIR"
 run_step "v11_appearance_probe" "$APP_BIN" --appearance-live-probe --appearance-screenshots "$APPEARANCE_DIR" --smoke-exit
-run_step "v11_tests" swift test -c release --filter "$V11_TESTS"
+run_step "v11_tests" swift test -c release --filter "$V11_TESTS|V11OraclesTests/testFarCaretMoves"
 
 if [[ "$MODE" == "full" ]]; then
     run_step "xctrace_audit" "$REPO_ROOT/scripts/xctrace-audit.sh" \
@@ -654,6 +654,7 @@ SINGLE_ACTION_BENCHMARKS = [
     "Workspace.hostile_50k.6_warm.per_switch",
     "Workspace.hostile_50k.10_evictions.rehydration",
     "Workspace.hostile_50k.return_to_unloaded",
+    "GalleyEditor.hostile_50k.far_caret_jump",
 ]
 v11_benches = parse_bench_lines(steps["v11_tests"]["log"])
 freeze_benches = {

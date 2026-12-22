@@ -668,10 +668,12 @@ internal struct WindowLook {
     }
 
     func differingLayerColors(from other: WindowLook) -> [String] {
-        guard layerColors.count == other.layerColors.count else {
-            return ["\(layerColors.count) layer colors instead of \(other.layerColors.count)"]
+        layerColors.difference(from: other.layerColors).map { change in
+            switch change {
+            case .insert(_, let color, _): "has \(color)"
+            case .remove(_, let color, _): "lacks \(color)"
+            }
         }
-        return zip(layerColors, other.layerColors).filter { $0 != $1 }.map { "\($0) instead of \($1)" }
     }
 
     func differingPixels(from other: WindowLook) -> Int {
@@ -692,7 +694,11 @@ internal struct WindowLook {
         }
     }
 
+    /// Leaves out hidden views. A view may wait with its colors until it shows.
     private static func layerColors(of view: NSView, path: String) -> [String] {
+        guard !view.isHidden else {
+            return []
+        }
         let path = "\(path)/\(type(of: view))"
         let colors = [
             ("fill", view.layer?.backgroundColor),
