@@ -184,7 +184,7 @@ final class V11OraclesTests: XCTestCase {
                 let actual = try look(of: app)
                 for (name, window) in expected {
                     let switched = try XCTUnwrap(actual[name])
-                    XCTAssertEqual(switched.layerColors, window.layerColors, "\(mode) \(name) after \(command)")
+                    XCTAssertEqual(switched.differingLayerColors(from: window), [], "\(mode) \(name) after \(command)")
                     XCTAssertEqual(switched.differingPixels(from: window), 0, "\(mode) \(name) after \(command)")
                 }
                 app.assertTextKit2Clean(context: "\(mode) after \(command)")

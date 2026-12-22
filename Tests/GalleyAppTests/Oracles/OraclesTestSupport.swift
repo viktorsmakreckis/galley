@@ -636,7 +636,7 @@ internal func oracleWaitUntil(
 /// still has its old colors here.
 @MainActor
 internal struct WindowLook {
-    let layerColors: [String]
+    private let layerColors: [String]
     private let pixels: [UInt8]
 
     init(of window: NSWindow, withoutTextIn identifiers: Set<String>) throws {
@@ -665,6 +665,13 @@ internal struct WindowLook {
             layer.render(in: context)
         }
         self.pixels = pixels
+    }
+
+    func differingLayerColors(from other: WindowLook) -> [String] {
+        guard layerColors.count == other.layerColors.count else {
+            return ["\(layerColors.count) layer colors instead of \(other.layerColors.count)"]
+        }
+        return zip(layerColors, other.layerColors).filter { $0 != $1 }.map { "\($0) instead of \($1)" }
     }
 
     func differingPixels(from other: WindowLook) -> Int {
