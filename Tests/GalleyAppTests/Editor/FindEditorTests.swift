@@ -544,22 +544,26 @@ final class FindEditorTests: XCTestCase {
             XCTAssertEqual(editor.text, "cat cat\n")
             XCTAssertTrue(editor.fieldEditor!.hasMarkedText())
 
-            let started = EditorHarness(EditorHarness.slowText)
-            started.startSlowSearch(replacement: "dog")
-            started.find.findBarReplaceAll(started.bar)
-            compose(in: started, started.bar[keyPath: field])
-            started.waitForSearch()
-            XCTAssertEqual(started.text, EditorHarness.slowText, "the composition began while the search ran")
         }
 
-        let ended = EditorHarness(EditorHarness.slowText)
-        ended.startSlowSearch(replacement: "dog")
-        compose(in: ended, ended.bar.replacementField)
-        ended.find.findBarReplace(ended.bar)
-        ended.find.findBarReplaceAll(ended.bar)
-        ended.fieldEditor!.unmarkText()
-        ended.waitForSearch()
-        XCTAssertEqual(ended.text, EditorHarness.slowText, "the composition ended while the search ran")
+        for replace in [FindController.findBarReplace, FindController.findBarReplaceAll] {
+            for composesFirst in [true, false] {
+                let waiting = EditorHarness(EditorHarness.slowText)
+                waiting.select(waiting.range("cat"))
+                waiting.startSlowSearch(replacement: "dog")
+                if composesFirst {
+                    compose(in: waiting, waiting.bar.replacementField)
+                    replace(waiting.find)(waiting.bar)
+                    waiting.fieldEditor!.unmarkText()
+                } else {
+                    replace(waiting.find)(waiting.bar)
+                    compose(in: waiting, waiting.bar.replacementField)
+                }
+                XCTAssertFalse(waiting.find.isUpToDate)
+                waiting.waitForSearch()
+                XCTAssertEqual(waiting.text, EditorHarness.slowText, "composes first: \(composesFirst)")
+            }
+        }
     }
 
     func testAnEditIsOnlyAppliedToTheTextItWasComputedFor() {
@@ -584,9 +588,9 @@ final class FindEditorTests: XCTestCase {
         storage.delegate = nil
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "")
         emptied.find.findBarReplaceAll(emptied.bar)
+        XCTAssertEqual(emptied.count, "2 matches", "nothing is reported as replaced")
         emptied.find.findBarReplace(emptied.bar)
         XCTAssertEqual(emptied.text, "")
-        XCTAssertEqual(emptied.count, "2 matches", "nothing is reported as replaced")
     }
 
     func testNothingIsReplacedDuringAComposition() {
