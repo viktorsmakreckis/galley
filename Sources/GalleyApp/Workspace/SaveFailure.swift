@@ -5,6 +5,8 @@ struct SaveFailure: LocalizedError, Equatable {
     enum Reason: Equatable {
         case changedOnDisk
         case openInAnotherWorkspace
+        case nameTakenMeanwhile
+        case goneMeanwhile
         case unsupportedCharacter(String, encoding: String)
         case other(String)
     }
@@ -31,6 +33,11 @@ struct SaveFailure: LocalizedError, Equatable {
             return "Another app changed the file. Choose which version to keep in the bar above the text."
         case .openInAnotherWorkspace:
             return "That file is open in another workspace. Close it there first, or save under another name."
+        case .nameTakenMeanwhile:
+            return "Another version was saved under that name in the meantime. "
+                + "Choose Save As again to replace it or to use another name."
+        case .goneMeanwhile:
+            return "The file was moved or deleted in the meantime. Save again to create it."
         case .unsupportedCharacter(let character, let encoding):
             return "The file uses the \(encoding) text encoding, which has no “\(character)”."
         case .other(let explanation):
@@ -46,6 +53,12 @@ struct SaveFailure: LocalizedError, Equatable {
             return .changedOnDisk
         case CoordinatedDocumentIOError.codecError(.unrepresentableScalar(let scalar, let encoding)):
             return .unsupportedCharacter(Unicode.Scalar(scalar).map(String.init) ?? "?", encoding: encoding.displayName)
+        case CoordinatedDocumentIOError.atomicWriteError(.targetChanged):
+            return .nameTakenMeanwhile
+        case CoordinatedDocumentIOError.atomicWriteError(.targetMissing):
+            return .goneMeanwhile
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EISDIR, _)):
+            return .other("There is already a folder with that name")
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),
              CoordinatedDocumentIOError.posixError(_, let code, _):
             return .other(String(cString: strerror(code)))

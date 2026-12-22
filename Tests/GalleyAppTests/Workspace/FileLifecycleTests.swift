@@ -383,7 +383,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         try await waitUntil { desk.errors.count == 2 }
         XCTAssertEqual(
             (desk.errors.last as? SaveFailure)?.recoverySuggestion,
-            "The item with that name isn’t a file. Your text is still in Galley."
+            "There is already a folder with that name. Your text is still in Galley."
         )
         XCTAssertTrue(desk.controller.isDocumentDirty)
     }
@@ -460,6 +460,14 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         desk.answers = [.discard]
         desk.press("w")
         XCTAssertTrue(desk.controller.workspaces.isEmpty)
+        desk.press("n")
+        desk.compose("k")
+        desk.answers = [.save]
+        desk.press("w")
+        XCTAssertTrue(desk.suggestions.isEmpty, "a panel that can't save anything")
+        XCTAssertEqual(desk.openFiles, ["untitled"])
+        desk.answers = [.discard]
+        desk.press("w")
         desk.press("n")
         XCTAssertFalse(desk.editor.textView.hasMarkedText())
         desk.editor.textView.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -712,6 +720,60 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
         answer?(.discard)
         XCTAssertTrue(desk.controller.workspaces.isEmpty)
+    }
+
+    func testNothingClosesWhileAQuestionIsOpen() throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        var answer: ((UnsavedChangesChoice) -> Void)?
+        desk.controller.askAboutUnsavedChanges = { _, _, completion in answer = completion }
+        desk.press("w")
+        desk.press("1")
+        desk.press("w")
+        XCTAssertEqual(desk.openFiles, ["b.md", "a.md"], "not even a document without unsaved edits")
+        answer?(.cancel)
+        desk.press("w")
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+    }
+
+    func testAnEditorThatLoadsOtherTextDuringASaveDoesNotTakeOverTheFile() async throws {
+        let desk = try makeDesk()
+        let file = desk.url("new.md")
+        let disk = makeSlow(file)
+        let editor = GalleyEditorController(autoWatchOpenedFiles: false)
+        editor.loadDocument(text: "first")
+        let save = Task { try await editor.saveDocument(as: file) }
+        try await waitUntil { disk.isHoldingASave }
+        editor.loadDocument(text: "second")
+        disk.letGo()
+        _ = try await save.value
+        XCTAssertEqual(try desk.contents("new.md"), "first")
+        XCTAssertNil(editor.currentFileURL)
+    }
+
+    func testWorkOnOneFileRunsInOrder() async throws {
+        let desk = try makeDesk(notes)
+        let file = desk.url("notes/a.md")
+        let disk = makeSlow(file)
+        let io = CoordinatedDocumentIO()
+        let first = Task { try await io.save(text: "one", metadata: DocumentMetadata(), to: file) }
+        try await waitUntil { disk.isHoldingASave }
+
+        var hasSecondEnded = false
+        let second = Task {
+            defer { hasSecondEnded = true }
+            // Fails before it needs the disk, so only the order can hold it back.
+            return try await io.save(text: "→", metadata: DocumentMetadata(encoding: .isoLatin1), to: file)
+        }
+        try await giveWrongFollowUpsTime()
+        XCTAssertFalse(hasSecondEnded)
+
+        disk.letGo()
+        _ = try await first.value
+        let result = await second.result
+        XCTAssertThrowsError(try result.get())
     }
 
     func testADocumentStaysWhileItsSavePanelIsOpen() async throws {

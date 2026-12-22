@@ -29,7 +29,6 @@ final class FileLifecycleCoordinator {
     private var documentBeingLeft: WarmWorkspaceStack?
     private var wait: SaveWait?
     private var hasSaveFailedSinceAsking = false
-    private var writers: [CanonicalFilePath: WarmWorkspaceStack] = [:]
 
     init(controller: MainWindowController) {
         self.controller = controller
@@ -106,7 +105,7 @@ final class FileLifecycleCoordinator {
         var decision: Bool?
         var isWaiting = false
         perform { finish in
-            self.settleAll(discarded: []) { mayQuit in
+            self.settleAll(discarded: [:]) { mayQuit in
                 finish()
                 if mayQuit, let workspaceForNextLaunch {
                     _ = try? self.controller?.selectWorkspace(id: workspaceForNextLaunch)
@@ -132,8 +131,9 @@ final class FileLifecycleCoordinator {
     }
 
     /// Documents that are being saved come last, so a save that never ends doesn't keep the user from
-    /// saving the others.
-    private func settleAll(discarded: Set<WorkspaceID>, then finish: @escaping (Bool) -> Void) {
+    /// saving the others. `discarded` holds the text each "Don’t Save" was the answer for. What the
+    /// user types after that is asked about again.
+    private func settleAll(discarded: [WorkspaceID: String], then finish: @escaping (Bool) -> Void) {
         guard !hasSaveFailedSinceAsking else {
             finish(false)
             return
@@ -142,7 +142,7 @@ final class FileLifecycleCoordinator {
             finish(true)
             return
         }
-        let unsettled = controller.workspaces.filter { $0.hasUnfinishedWork && !discarded.contains($0.id) }
+        let unsettled = controller.workspaces.filter { $0.hasUnfinishedWork && discarded[$0.id] != $0.text }
         let unsaved = unsettled.filter { !$0.isBeingSaved }
         guard let next = unsaved.first(where: { $0.id == controller.activeWorkspaceId }) ?? unsaved.first else {
             guard let documentBeingSaved = unsettled.first?.warmStack else {
@@ -174,7 +174,9 @@ final class FileLifecycleCoordinator {
             case .saved:
                 self.settleAll(discarded: discarded, then: finish)
             case .discarded:
-                self.settleAll(discarded: discarded.union([next.id]), then: finish)
+                var discarded = discarded
+                discarded[next.id] = next.text
+                self.settleAll(discarded: discarded, then: finish)
             case .cancelled:
                 finish(false)
             }
@@ -306,12 +308,19 @@ final class FileLifecycleCoordinator {
         guard !document.editorController.textView.hasMarkedText() else {
             return false
         }
+        let editor = document.editorController
+        // Without a file, the document gets one from an earlier save.
+        let replaceable = (chosenURL ?? editor.currentFileURL).map(editor.replaceableFile) ?? ReplaceableFile()
         document.unfinishedSaves += 1
         let earlierSave = document.lastSave
         document.lastSave = Task { @MainActor in
             await earlierSave?.value
-            let wentWell = await self.writeNow(document, to: chosenURL)
+            let wentWell = await self.writeNow(document, to: chosenURL, replacing: replaceable)
             document.unfinishedSaves -= 1
+            if document.unfinishedSaves == 0 {
+                document.writtenVersions = [:]
+                document.lastSaveFailure = nil
+            }
             if !wentWell {
                 self.hasSaveFailedSinceAsking = true
             }
@@ -322,40 +331,35 @@ final class FileLifecycleCoordinator {
         return true
     }
 
-    private func writeNow(_ document: WarmWorkspaceStack, to chosenURL: URL?) async -> Bool {
+    private func writeNow(
+        _ document: WarmWorkspaceStack,
+        to chosenURL: URL?,
+        replacing replaceable: ReplaceableFile
+    ) async -> Bool {
         guard let workspaceCoordinator = controller?.workspaceCoordinator,
-              let fileURL = chosenURL ?? workspaceCoordinator.workspace(holding: document)?.activeFileURL
+              let session = workspaceCoordinator.workspace(holding: document),
+              let fileURL = chosenURL ?? session.activeFileURL
         else {
             return true
         }
         document.fileBeingSaved = fileURL
         defer { document.fileBeingSaved = nil }
-        let path = CanonicalFilePath(url: fileURL)
         do {
-            // Two documents can head for the same file. The later one waits, and then finds that the file
-            // is open in the other workspace or has changed.
-            while true {
-                guard let session = workspaceCoordinator.workspace(holding: document) else {
-                    return true
-                }
-                if chosenURL != nil, workspaceCoordinator.workspace(showing: fileURL, besides: session) != nil {
-                    throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .openInAnotherWorkspace)
-                }
-                guard let writer = writers[path] else {
-                    break
-                }
-                await writer.lastSave?.value
+            guard chosenURL == nil || !workspaceCoordinator.isInUse(fileURL, besides: session) else {
+                throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .openInAnotherWorkspace)
             }
-            writers[path] = document
-            defer { writers[path] = nil }
-
+            let path = CanonicalFilePath(url: fileURL)
+            var replaceable = replaceable
+            if let ownVersion = document.writtenVersions[path] {
+                replaceable.addKnownVersion(sha256: ownVersion)
+            }
             let editor = document.editorController
-            guard chosenURL != nil else {
-                try await editor.saveDocument()
-                return true
-            }
-            try await editor.saveDocument(as: fileURL)
-            if editor.currentFileURL == fileURL, let session = workspaceCoordinator.workspace(holding: document) {
+            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable)
+            document.writtenVersions[path] = written.identity.sha256
+            if chosenURL != nil,
+               editor.currentFileURL == fileURL,
+               let session = workspaceCoordinator.workspace(holding: document)
+            {
                 controller?.documentWasSaved(
                     session,
                     to: fileURL,
@@ -364,7 +368,11 @@ final class FileLifecycleCoordinator {
             }
             return true
         } catch {
-            report(SaveFailure(fileName: fileURL.lastPathComponent, error: error))
+            let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error)
+            if failure != document.lastSaveFailure {
+                report(failure)
+            }
+            document.lastSaveFailure = failure
             return false
         }
     }

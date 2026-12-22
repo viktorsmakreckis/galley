@@ -25,9 +25,14 @@ class FileLifecycleTestCase: XCTestCase {
             controller.workspaces.map { $0.activeFileURL?.lastPathComponent ?? "untitled" }
         }
 
-        init(files: [String: String] = [:], warmCapacity: Int = 6, watches: Bool = false) throws {
+        init(
+            files: [String: String] = [:],
+            in folder: URL = FileManager.default.temporaryDirectory,
+            warmCapacity: Int = 6,
+            watches: Bool = false
+        ) throws {
             _ = NSApplication.shared
-            base = FileManager.default.temporaryDirectory
+            base = folder
                 .appendingPathComponent("galley-lifecycle-\(UUID().uuidString)", isDirectory: true)
             root = base.appendingPathComponent("notes", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -104,12 +109,24 @@ class FileLifecycleTestCase: XCTestCase {
 
     func makeDesk(
         _ files: [String: String] = [:],
+        in folder: URL = FileManager.default.temporaryDirectory,
         warmCapacity: Int = 6,
         watches: Bool = false
     ) throws -> Desk {
-        let desk = try Desk(files: files, warmCapacity: warmCapacity, watches: watches)
+        let desk = try Desk(files: files, in: folder, warmCapacity: warmCapacity, watches: watches)
         addTeardownBlock { @MainActor in desk.close() }
         return desk
+    }
+
+    func makeSlow(_ fileURL: URL) -> SlowDisk {
+        let disk = SlowDisk(fileURL)
+        addTeardownBlock { disk.remove() }
+        return disk
+    }
+
+    func saveCopy(_ desk: Desk, to path: String) {
+        desk.saveTo = desk.url(path)
+        desk.press("S", [.command, .shift])
     }
 
     func waitUntil(

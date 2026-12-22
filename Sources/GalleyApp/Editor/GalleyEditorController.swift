@@ -404,23 +404,33 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         watcherBox.stopCurrent()
     }
 
+    /// What a save to `fileURL` may replace if the user asks for it now. For the document's own file
+    /// that is the version the user knows, not one another app has written since.
+    public func replaceableFile(at fileURL: URL) -> ReplaceableFile {
+        var file = ReplaceableFile(path: fileURL.path(percentEncoded: false))
+        if isCurrentFile(fileURL), let bufferSyncState {
+            file.limitToKnownVersion(sha256: bufferSyncState.knownDiskSHA256)
+        }
+        return file
+    }
+
+    private func isCurrentFile(_ fileURL: URL) -> Bool {
+        currentFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL)
+    }
+
+    /// Writes the text to `newURL` and makes that the document's file, or to the file it has. The undo
+    /// history stays, and the file the document had before isn't touched. When the editor loads
+    /// something else during the write, it stays with that.
+    ///
+    /// `replaceable` is what was there when the user asked for the save, if that wasn't just now.
     @discardableResult
-    public func saveDocument() async throws -> AtomicWriteResult {
-        guard let fileURL = currentFileURL else {
+    public func saveDocument(
+        as newURL: URL? = nil,
+        replacing replaceable: ReplaceableFile? = nil
+    ) async throws -> AtomicWriteResult {
+        guard let fileURL = newURL ?? currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
-        return try await write(to: fileURL)
-    }
-
-    /// Writes the text to `fileURL` and makes that the document's file. The undo history stays, and
-    /// the file the document had before isn't touched. When the editor loads something else during
-    /// the write, it stays with that.
-    @discardableResult
-    public func saveDocument(as fileURL: URL) async throws -> AtomicWriteResult {
-        try await write(to: fileURL)
-    }
-
-    private func write(to fileURL: URL) async throws -> AtomicWriteResult {
         textView.breakUndoCoalescing()
 
         let textToSave = textView.galleyTextStorage.string
@@ -428,20 +438,30 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
-        let canonicalPath = CanonicalFilePath(url: fileURL)
+        let isOwnFile = isCurrentFile(fileURL)
 
-        if capturedFileURL.map(CanonicalFilePath.init(url:)) == canonicalPath,
-           let newerVersion = try await versionWrittenByAnotherApp(at: fileURL, since: bufferSyncState?.knownDiskSHA256)
-        {
+        let result: AtomicWriteResult
+        do {
+            result = try await documentIO.save(
+                text: textToSave,
+                metadata: metadataToSave,
+                to: fileURL,
+                replacing: replaceable ?? replaceableFile(at: fileURL)
+            )
+        } catch CoordinatedDocumentIOError.atomicWriteError(.targetChanged) where isOwnFile {
+            let newerVersion = try await documentIO.load(url: fileURL, track: false)
             if documentLoadGeneration == capturedLoadGeneration,
                bufferSyncState?.knownDiskSHA256 != newerVersion.identity.sha256
             {
+                let newerState: BufferSyncState = .clean(
+                    inode: newerVersion.identity.inode,
+                    sha256: newerVersion.identity.sha256
+                )
+                if bufferSyncState?.isDirty == false {
+                    documentIO.registerBuffer(url: fileURL, state: newerState)
+                }
                 handleWatcherEvent(
-                    .documentReloaded(
-                        url: fileURL,
-                        outcome: .autoReloaded(newerVersion),
-                        state: .clean(inode: newerVersion.identity.inode, sha256: newerVersion.identity.sha256)
-                    )
+                    .documentReloaded(url: fileURL, outcome: .autoReloaded(newerVersion), state: newerState)
                 )
             }
             guard bufferSyncState?.hasConflict != true else {
@@ -454,18 +474,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             )
         }
 
-        let result = try await documentIO.save(
-            text: textToSave,
-            metadata: metadataToSave,
-            to: fileURL
-        )
-
         guard documentLoadGeneration == capturedLoadGeneration, currentFileURL == capturedFileURL else {
             return result
         }
 
         if let previousURL = watcherBox.setTrackedURL(fileURL),
-           CanonicalFilePath(url: previousURL) != canonicalPath
+           CanonicalFilePath(url: previousURL) != CanonicalFilePath(url: fileURL)
         {
             documentIO.unregisterBuffer(url: previousURL)
         }
@@ -492,16 +506,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
 
         return result
-    }
-
-    private func versionWrittenByAnotherApp(at fileURL: URL, since knownSHA256: Data?) async throws -> DocumentSnapshot? {
-        let onDisk: DocumentSnapshot
-        do {
-            onDisk = try await documentIO.load(url: fileURL, track: false)
-        } catch CoordinatedDocumentIOError.fileNotFound {
-            return nil
-        }
-        return onDisk.identity.sha256 == knownSHA256 ? nil : onDisk
     }
 
     @objc public func saveDocumentAction(_ sender: Any?) {

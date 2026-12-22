@@ -5,23 +5,12 @@ import XCTest
 
 @MainActor
 final class SlowSaveTests: FileLifecycleTestCase {
-    private func makeSlow(_ fileURL: URL) -> SlowDisk {
-        let disk = SlowDisk(fileURL)
-        addTeardownBlock { disk.remove() }
-        return disk
-    }
-
     /// Presses Cmd+S on the document on screen, and returns when its save is stuck on the slow disk.
     private func startSlowSave(_ desk: Desk, of path: String) async throws -> SlowDisk {
         let disk = makeSlow(desk.url(path))
         desk.press("s")
         try await waitUntil("the save never reached the disk") { disk.isHoldingASave }
         return disk
-    }
-
-    private func saveCopy(_ desk: Desk, to path: String) {
-        desk.saveTo = desk.url(path)
-        desk.press("S", [.command, .shift])
     }
 
     private var manyFiles: [String: String] {
@@ -271,6 +260,19 @@ final class SlowSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("outside.md"), "# A\n")
     }
 
+    func testACancelledCloseDoesNotKeepANoteFromJoiningItsFolder() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.press("n")
+        desk.type("note")
+        desk.press("w")
+        XCTAssertEqual(desk.questions.count, 1)
+        desk.saveTo = desk.url("notes/new.md")
+        desk.press("s")
+        try await waitUntil { !desk.controller.isDocumentDirty }
+        XCTAssertEqual(desk.openFiles, ["new.md"])
+    }
+
     func testAFailedCopyStopsWhatWaitedForIt() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
@@ -488,7 +490,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.replies, [false, true], "the user knows by now, so the next quit goes ahead")
     }
 
-    func testTwoDocumentsHeadingForOneFileTakeTurns() async throws {
+    func testTwoDocumentsHeadingForOneFileKeepBothTexts() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         let disk = makeSlow(desk.url("new.md"))
@@ -496,8 +498,9 @@ final class SlowSaveTests: FileLifecycleTestCase {
         try await waitUntil { disk.isHoldingASave }
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
         saveCopy(desk, to: "new.md")
+        try await waitUntil("it waits for the other document") { !desk.errors.isEmpty }
         disk.letGo()
-        try await waitUntil { !desk.errors.isEmpty }
+        try await waitUntil { !desk.controller.workspaces.contains(where: \.isBeingSaved) }
         XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "new.md", reason: .openInAnotherWorkspace)])
         XCTAssertEqual(desk.openFiles, ["new.md", "b.md"])
         XCTAssertEqual(try desk.contents("new.md"), "# A\n")

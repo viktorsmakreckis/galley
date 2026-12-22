@@ -14,6 +14,11 @@ public final class WarmWorkspaceStack {
     var unfinishedSaves = 0
     var lastSave: Task<Void, Never>?
     var fileBeingSaved: URL?
+    /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
+    /// before one of these may replace it.
+    var writtenVersions: [CanonicalFilePath: Data] = [:]
+    /// Until no save is left, so pressing Cmd+S twice doesn't report the same thing twice.
+    var lastSaveFailure: SaveFailure?
 
     public init(
         editorController: GalleyEditorController,

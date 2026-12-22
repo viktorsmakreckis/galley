@@ -227,6 +227,18 @@ public final class WorkspaceSession {
         isDirty || isBeingSaved
     }
 
+    /// `nil` for a workspace that wasn't opened yet since the launch.
+    var text: String? {
+        switch residency {
+        case .warm(let stack):
+            return stack.editorController.textView.galleyTextStorage.string
+        case .dehydrated(let state):
+            return state.gapBuffer.fullString()
+        case .pendingRestore:
+            return nil
+        }
+    }
+
     var holdsNoText: Bool {
         switch residency {
         case .warm(let stack):
