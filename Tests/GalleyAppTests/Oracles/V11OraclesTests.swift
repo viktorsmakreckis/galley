@@ -387,9 +387,10 @@ final class V11OraclesTests: XCTestCase {
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             view.cacheDisplay(in: area, to: bitmap)
         }
-        let bytes = UnsafeBufferPointer(start: try XCTUnwrap(bitmap.bitmapData), count: width * height * 4)
-        return stride(from: 0, to: bytes.count, by: 4).map { start in
-            Pixel(channels: SIMD4(Int16(bytes[start]), Int16(bytes[start + 1]), Int16(bytes[start + 2]), Int16(bytes[start + 3])))
+        let bytes = UnsafeRawPointer(try XCTUnwrap(bitmap.bitmapData))
+        return (0..<width * height).map { index -> Pixel in
+            let channels = bytes.loadUnaligned(fromByteOffset: index * 4, as: SIMD4<UInt8>.self)
+            return Pixel(channels: SIMD4<Int16>(truncatingIfNeeded: channels))
         }
     }
 
