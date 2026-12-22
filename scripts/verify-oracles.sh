@@ -247,8 +247,10 @@ run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
 SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
-run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER"
-run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER"
+# Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
+SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
+run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
+run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
 
 run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
 run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
