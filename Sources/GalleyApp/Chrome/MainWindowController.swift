@@ -1588,7 +1588,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     private func closeIfEmptyUntitled(_ session: WorkspaceSession?) {
-        guard let session, session !== activeWorkspace, session.kind == .scratch, session.holdsNoText else {
+        guard let session, session !== activeWorkspace, session.kind == .scratch,
+              session.holdsNoText, !session.isBeingSaved
+        else {
             return
         }
         _ = try? closeWorkspace(id: session.id)

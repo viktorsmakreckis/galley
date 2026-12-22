@@ -200,21 +200,31 @@ public final class WorkspaceSession {
         return nil
     }
 
+    /// Text that has a file is clean only when it is known to match that file.
     public var isDirty: Bool {
         switch residency {
         case .warm(let stack):
             if activeFileURL != nil {
-                return stack.editorController.bufferSyncState?.isDirty ?? false
+                return stack.editorController.bufferSyncState?.isDirty ?? true
             }
             return scratchDirty
         case .dehydrated(let state):
             if activeFileURL != nil {
-                return state.bufferSyncState?.isDirty ?? false
+                return state.bufferSyncState?.isDirty ?? true
             }
             return state.scratchDirty
         case .pendingRestore:
             return false
         }
+    }
+
+    var isBeingSaved: Bool {
+        (warmStack?.unfinishedSaves ?? 0) > 0
+    }
+
+    /// Whether closing the document or replacing it now could lose something.
+    var hasUnfinishedWork: Bool {
+        isDirty || isBeingSaved
     }
 
     var holdsNoText: Bool {
@@ -1230,21 +1240,22 @@ public final class WorkspaceCoordinator {
     }
 
     private func evictLRUWorkspaceIfFull(excluding protectedId: WorkspaceID?) -> WorkspaceID? {
-        guard let (evictedId, evictedStack) = warmCache.popLRUIfFull(excluding: protectedId) else {
-            return nil
+        var lastEvictedId: WorkspaceID?
+        // Documents that are being saved can take the cache over its limit for a while.
+        while let (evictedId, evictedStack) = warmCache.popLRUIfFull(excluding: protectedId) {
+            if let evictedSession = workspace(for: evictedId) {
+                dehydrate(session: evictedSession, stack: evictedStack)
+            } else {
+                warmCache.shellPool.recycle(
+                    editorController: evictedStack.editorController,
+                    lineNumberGutterView: evictedStack.lineNumberGutterView,
+                    undoController: evictedStack.undoController,
+                    preserveSharedDocumentIO: nil
+                )
+            }
+            lastEvictedId = evictedId
         }
-
-        if let evictedSession = workspace(for: evictedId) {
-            dehydrate(session: evictedSession, stack: evictedStack)
-        } else {
-            warmCache.shellPool.recycle(
-                editorController: evictedStack.editorController,
-                lineNumberGutterView: evictedStack.lineNumberGutterView,
-                undoController: evictedStack.undoController,
-                preserveSharedDocumentIO: nil
-            )
-        }
-        return evictedId
+        return lastEvictedId
     }
 
     private func dehydrate(session: WorkspaceSession, stack: WarmWorkspaceStack) {

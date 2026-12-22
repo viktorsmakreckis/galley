@@ -9,12 +9,16 @@ extension WorkspaceCoordinator {
         }
     }
 
+    func workspace(holding document: WarmWorkspaceStack) -> WorkspaceSession? {
+        workspaces.first { $0.warmStack === document }
+    }
+
     /// Records that the text in `session` was just written to `fileURL`, and returns the workspace
     /// that shows it now.
     ///
     /// With `mayChangeWorkspace`, a new note that was saved into the open folder it came from joins that
-    /// folder's workspace, unless that one has unsaved edits. A file saved outside its folder gets a
-    /// workspace of its own. The editor moves along with its undo history.
+    /// folder's workspace, unless that one is on screen or has unsaved work. A file saved outside its
+    /// folder gets a workspace of its own. The editor moves along with its undo history.
     func rebind(_ session: WorkspaceSession, to fileURL: URL, mayChangeWorkspace: Bool) -> WorkspaceSession {
         let previousURL = session.activeFileURL
         let owner = mayChangeWorkspace ? moveToItsPlace(session, savedTo: fileURL) : session
@@ -63,7 +67,8 @@ extension WorkspaceCoordinator {
         guard let folder = session.untitledOriginFolder,
               Self.relativePath(for: fileURL, under: folder) != nil,
               let folderWorkspace = findWorkspace(matchingCanonicalRootPath: CanonicalFilePath(url: folder).path),
-              !folderWorkspace.isDirty
+              folderWorkspace.id != activeWorkspaceId,
+              !folderWorkspace.hasUnfinishedWork
         else {
             return session
         }

@@ -8,51 +8,70 @@ enum UnsavedWorkOutcome {
     case failed
 }
 
+/// The one path for saving, closing and quitting. A document here is an editor with its text and undo
+/// history, not a workspace, because a save can move it to another workspace.
 @MainActor
 final class FileLifecycleCoordinator {
     private weak var controller: MainWindowController?
 
     private(set) var isAsking = false
-    private var runningSave: Task<Void, Never>?
+    private var documentBeingLeft: WarmWorkspaceStack?
+
+    /// Saves run one at a time, in the order they were asked for. The value says whether this save and
+    /// the ones it waited for went well.
+    private var lastSave: Task<Bool, Never>?
+    private var queuedSaves = 0
 
     init(controller: MainWindowController) {
         self.controller = controller
     }
 
     func save(_ session: WorkspaceSession) {
-        guard session.activeFileURL != nil else {
+        guard let document = session.warmStack else {
+            return
+        }
+        // During its first save a note is about to get a file, so there is nothing to ask.
+        guard session.activeFileURL != nil || session.isBeingSaved else {
             saveAs(session)
             return
         }
-        guard !isAsking, let editor = editorReadyToSave(session) else {
+        guard !isAsking else {
             return
         }
-        saveToItsFile(session, editor: editor) { _ in }
+        write(document) { _ in }
     }
 
     func saveAs(_ session: WorkspaceSession) {
+        guard let document = session.warmStack else {
+            return
+        }
         perform { finish in
-            self.askWhereToSave(session) { fileURL in
+            self.askWhereToSave(document) { fileURL in
                 finish()
                 if let fileURL {
-                    self.write(session, to: fileURL, mayChangeWorkspace: true) { _ in }
+                    self.write(document, to: fileURL) { _ in }
                 }
             }
         }
     }
 
     /// Runs `proceed` once `session` has nothing left to lose. That is right away when it has no
-    /// unsaved edits, and never when the user cancels or the save fails.
+    /// unfinished work, and never when the user cancels or a save fails.
     func settleUnsavedWork(in session: WorkspaceSession, then proceed: @escaping () -> Void) {
         guard !isAsking else {
             return
         }
-        guard session.isDirty else {
+        guard session.hasUnfinishedWork else {
             proceed()
             return
         }
+        guard let document = session.warmStack else {
+            return
+        }
         perform { finish in
-            self.settle(session, mayChangeWorkspace: false) { outcome in
+            self.documentBeingLeft = document
+            self.settle(document) { outcome in
+                self.documentBeingLeft = nil
                 finish()
                 if outcome == .saved || outcome == .discarded {
                     proceed()
@@ -70,7 +89,7 @@ final class FileLifecycleCoordinator {
         guard !isAsking else {
             return .terminateCancel
         }
-        guard runningSave != nil || controller.workspaces.contains(where: \.isDirty) else {
+        guard lastSave != nil || controller.workspaces.contains(where: \.isDirty) else {
             return .terminateNow
         }
 
@@ -103,7 +122,11 @@ final class FileLifecycleCoordinator {
     }
 
     private func settleAll(discarded: Set<WorkspaceID>, then finish: @escaping (Bool) -> Void) {
-        afterRunningSave {
+        afterQueuedSaves { wentWell in
+            guard wentWell else {
+                finish(false)
+                return
+            }
             guard let controller = self.controller else {
                 finish(true)
                 return
@@ -120,7 +143,11 @@ final class FileLifecycleCoordinator {
                 finish(false)
                 return
             }
-            self.settle(next, documentsAfterThis: unsettled.count - 1, mayChangeWorkspace: true) { outcome in
+            guard let document = next.warmStack else {
+                finish(false)
+                return
+            }
+            self.settle(document, documentsAfterThis: unsettled.count - 1) { outcome in
                 switch outcome {
                 case .saved:
                     self.settleAll(discarded: discarded, then: finish)
@@ -134,17 +161,26 @@ final class FileLifecycleCoordinator {
     }
 
     private func settle(
-        _ session: WorkspaceSession,
+        _ document: WarmWorkspaceStack,
         documentsAfterThis: Int = 0,
-        mayChangeWorkspace: Bool,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
-        afterRunningSave {
+        afterQueuedSaves { wentWell in
+            guard wentWell else {
+                finish(.failed)
+                return
+            }
+            guard let controller = self.controller,
+                  let session = controller.workspaceCoordinator.workspace(holding: document)
+            else {
+                finish(.cancelled)
+                return
+            }
             guard session.isDirty else {
                 finish(.saved)
                 return
             }
-            guard let controller = self.controller, session === controller.activeWorkspace else {
+            guard session === controller.activeWorkspace else {
                 finish(.cancelled)
                 return
             }
@@ -159,17 +195,12 @@ final class FileLifecycleCoordinator {
                 case .discard:
                     finish(.discarded)
                 case .save:
-                    self.saveBeforeLettingGo(of: session, mayChangeWorkspace: mayChangeWorkspace) { outcome in
+                    self.saveBeforeLettingGo(of: document, in: session) { outcome in
                         guard outcome == .saved else {
                             finish(outcome)
                             return
                         }
-                        self.settle(
-                            session,
-                            documentsAfterThis: documentsAfterThis,
-                            mayChangeWorkspace: mayChangeWorkspace,
-                            then: finish
-                        )
+                        self.settle(document, documentsAfterThis: documentsAfterThis, then: finish)
                     }
                 }
             }
@@ -177,21 +208,17 @@ final class FileLifecycleCoordinator {
     }
 
     private func saveBeforeLettingGo(
-        of session: WorkspaceSession,
-        mayChangeWorkspace: Bool,
+        of document: WarmWorkspaceStack,
+        in session: WorkspaceSession,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
-        guard let editor = editorReadyToSave(session) else {
-            finish(.cancelled)
-            return
-        }
         guard let fileURL = session.activeFileURL else {
-            askWhereToSave(session) { fileURL in
+            askWhereToSave(document) { fileURL in
                 guard let fileURL else {
                     finish(.cancelled)
                     return
                 }
-                self.write(session, to: fileURL, mayChangeWorkspace: mayChangeWorkspace, then: finish)
+                self.write(document, to: fileURL, then: finish)
             }
             return
         }
@@ -200,11 +227,14 @@ final class FileLifecycleCoordinator {
             finish(.failed)
             return
         }
-        saveToItsFile(session, editor: editor, then: finish)
+        write(document, then: finish)
     }
 
-    private func askWhereToSave(_ session: WorkspaceSession, then finish: @escaping (URL?) -> Void) {
-        guard let controller, editorReadyToSave(session) != nil else {
+    private func askWhereToSave(_ document: WarmWorkspaceStack, then finish: @escaping (URL?) -> Void) {
+        guard let controller,
+              let session = controller.workspaceCoordinator.workspace(holding: document),
+              !document.editorController.textView.hasMarkedText()
+        else {
             finish(nil)
             return
         }
@@ -214,59 +244,68 @@ final class FileLifecycleCoordinator {
                 ?? session.untitledOriginFolder,
             fileName: session.activeFileURL?.lastPathComponent ?? "Untitled.md"
         )
+        document.unfinishedSaves += 1
         controller.askWhereToSave(controller, suggestion) { chosenURL in
-            finish(chosenURL.map(Self.writableTarget))
+            document.unfinishedSaves -= 1
+            finish(chosenURL.map(Self.resolvingLink))
         }
     }
 
-    private func saveToItsFile(
-        _ session: WorkspaceSession,
-        editor: GalleyEditorController,
-        then finish: @escaping (UnsavedWorkOutcome) -> Void
-    ) {
-        run(fileName: session.activeFileURL?.lastPathComponent ?? "", then: finish) {
-            try await editor.saveDocument()
-        }
-    }
-
+    /// Saves `document` to `chosenURL`, or to its own file. An unfinished composition is not text yet,
+    /// so nothing is written until the user commits it.
     private func write(
-        _ session: WorkspaceSession,
-        to fileURL: URL,
-        mayChangeWorkspace: Bool,
+        _ document: WarmWorkspaceStack,
+        to chosenURL: URL? = nil,
         then finish: @escaping (UnsavedWorkOutcome) -> Void
     ) {
-        guard let controller, let editor = editorReadyToSave(session) else {
+        guard !document.editorController.textView.hasMarkedText() else {
             finish(.cancelled)
             return
         }
-        run(fileName: fileURL.lastPathComponent, then: finish) {
+        document.unfinishedSaves += 1
+        queuedSaves += 1
+        let earlierSaves = lastSave
+        lastSave = Task { @MainActor in
+            let earlierWentWell = await earlierSaves?.value ?? true
+            let outcome = await self.writeNow(document, to: chosenURL)
+            document.unfinishedSaves -= 1
+            self.queuedSaves -= 1
+            if self.queuedSaves == 0 {
+                self.lastSave = nil
+            }
+            finish(outcome)
+            return earlierWentWell && outcome != .failed
+        }
+    }
+
+    private func writeNow(_ document: WarmWorkspaceStack, to chosenURL: URL?) async -> UnsavedWorkOutcome {
+        guard let controller,
+              let session = controller.workspaceCoordinator.workspace(holding: document),
+              let fileURL = chosenURL ?? session.activeFileURL
+        else {
+            return .cancelled
+        }
+        let editor = document.editorController
+        do {
+            guard chosenURL != nil else {
+                try await editor.saveDocument()
+                return .saved
+            }
             guard controller.workspaceCoordinator.workspace(showing: fileURL, besides: session) == nil else {
                 throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .openInAnotherWorkspace)
             }
             try await editor.saveDocument(as: fileURL)
             if editor.currentFileURL == fileURL {
-                controller.documentWasSaved(session, to: fileURL, mayChangeWorkspace: mayChangeWorkspace)
+                controller.documentWasSaved(
+                    session,
+                    to: fileURL,
+                    mayChangeWorkspace: documentBeingLeft !== document
+                )
             }
-        }
-    }
-
-    private func run(
-        fileName: String,
-        then finish: @escaping (UnsavedWorkOutcome) -> Void,
-        save: @escaping () async throws -> Void
-    ) {
-        afterRunningSave {
-            self.runningSave = Task { @MainActor in
-                var outcome = UnsavedWorkOutcome.saved
-                do {
-                    try await save()
-                } catch {
-                    outcome = .failed
-                    self.report(SaveFailure(fileName: fileName, error: error))
-                }
-                self.runningSave = nil
-                finish(outcome)
-            }
+            return .saved
+        } catch {
+            report(SaveFailure(fileName: fileURL.lastPathComponent, error: error))
+            return .failed
         }
     }
 
@@ -274,27 +313,23 @@ final class FileLifecycleCoordinator {
         controller?.onError?(failure)
     }
 
-    private func afterRunningSave(_ work: @escaping () -> Void) {
-        guard let runningSave else {
-            work()
+    private func afterQueuedSaves(_ work: @escaping (_ wentWell: Bool) -> Void) {
+        guard let lastSave else {
+            work(true)
             return
         }
         Task { @MainActor in
-            await runningSave.value
-            self.afterRunningSave(work)
+            guard await lastSave.value else {
+                work(false)
+                return
+            }
+            self.afterQueuedSaves(work)
         }
     }
 
-    /// An unfinished composition is not text yet, so nothing is written until the user commits it.
-    private func editorReadyToSave(_ session: WorkspaceSession) -> GalleyEditorController? {
-        guard let editor = session.warmStack?.editorController, !editor.textView.hasMarkedText() else {
-            return nil
-        }
-        return editor
-    }
-
-    /// Writing replaces the file at its path, which would turn a symbolic link into a separate file.
-    private static func writableTarget(of fileURL: URL) -> URL {
+    /// The file a symbolic link chosen in the save panel points to. Writing replaces what is at the
+    /// path, which would turn the link into a separate file.
+    private static func resolvingLink(at fileURL: URL) -> URL {
         let isLink = (try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
         return isLink ? CanonicalFilePath(url: fileURL).url : fileURL.standardizedFileURL
     }
