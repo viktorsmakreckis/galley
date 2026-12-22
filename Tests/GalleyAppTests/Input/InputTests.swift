@@ -671,6 +671,7 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(
             emptyEnabled,
             [
+                .newFile,
                 .openFile,
                 .openFolder,
                 .openCommandPalette,

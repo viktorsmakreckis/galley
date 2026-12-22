@@ -1,0 +1,61 @@
+import Foundation
+import GalleyCore
+
+/// Why a document wasn't saved, in words for the person who tried.
+struct SaveFailure: LocalizedError, Equatable {
+    enum Reason: Equatable {
+        case changedOnDisk
+        case openInAnotherWorkspace
+        case unsupportedCharacter(String, encoding: String)
+        case other(String)
+    }
+
+    let fileName: String
+    let reason: Reason
+
+    init(fileName: String, reason: Reason) {
+        self.fileName = fileName
+        self.reason = reason
+    }
+
+    init(fileName: String, error: any Error) {
+        self.init(fileName: fileName, reason: Self.reason(for: error))
+    }
+
+    var errorDescription: String? {
+        "“\(fileName)” couldn’t be saved."
+    }
+
+    var recoverySuggestion: String? {
+        switch reason {
+        case .changedOnDisk:
+            return "Another app changed the file. Choose which version to keep in the bar above the text."
+        case .openInAnotherWorkspace:
+            return "That file is open in another workspace. Close it there first, or save under another name."
+        case .unsupportedCharacter(let character, let encoding):
+            return "The file uses the \(encoding) text encoding, which has no “\(character)”."
+        case .other(let explanation):
+            return "\(explanation). Your text is still in Galley."
+        }
+    }
+
+    private static func reason(for error: any Error) -> Reason {
+        switch error {
+        case let failure as SaveFailure:
+            return failure.reason
+        case GalleyEditorIOError.changedOnDisk:
+            return .changedOnDisk
+        case CoordinatedDocumentIOError.codecError(.unrepresentableScalar(let scalar, let encoding)):
+            return .unsupportedCharacter(Unicode.Scalar(scalar).map(String.init) ?? "?", encoding: encoding.displayName)
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),
+             CoordinatedDocumentIOError.posixError(_, let code, _):
+            return .other(String(cString: strerror(code)))
+        case CoordinatedDocumentIOError.fileNotFound:
+            return .other(String(cString: strerror(ENOENT)))
+        case CoordinatedDocumentIOError.coordinationFailed(_, let message):
+            return .other(message)
+        default:
+            return .other(error.localizedDescription)
+        }
+    }
+}

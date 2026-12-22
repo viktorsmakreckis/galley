@@ -122,10 +122,12 @@ public enum MainMenuBuilder {
         }
 
         appendSubmenu("File") { fileMenu in
+            fileMenu.addItem(makeCommandItem(.newFile))
             fileMenu.addItem(makeCommandItem(.openFile))
             fileMenu.addItem(makeCommandItem(.openFolder))
             fileMenu.addItem(.separator())
             fileMenu.addItem(makeCommandItem(.saveDocument))
+            fileMenu.addItem(makeCommandItem(.saveDocumentAs))
             fileMenu.addItem(.separator())
             fileMenu.addItem(makeCommandItem(.reloadFromDisk))
             fileMenu.addItem(makeCommandItem(.keepMyEdits))

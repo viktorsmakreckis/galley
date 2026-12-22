@@ -27,6 +27,12 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
+    /// Nobody is there to answer a question.
+    public var isUnattended: Bool {
+        smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
+            || workspaceRelaunchProbePath != nil || holdSeconds != nil
+    }
+
     public init(
         smokeExit: Bool = false,
         printLaunchMilliseconds: Bool = false,
@@ -348,6 +354,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             let alert = NSAlert(error: error)
             alert.beginSheetModal(for: window)
         }
+        if configuration.isUnattended {
+            controller.answerPromptsWithoutAsking()
+        }
         windowController = controller
 
         let coordinator = GalleyInputCoordinator(builtMainMenu: builtMainMenu)
@@ -356,6 +365,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         }
         coordinator.onOpenFolder = { [weak self] in
             self?.openFolder(nil)
+        }
+        coordinator.onCloseWindow = {
+            NSApplication.shared.terminate(nil)
         }
         coordinator.attach(to: controller)
         inputCoordinator = coordinator
@@ -541,6 +553,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             print("ready pid=\(getpid())")
             fflush(stdout)
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windowController?.prepareToQuit { mayQuit in
+            sender.reply(toApplicationShouldTerminate: mayQuit)
+        } ?? .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1210,9 +1228,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 let inMenu = coordinator.validateCommandViaResponderChain(commandId)
                 let inPalette = paletteRows?.isEnabled(commandId)
                 var expected = coordinator.registry.isEnabled(commandId, in: state)
-                if commandId == .saveDocument {
-                    expected = expected && !state.hasMarkedText && controller.activeFileURL != nil
-                }
                 if caretDependentCommands.contains(commandId) {
                     expected = expected && caretAllows.contains(commandId)
                 }

@@ -23,7 +23,9 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
     @objc public func openQuickSwitcher(_ sender: Any?) {}
     @objc public func openCommandPalette(_ sender: Any?) {}
     @objc public func followLink(_ sender: Any?) {}
+    @objc public func newFile(_ sender: Any?) {}
     @objc public func saveDocument(_ sender: Any?) {}
+    @objc public func saveDocumentAs(_ sender: Any?) {}
     @objc public func copyMarkdown(_ sender: Any?) {}
     @objc public func copyRenderedRichText(_ sender: Any?) {}
     @objc public func copyPathAndHeadingReference(_ sender: Any?) {}
@@ -71,6 +73,8 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
     public var onOpenCommandPalette: (() -> Void)?
     public var onOpenFile: (() -> Void)?
     public var onOpenFolder: (() -> Void)?
+    /// Runs instead of closing the window when the user clicks its close button.
+    public var onCloseWindow: (() -> Void)?
 
     nonisolated(unsafe) private var keyDownMonitor: Any?
 
@@ -174,7 +178,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             fileURL: controller.activeFileURL,
             worktreeRootURL: controller.workspaceRootURL,
             fallbackTitle: controller.fallbackDocumentTitle,
-            hasActiveDocument: Self.hasActiveDocument(in: controller)
+            hasActiveDocument: controller.activeWorkspace != nil
         )
     }
 
@@ -191,7 +195,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         }
         return CommandRuntimeState(
             focusContext: focusContext,
-            hasActiveDocument: Self.hasActiveDocument(in: controller),
+            hasActiveDocument: controller.activeWorkspace != nil,
             hasConflict: controller.hasDocumentConflict,
             hasMarkedText: controller.editorController.textView.hasMarkedText(),
             openWorkspaceCount: controller.workspaces.count
@@ -199,17 +203,15 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
     }
 
     public func validateCommand(_ commandId: CommandId) -> Bool {
-        let state = currentRuntimeState()
-        guard registry.isEnabled(commandId, in: state) else {
-            return false
+        registry.isEnabled(commandId, in: currentRuntimeState())
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let onCloseWindow else {
+            return true
         }
-        if commandId == .saveDocument {
-            guard let controller = windowController else {
-                return false
-            }
-            return !state.hasMarkedText && controller.activeFileURL != nil
-        }
-        return true
+        onCloseWindow()
+        return false
     }
 
     public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -313,11 +315,25 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         onOpenCommandPalette?()
     }
 
+    @objc public func newFile(_ sender: Any?) {
+        guard validateCommand(.newFile) else {
+            return
+        }
+        windowController?.newFile(sender)
+    }
+
     @objc public func saveDocument(_ sender: Any?) {
         guard validateCommand(.saveDocument) else {
             return
         }
         windowController?.saveDocument(sender)
+    }
+
+    @objc public func saveDocumentAs(_ sender: Any?) {
+        guard validateCommand(.saveDocumentAs) else {
+            return
+        }
+        windowController?.saveDocumentAs(sender)
     }
 
     @objc public func toggleOutline(_ sender: Any?) {
@@ -625,15 +641,5 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             return menuValidator.validateMenuItem(item)
         }
         return true
-    }
-
-    private static func hasActiveDocument(in controller: MainWindowController) -> Bool {
-        guard let workspace = controller.activeWorkspace else {
-            return false
-        }
-        if controller.activeFileURL != nil {
-            return true
-        }
-        return workspace.kind == .scratch
     }
 }

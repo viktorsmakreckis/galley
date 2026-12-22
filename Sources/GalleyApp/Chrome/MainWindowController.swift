@@ -530,19 +530,6 @@ internal final class ChromeRootView: NSView {
     }
 }
 
-public enum UnsavedChangesChoice: Sendable, Equatable {
-    case save
-    case discard
-    case cancel
-}
-
-/// `fileName` is `nil` for text that was never saved to a file. Don't answer that with `.save`.
-public typealias UnsavedChangesPrompt = @MainActor (
-    _ controller: MainWindowController,
-    _ fileName: String?,
-    _ completion: @escaping (UnsavedChangesChoice) -> Void
-) -> Void
-
 @MainActor
 public final class MainWindowController: NSWindowController, NSSplitViewDelegate, NSUserInterfaceValidations {
     public static let defaultWindowRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -571,7 +558,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public var openExternalURL: (URL) -> Bool = { url in
         NSWorkspace.shared.urlForApplication(toOpen: url) != nil && NSWorkspace.shared.open(url)
     }
-    public var askAboutUnsavedChanges: UnsavedChangesPrompt = MainWindowController.showUnsavedChangesSheet
+    public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
+    public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -629,6 +617,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     internal let chromeRootView: ChromeRootView
+    private(set) lazy var fileLifecycle = FileLifecycleCoordinator(controller: self)
 
     private var unusedPlaceholderStack: WarmWorkspaceStack?
     private var mountedWorkspaceId: WorkspaceID?
@@ -799,6 +788,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         chromeMode: EditorChromeMode? = .technicalIDE
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
+        let previous = activeWorkspace
         let placeholder = takeReusablePlaceholderIfAvailable()
         do {
             let outcome = try workspaceCoordinator.openDirectoryWorkspace(
@@ -812,6 +802,12 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 self?.mountWorkspace(session, stack: stack)
             }
             syncCursorAndStatusFromActiveSession()
+            closeIfEmptyUntitled(previous)
+            if outcome.wasExisting, let initialFileURL,
+               outcome.session.activeFileURL.map(CanonicalFilePath.init(url:)) != CanonicalFilePath(url: initialFileURL)
+            {
+                try openFile(at: initialFileURL)
+            }
             return outcome.session
         } catch {
             restorePlaceholderIfEmpty()
@@ -825,6 +821,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         chromeMode: EditorChromeMode? = .monospaceWriter
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
+        let previous = activeWorkspace
         let placeholder = takeReusablePlaceholderIfAvailable()
         do {
             let outcome = try workspaceCoordinator.openStandaloneFileWorkspace(
@@ -837,6 +834,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 self?.mountWorkspace(session, stack: stack)
             }
             syncCursorAndStatusFromActiveSession()
+            closeIfEmptyUntitled(previous)
             return outcome.session
         } catch {
             restorePlaceholderIfEmpty()
@@ -907,41 +905,25 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
         }
 
-        guard isDocumentDirty else {
-            try loadNow()
-            return
-        }
-        if activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
+        if isDocumentDirty, activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
             onOpened()
             return
         }
-        askAboutUnsavedChanges(self, activeFileURL?.lastPathComponent) { [weak self, editorController] choice in
-            Task { @MainActor in
-                do {
-                    switch choice {
-                    case .save:
-                        guard !editorController.textView.hasMarkedText() else {
-                            return
-                        }
-                        _ = try await editorController.saveDocument()
-                        guard let self, session === self.activeWorkspace else {
-                            return
-                        }
-                        try self.loadAfterAskingAboutUnsavedEdits(
-                            fileURL,
-                            relativePath: relativePath,
-                            visitTimestamp: visitTimestamp,
-                            onOpened: onOpened
-                        )
-                    case .discard:
-                        try loadNow()
-                    case .cancel:
-                        break
-                    }
-                } catch {
-                    self?.onError?(error)
-                }
+        // The first attempt throws to the caller. After a question there is no caller left.
+        var failure: (any Error)?
+        var isWaiting = false
+        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+            do {
+                try loadNow()
+            } catch where isWaiting {
+                self?.onError?(error)
+            } catch {
+                failure = error
             }
+        }
+        isWaiting = true
+        if let failure {
+            throw failure
         }
     }
 
@@ -997,41 +979,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             )
         }
         jumpToSymbol(symbol)
-    }
-
-    private static func showUnsavedChangesSheet(
-        in controller: MainWindowController,
-        fileName: String?,
-        completion: @escaping (UnsavedChangesChoice) -> Void
-    ) {
-        guard let window = controller.window, window.attachedSheet == nil else {
-            completion(.cancel)
-            return
-        }
-        let alert = NSAlert()
-        let discard: NSButton
-        let choices: [UnsavedChangesChoice]
-        if let fileName {
-            alert.messageText = "Do you want to save the changes you made to “\(fileName)”?"
-            alert.informativeText = "Your changes will be lost if you don’t save them."
-            alert.addButton(withTitle: "Save")
-            alert.addButton(withTitle: "Cancel")
-            discard = alert.addButton(withTitle: "Don’t Save")
-            choices = [.save, .cancel, .discard]
-        } else {
-            alert.messageText = "Do you want to discard this text?"
-            alert.informativeText = "It was never saved to a file. Opening another file replaces it."
-            alert.addButton(withTitle: "Cancel")
-            discard = alert.addButton(withTitle: "Discard")
-            choices = [.cancel, .discard]
-        }
-        discard.hasDestructiveAction = true
-        discard.keyEquivalent = "d"
-        discard.keyEquivalentModifierMask = .command
-        alert.beginSheetModal(for: window) { response in
-            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-            completion(choices.indices.contains(index) ? choices[index] : .cancel)
-        }
     }
 
     @discardableResult
@@ -1333,8 +1280,55 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         appearanceController.setPreference(.dark)
     }
 
+    @objc public func newFile(_ sender: Any?) {
+        guard !fileLifecycle.isAsking else {
+            return
+        }
+        panelCoordinator.dismissActivePanel(restoreFocus: false)
+        let previous = activeWorkspace
+        let session = openScratchDocument(text: "")
+        session.untitledSaveFolder = previous?.workspaceRootURL ?? previous?.untitledSaveFolder
+        closeIfEmptyUntitled(previous)
+    }
+
     @objc public func saveDocument(_ sender: Any?) {
-        editorController.saveDocumentAction(sender)
+        if let activeWorkspace {
+            fileLifecycle.save(activeWorkspace)
+        }
+    }
+
+    @objc public func saveDocumentAs(_ sender: Any?) {
+        if let activeWorkspace {
+            fileLifecycle.saveAs(activeWorkspace)
+        }
+    }
+
+    /// Follows a document to the file it was just saved to.
+    func documentWasSaved(_ session: WorkspaceSession, to fileURL: URL, findsItsPlace: Bool) {
+        guard workspaceCoordinator.workspace(for: session.id) === session else {
+            return
+        }
+        syncActiveSessionChromeState()
+        let wasActive = session === activeWorkspace
+        let owner = workspaceCoordinator.rebind(session, to: fileURL, findsItsPlace: findsItsPlace)
+        panelCoordinator.invalidateSearchIndex(for: owner.id)
+        if owner !== session, workspaceCoordinator.workspace(for: session.id) == nil {
+            panelCoordinator.removeWorkspaceState(for: session.id)
+        }
+        if wasActive, let stack = owner.warmStack {
+            mountWorkspace(owner, stack: stack)
+        }
+    }
+
+    /// Discards unsaved edits and never opens a sheet.
+    public func answerPromptsWithoutAsking() {
+        askAboutUnsavedChanges = { _, _, answer in answer(.discard) }
+        askWhereToSave = { _, _, answer in answer(nil) }
+    }
+
+    /// `NSApplicationDelegate.applicationShouldTerminate` for the documents in this window.
+    public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        fileLifecycle.prepareToQuit(reply: reply)
     }
 
     @objc public func selectWorkspace1(_ sender: Any?) {
@@ -1390,10 +1384,15 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     @objc public func closeWorkspace(_ sender: Any?) {
-        do {
-            _ = try closeActiveWorkspace()
-        } catch {
-            onError?(error)
+        guard let session = activeWorkspace else {
+            return
+        }
+        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+            do {
+                _ = try self?.closeWorkspace(id: session.id)
+            } catch {
+                self?.onError?(error)
+            }
         }
     }
 
@@ -1469,8 +1468,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             (item as? NSMenuItem)?.state = (appearanceController.preference == .dark) ? .on : .off
             return !panelCoordinator.isPaletteActive
         }
-        if action == #selector(saveDocument(_:)) {
-            return !editorController.textView.hasMarkedText() && activeFileURL != nil
+        if action == #selector(newFile(_:)) {
+            return !panelCoordinator.isPaletteActive
+        }
+        if action == #selector(saveDocument(_:)) || action == #selector(saveDocumentAs(_:)) {
+            return !editorController.textView.hasMarkedText() && activeWorkspace != nil
         }
         if action == #selector(previousWorkspace(_:)) || action == #selector(nextWorkspace(_:)) {
             return workspaces.count >= 2
@@ -1574,13 +1576,28 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return nil
         }
         unusedPlaceholderStack = nil
-        if scratchDirty {
-            mountedWorkspaceId = workspaceCoordinator.adoptAsScratchWorkspace(placeholder).id
-            syncActiveSessionChromeState()
-            return nil
-        }
         unbindActiveEditor()
         return placeholder
+    }
+
+    /// Typing in the empty editor makes it an untitled document, so everything that works on a
+    /// document works on that text too.
+    private func adoptPlaceholderAsUntitledDocument() {
+        guard workspaces.isEmpty, let placeholder = unusedPlaceholderStack else {
+            return
+        }
+        unusedPlaceholderStack = nil
+        mountedWorkspaceId = workspaceCoordinator.adoptAsScratchWorkspace(placeholder, chromeMode: layoutState.mode).id
+        syncActiveSessionChromeState()
+        routeSaveRequests(of: editorController)
+    }
+
+    /// An untitled document without text makes way for whatever opens next.
+    private func closeIfEmptyUntitled(_ session: WorkspaceSession?) {
+        guard let session, session !== activeWorkspace, session.kind == .scratch, session.holdsNoText else {
+            return
+        }
+        _ = try? closeWorkspace(id: session.id)
     }
 
     private func restorePlaceholderIfEmpty() {
@@ -1893,8 +1910,15 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         editorController.onSyncStateChange = nil
         editorController.onSaveError = nil
+        editorController.onSaveRequested = nil
         editorController.onReloadError = nil
         editorController.textView.onFollowLink = nil
+    }
+
+    private func routeSaveRequests(of editor: GalleyEditorController) {
+        editor.onSaveRequested = mountedWorkspaceId == nil ? nil : { [weak self] in
+            self?.saveDocument(nil)
+        }
     }
 
     private func bindActiveEditor(_ editor: GalleyEditorController) {
@@ -1913,6 +1937,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             }
             self.onError?(error)
         }
+
+        routeSaveRequests(of: editor)
 
         editor.onReloadError = { [weak self, weak editor] error in
             guard let self, editor === self.editorController else {
@@ -2034,8 +2060,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func handleTextStorageDidProcessEditing() {
         let storage = editorController.textView.galleyTextStorage
+        // An editor that leaves the warm cache is taken apart and then emptied. That is no edit.
+        let isTakenApart = storage.delegate == nil
         guard storage.editedMask.contains(.editedCharacters),
-              editorController.syncPhase != .refreshingAttributes
+              editorController.syncPhase != .refreshingAttributes,
+              !isTakenApart
         else {
             return
         }
@@ -2045,11 +2074,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return
         }
 
+        adoptPlaceholderAsUntitledDocument()
         if activeFileURL == nil {
             let undoManager = editorController.undoManager(for: editorController.textView)
-            scratchDirty = (undoManager?.isUndoing == true) ? (undoManager?.canUndo ?? false) : true
-            activeWorkspace?.scratchDirty = scratchDirty
-            syncChromeModels(refreshDirtyWindow: true)
+            let isBackAtStart = undoManager?.isUndoing == true && undoManager?.canUndo != true
+            setScratchDirty(!isBackAtStart)
         }
 
         let byteCount = editorController.documentState.engine.buffer.byteCount
@@ -2068,12 +2097,18 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         guard activeFileURL == nil else {
             return
         }
-        let canUndo = editorController.undoManager(for: editorController.textView)?.canUndo ?? false
-        if scratchDirty != canUndo {
-            scratchDirty = canUndo
-            activeWorkspace?.scratchDirty = scratchDirty
-            syncChromeModels(refreshDirtyWindow: true)
+        setScratchDirty(editorController.undoManager(for: editorController.textView)?.canUndo ?? false)
+    }
+
+    /// Text that was typed and deleted again leaves nothing to lose.
+    private func setScratchDirty(_ isEdited: Bool) {
+        let isDirty = isEdited && editorController.textView.galleyTextStorage.length > 0
+        guard scratchDirty != isDirty else {
+            return
         }
+        scratchDirty = isDirty
+        activeWorkspace?.scratchDirty = isDirty
+        syncChromeModels(refreshDirtyWindow: true)
     }
 
     private func scheduleDebouncedMetadataRefresh() {

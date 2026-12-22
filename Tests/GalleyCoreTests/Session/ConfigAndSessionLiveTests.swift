@@ -140,7 +140,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         {
           "openQuickSwitcher": "Cmd+Shift+P",
           "openCommandPalette": "Cmd+T",
-          "saveDocument": "Cmd+Shift+S",
+          "saveDocument": "Cmd+Opt+S",
           "toggleOutline": "Cmd+L",
           "toggleViewMode": "Cmd+Opt+M",
           "copyMarkdown": "Cmd+Opt+C",
@@ -163,7 +163,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(registry.descriptor(for: .openQuickSwitcher).defaultChord, chord("Cmd+T"))
         XCTAssertEqual(registry.effectiveChord(for: .openCommandPalette), chord("Cmd+T"))
         XCTAssertEqual(registry.descriptor(for: .openCommandPalette).defaultChord, chord("Cmd+Shift+P"))
-        XCTAssertEqual(registry.effectiveChord(for: .saveDocument), chord("Cmd+Shift+S"))
+        XCTAssertEqual(registry.effectiveChord(for: .saveDocument), chord("Cmd+Opt+S"))
         XCTAssertEqual(registry.effectiveChord(for: .toggleOutline), chord("Cmd+L"))
         XCTAssertEqual(registry.effectiveChord(for: .toggleViewMode), chord("Cmd+Opt+M"))
         XCTAssertEqual(registry.effectiveChord(for: .copyMarkdown), chord("Cmd+Opt+C"))
@@ -188,7 +188,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
 
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Shift+P"))?.id, .openQuickSwitcher)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+T"))?.id, .openCommandPalette)
-        XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Shift+S"))?.id, .saveDocument)
+        XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+S"))?.id, .saveDocument)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+L"))?.id, .toggleOutline)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+M"))?.id, .toggleViewMode)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+C"))?.id, .copyMarkdown)
@@ -204,6 +204,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(
             Set(registry.enabledCommands(in: .emptyWorkspace).map(\.id)),
             [
+                .newFile,
                 .openFolder,
                 .openFile,
                 .openCommandPalette,

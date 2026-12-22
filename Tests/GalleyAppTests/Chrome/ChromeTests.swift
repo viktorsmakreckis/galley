@@ -759,7 +759,7 @@ final class ChromeTests: XCTestCase {
 
         XCTAssertTrue(controller.validateUserInterfaceItem(toggleModeItem))
         XCTAssertTrue(controller.validateUserInterfaceItem(toggleOutlineItem))
-        XCTAssertFalse(controller.validateUserInterfaceItem(saveItem))
+        XCTAssertTrue(controller.validateUserInterfaceItem(saveItem))
 
         let dir = try makeTempDirectory()
         let file = dir.appendingPathComponent("backed.md")

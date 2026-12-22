@@ -377,7 +377,7 @@ final class PanelsTests: XCTestCase {
             coordinator: coordinator,
             expectedFocus: .emptyWorkspace
         )
-        XCTAssertEqual(emptySnapshot.enabledCount, 6)
+        XCTAssertEqual(emptySnapshot.enabledCount, 7)
         XCTAssertFalse(controller.validateUserInterfaceItem(try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .toggleViewMode))))
         XCTAssertFalse(controller.validateUserInterfaceItem(try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: .toggleOutline))))
         XCTAssertEqual(emptySnapshot.row(for: .openQuickSwitcher)?.disabledReason, "Disabled · empty workspace")
@@ -986,8 +986,8 @@ final class PanelsTests: XCTestCase {
         _ = controller.openScratchDocument(text: "# Scratch\n", title: "Scratch", chromeMode: .technicalIDE)
         panelCoordinator.presentCommandPalette()
         let scratchSnap = panelCoordinator.commandPalettePanel.validationSnapshot
-        XCTAssertFalse(scratchSnap.isEnabled(.saveDocument))
-        XCTAssertEqual(scratchSnap.row(for: .saveDocument)?.disabledReason, "Disabled · unsaved buffer")
+        XCTAssertTrue(scratchSnap.isEnabled(.saveDocument))
+        XCTAssertEqual(scratchSnap.row(for: .saveDocument)?.subtitle, "Choose where to save this document")
         XCTAssertFalse(scratchSnap.isEnabled(.nextWorkspace))
         XCTAssertEqual(scratchSnap.row(for: .nextWorkspace)?.disabledReason, "Disabled · requires 2 workspaces")
         panelCoordinator.dismissActivePanel(restoreFocus: true)
