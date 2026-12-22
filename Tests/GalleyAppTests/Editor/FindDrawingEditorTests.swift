@@ -149,7 +149,11 @@ final class FindDrawingEditorTests: XCTestCase {
                         XCTAssertGreaterThan(after.contrast, 4.5, name)
                         XCTAssertEqual(after.columns.lowerBound, before.columns.lowerBound, accuracy: 1, name)
                         XCTAssertEqual(after.columns.upperBound, before.columns.upperBound, accuracy: 1, name)
-                        XCTAssertLessThan(highlighted.rowsWithoutGround(in: box), 5, "\(name): only a line through or under the text")
+                        let lines = highlighted.rowsWithoutGround(in: box)
+                        XCTAssertLessThan(lines, 5, "\(name): nothing but a line through or under the text")
+                        if ["strikethrough", "completed task", "link"].contains(place) {
+                            XCTAssertGreaterThan(lines, 0, "\(name): the line is kept")
+                        }
                     }
                 }
             }

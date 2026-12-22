@@ -488,6 +488,14 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         let wholeText = NSRange(location: 0, length: text.length)
         text.addAttributes([.foregroundColor: color, .underlineColor: color], range: wholeText)
         text.removeAttribute(.backgroundColor, range: wholeText)
+        var struckThrough: [(range: NSRange, xHeight: CGFloat)] = []
+        text.enumerateAttributes(in: wholeText) { attributes, range, _ in
+            if attributes[.strikethroughStyle] != nil, let font = attributes[.font] as? NSFont {
+                struckThrough.append((range, font.xHeight))
+            }
+        }
+        // Core Text draws this line too, but not on every version of macOS.
+        text.removeAttribute(.strikethroughStyle, range: wholeText)
         // Tab stops are measured from the edge of the page, not from where the line starts.
         let ctLine = CTTypesetterCreateLineWithOffset(
             CTTypesetterCreateWithAttributedString(text),
@@ -500,14 +508,11 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         drawCTLine(ctLine, at: baseline, in: context)
 
-        text.enumerateAttribute(.strikethroughStyle, in: wholeText) { style, range, _ in
-            guard style != nil, let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else {
-                return
-            }
+        context.setFillColor(color.cgColor)
+        for (range, xHeight) in struckThrough {
             let start = CTLineGetOffsetForStringIndex(ctLine, range.location, nil)
             let end = CTLineGetOffsetForStringIndex(ctLine, NSMaxRange(range), nil)
-            context.setFillColor(color.cgColor)
-            context.fill(CGRect(x: baseline.x + start, y: baseline.y - font.xHeight / 2 - 0.5, width: end - start, height: 1))
+            context.fill(CGRect(x: baseline.x + start, y: baseline.y - xHeight / 2 - 0.5, width: end - start, height: 1))
         }
     }
 
