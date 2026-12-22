@@ -210,7 +210,13 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.linkColor = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x58A6FF)
         self.gutterMarkerColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x6E7681)
         self.gutterMarkerActiveColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0x9AA5B4)
-        self.activeSpanBackgroundColor = ChromePalette.adaptiveColor(light: 0xE8F1FC, dark: 0x263042)
+        // Translucent, because text backgrounds are painted over the selection highlight.
+        self.activeSpanBackgroundColor = ChromePalette.adaptiveColor(
+            light: 0x3F8AE6,
+            lightAlpha: 0.12,
+            dark: 0x6690D6,
+            darkAlpha: 0.2
+        )
         self.revealedDelimiterColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x8B949E)
         self.fencedCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1C2029)
         self.fencedCodeBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
@@ -556,15 +562,25 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         return style.copy() as! NSParagraphStyle
     }
 
-    public func listParagraphStyle(depth: Int, blockquoteDepth: Int = 0) -> NSParagraphStyle {
+    /// A marker shown as raw text hangs left of the item's text, so the text keeps its column.
+    public func listParagraphStyle(
+        depth: Int,
+        blockquoteDepth: Int = 0,
+        revealedMarkerColumns: Int = 0
+    ) -> NSParagraphStyle {
         let clampedDepth = max(1, depth)
         let clampedQuote = max(0, blockquoteDepth)
-        if clampedQuote < listParagraphStyles.count, clampedDepth <= listParagraphStyles[clampedQuote].count {
+        if revealedMarkerColumns <= 0,
+           clampedQuote < listParagraphStyles.count,
+           clampedDepth <= listParagraphStyles[clampedQuote].count
+        {
             return listParagraphStyles[clampedQuote][clampedDepth - 1]
         }
         let style = NSMutableParagraphStyle()
-        let indent = CGFloat(clampedQuote) * blockquoteIndent + CGFloat(clampedDepth) * listIndentStep
-        style.firstLineHeadIndent = indent
+        let quoteX = CGFloat(clampedQuote) * blockquoteIndent
+        let indent = quoteX + CGFloat(clampedDepth) * listIndentStep
+        let markerWidth = CGFloat(max(0, revealedMarkerColumns)) * listMarkerCharAdvance
+        style.firstLineHeadIndent = max(quoteX, indent - markerWidth)
         style.headIndent = indent
         style.lineHeightMultiple = bodyParagraphStyle.lineHeightMultiple
         style.minimumLineHeight = bodyParagraphStyle.minimumLineHeight

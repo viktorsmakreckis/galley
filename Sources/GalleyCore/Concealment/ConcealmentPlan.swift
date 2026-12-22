@@ -461,6 +461,7 @@ private struct PlanBuilder {
     private let selection: UTF16Range?
     private let chromeMode: EditorChromeMode
     private let fencedChromeStyle: FencedCodeChromeStyle
+    private let unfinishedItems: [UnfinishedListItem]
     private let blockSymbols = BlockSymbols.shared
     private let inlineSymbols = InlineSymbols.shared
 
@@ -487,10 +488,12 @@ private struct PlanBuilder {
         self.selection = selection
         self.chromeMode = chromeMode
         self.fencedChromeStyle = FencedCodeChromeStyle(chromeMode: chromeMode)
+        self.unfinishedItems = UnfinishedListItem.all(in: engine, selection: selection)
     }
 
     mutating func build() -> ConcealmentPlan {
         walkSyntax()
+        unfinishedItems.forEach { emitUnfinishedItem($0) }
         return finalize()
     }
 
@@ -813,15 +816,19 @@ private struct PlanBuilder {
         guard let headingLevel = level else {
             return
         }
+        let underlineRow = underlineNode.map { Int(ts_node_start_point($0).row) }
+        let isHeading = !unfinishedItems.contains { $0.line.rawValue == underlineRow }
 
         if let paragraph = paragraphNode {
-            let pStart = Int(ts_node_start_byte(paragraph))
-            let pEnd = trimTrailingLineBreak(startByte: pStart, endByte: Int(ts_node_end_byte(paragraph)))
-            emitClippedSemanticSpan(
-                startByte: pStart,
-                endByte: pEnd,
-                kind: .heading(level: headingLevel)
-            )
+            if isHeading {
+                let pStart = Int(ts_node_start_byte(paragraph))
+                let pEnd = trimTrailingLineBreak(startByte: pStart, endByte: Int(ts_node_end_byte(paragraph)))
+                emitClippedSemanticSpan(
+                    startByte: pStart,
+                    endByte: pEnd,
+                    kind: .heading(level: headingLevel)
+                )
+            }
 
             let pChildCount = ts_node_named_child_count(paragraph)
             for idx in 0..<pChildCount {
@@ -835,7 +842,7 @@ private struct PlanBuilder {
             }
         }
 
-        if let underline = underlineNode {
+        if isHeading, let underline = underlineNode {
             let uStart = Int(ts_node_start_byte(underline))
             let uEnd = trimTrailingLineBreak(startByte: uStart, endByte: Int(ts_node_end_byte(underline)))
             emitClippedSemanticSpan(
@@ -1120,8 +1127,8 @@ private struct PlanBuilder {
             )
         }
 
-        let depth = listNestingDepth(for: node)
         let line = DocumentLineIndex(ts_node_start_point(marker).row)
+        let depth = unfinishedItems.lazy.compactMap { $0.depths[line] }.first ?? listNestingDepth(for: node)
 
         let isMarkerRevealed: Bool
         var contentFloorByte = prefixEnd
@@ -1270,6 +1277,45 @@ private struct PlanBuilder {
                 contentRange: contentUTF16,
                 isMarkerRevealed: isMarkerRevealed,
                 hasTaskCheckbox: taskMarkerNode != nil
+            )
+        )
+    }
+
+    private mutating func emitUnfinishedItem(_ item: UnfinishedListItem) {
+        guard !listItems.contains(where: { $0.line == item.line }),
+              mapper.intersectsViewport(startByte: item.prefixRange.lowerBound, endByte: item.prefixRange.upperBound),
+              let marker = mapper.utf16Range(forByteStart: item.markerRange.lowerBound, end: item.markerRange.upperBound),
+              let prefix = mapper.utf16Range(forByteStart: item.prefixRange.lowerBound, end: item.prefixRange.upperBound)
+        else {
+            return
+        }
+        let isRevealed = !item.markerKind.isUnordered || isSelectionActive(for: prefix)
+        if item.markerKind.isUnordered {
+            emitBlockDelimiter(
+                rawRange: item.prefixRange,
+                kind: .listMarker,
+                role: .delimiterRun,
+                ownerNodeRange: prefix,
+                isActive: isRevealed
+            )
+        } else {
+            emitClippedSemanticSpan(
+                startByte: item.markerRange.lowerBound,
+                endByte: item.markerRange.upperBound,
+                kind: .orderedListMarker
+            )
+        }
+        listItems.append(
+            ListItemDescriptor(
+                line: item.line,
+                depth: item.depths[item.line] ?? 1,
+                markerKind: item.markerKind,
+                fullRange: prefix,
+                markerRange: marker,
+                prefixRange: prefix,
+                contentRange: UTF16Range(emptyAt: prefix.upperBound),
+                isMarkerRevealed: isRevealed,
+                hasTaskCheckbox: false
             )
         )
     }

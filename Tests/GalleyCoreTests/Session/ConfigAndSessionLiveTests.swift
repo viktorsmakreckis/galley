@@ -141,7 +141,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
           "openQuickSwitcher": "Cmd+Shift+P",
           "openCommandPalette": "Cmd+T",
           "saveDocument": "Cmd+Opt+S",
-          "toggleOutline": "Cmd+L",
+          "toggleOutline": "Cmd+U",
           "toggleViewMode": "Cmd+Opt+M",
           "copyMarkdown": "Cmd+Opt+C",
           "reloadFromDisk": "Cmd+R",
@@ -164,7 +164,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(registry.effectiveChord(for: .openCommandPalette), chord("Cmd+T"))
         XCTAssertEqual(registry.descriptor(for: .openCommandPalette).defaultChord, chord("Cmd+Shift+P"))
         XCTAssertEqual(registry.effectiveChord(for: .saveDocument), chord("Cmd+Opt+S"))
-        XCTAssertEqual(registry.effectiveChord(for: .toggleOutline), chord("Cmd+L"))
+        XCTAssertEqual(registry.effectiveChord(for: .toggleOutline), chord("Cmd+U"))
         XCTAssertEqual(registry.effectiveChord(for: .toggleViewMode), chord("Cmd+Opt+M"))
         XCTAssertEqual(registry.effectiveChord(for: .copyMarkdown), chord("Cmd+Opt+C"))
         XCTAssertEqual(registry.effectiveChord(for: .reloadFromDisk), chord("Cmd+R"))
@@ -189,7 +189,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Shift+P"))?.id, .openQuickSwitcher)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+T"))?.id, .openCommandPalette)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+S"))?.id, .saveDocument)
-        XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+L"))?.id, .toggleOutline)
+        XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+U"))?.id, .toggleOutline)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+M"))?.id, .toggleViewMode)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+Opt+C"))?.id, .copyMarkdown)
         XCTAssertEqual(registry.descriptor(forChord: chord("Cmd+R"))?.id, .reloadFromDisk)
@@ -219,7 +219,13 @@ final class ConfigAndSessionLiveTests: XCTestCase {
                 .followLink,
                 .copyMarkdown,
                 .copyRenderedRichText,
-                .copyPathAndHeadingReference
+                .copyPathAndHeadingReference,
+                .toggleBold,
+                .toggleItalic,
+                .toggleStrikethrough,
+                .toggleInlineCode,
+                .insertLink,
+                .toggleTaskCheckbox
             ])
         )
         XCTAssertEqual(
@@ -270,7 +276,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
 
         let mixedKeymapJSON = """
         {
-          "openQuickSwitcher": "Cmd+K",
+          "openQuickSwitcher": "Cmd+U",
           "reloadFromDisk": "Cmd+R",
           "closeWorkspace": null,
           "selectWorkspace1": "Opt+3",
@@ -296,7 +302,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
         XCTAssertEqual(mixedResult.source, .loadedFile(processedEntries: 18, appliedOverrides: 3))
         assertInjectiveRegistry(mixedResult.registry)
 
-        XCTAssertEqual(mixedResult.registry.effectiveChord(for: .openQuickSwitcher), chord("Cmd+K"))
+        XCTAssertEqual(mixedResult.registry.effectiveChord(for: .openQuickSwitcher), chord("Cmd+U"))
         XCTAssertEqual(mixedResult.registry.effectiveChord(for: .reloadFromDisk), chord("Cmd+R"))
         XCTAssertNil(mixedResult.registry.effectiveChord(for: .closeWorkspace))
 

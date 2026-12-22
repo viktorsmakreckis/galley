@@ -22,6 +22,7 @@ public final class GalleyTextView: NSTextView {
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
+    internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
 
     internal let documentState: EditorDocumentState
     private let atomicNavigator: GalleyAtomicNavigator
@@ -325,6 +326,13 @@ public final class GalleyTextView: NSTextView {
             return isEditorClipboardActive() && !hasMarkedText()
         case #selector(followLink(_:)):
             return isEditorClipboardActive() && !hasMarkedText() && linkAtCaret != nil
+        case #selector(toggleBold(_:)),
+             #selector(toggleItalic(_:)),
+             #selector(toggleStrikethrough(_:)),
+             #selector(toggleInlineCode(_:)),
+             #selector(insertLink(_:)),
+             #selector(toggleTaskCheckbox(_:)):
+            return canFormat
         case #selector(NSText.cut(_:)),
              #selector(NSText.paste(_:)):
             if hasMarkedText() {
@@ -347,7 +355,7 @@ public final class GalleyTextView: NSTextView {
         }
     }
 
-    private func isEditorClipboardActive(context: ClipboardDocumentContext? = nil) -> Bool {
+    func isEditorClipboardActive(context: ClipboardDocumentContext? = nil) -> Bool {
         guard resolvedFocusContext() == .editor else {
             return false
         }

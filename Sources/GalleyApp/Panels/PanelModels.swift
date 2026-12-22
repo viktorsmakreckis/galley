@@ -368,7 +368,7 @@ public struct CommandPaletteRowModel: Sendable, Equatable {
             return "File"
         case .navigation:
             return "Workspace"
-        case .clipboard:
+        case .clipboard, .editing:
             return "Editor"
         case .view:
             return "Workspace"

@@ -640,6 +640,18 @@ public final class CommandPaletteValidationEngine {
                 return livePathReferencePreview
             }
             return "Copy repo-relative path and active heading anchor"
+        case .toggleBold:
+            return "Turn ** on or off for the selection or at the caret"
+        case .toggleItalic:
+            return "Turn * on or off for the selection or at the caret"
+        case .toggleStrikethrough:
+            return "Turn ~~ on or off for the selection or at the caret"
+        case .toggleInlineCode:
+            return "Turn backticks on or off for the selection or at the caret"
+        case .insertLink:
+            return "Link the selection, to the copied URL if there is one"
+        case .toggleTaskCheckbox:
+            return "Check or uncheck the task, or make the line a task"
         case .toggleOutline:
             switch chromeMode {
             case .technicalIDE:

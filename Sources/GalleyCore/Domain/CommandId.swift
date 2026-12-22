@@ -8,6 +8,12 @@ public enum CommandId: String, Sendable, Equatable, Hashable, Codable, CaseItera
     case copyMarkdown
     case copyRenderedRichText
     case copyPathAndHeadingReference
+    case toggleBold
+    case toggleItalic
+    case toggleStrikethrough
+    case toggleInlineCode
+    case insertLink
+    case toggleTaskCheckbox
     case toggleOutline
     case toggleViewMode
     case setAppearanceSystem

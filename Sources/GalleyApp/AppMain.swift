@@ -1007,8 +1007,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
 
+        let editingCommands: Set<CommandId> = [
+            .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+        ]
         var markedCmdGuardsOK = enabledBeforeMark
             && imeBackedTextView.hasMarkedText()
+            && !editingCommands.contains(where: { coordinator.validateCommandViaResponderChain($0) })
             && !coordinator.validateCommandViaResponderChain(.copyMarkdown)
             && !coordinator.validateCommandViaResponderChain(.copyRenderedRichText)
             && !coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference)
@@ -1238,6 +1242,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 var expected = coordinator.registry.isEnabled(commandId, in: state)
                 if caretDependentCommands.contains(commandId) {
                     expected = expected && caretAllows.contains(commandId)
+                }
+                if editingCommands.contains(commandId) {
+                    expected = expectedContext == .editor
                 }
                 if inMenu == expected, inPalette == nil || inPalette == expected {
                     parityMatches += 1

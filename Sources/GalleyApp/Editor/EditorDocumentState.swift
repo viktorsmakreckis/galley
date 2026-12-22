@@ -47,6 +47,8 @@ public final class EditorDocumentState {
         }
     }
     public private(set) var activeSelection: UTF16Range?
+    /// The styles that shortcuts have turned on around the caret.
+    var openStyles = OpenStyles()
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
     public private(set) var currentPlan: ConcealmentPlan
     public var tableContainerWidth: CGFloat = 640 {
@@ -108,6 +110,7 @@ public final class EditorDocumentState {
         linkReferences = LinkReferenceDefinitionIndex(engine: engine)
         self.metadata = metadata
         activeSelection = .zero
+        openStyles = OpenStyles()
         viewportLineRange = Self.clampedLineRange(
             lower: 0,
             upper: Self.initialViewportLines,
@@ -206,6 +209,7 @@ public final class EditorDocumentState {
 
     public func updateSelection(_ selection: UTF16Range?) -> [NSRange] {
         let clampedSelection = clampSelection(selection)
+        openStyles.selectionChanged(to: clampedSelection ?? .zero)
         if clampedSelection == activeSelection {
             return []
         }
@@ -242,6 +246,11 @@ public final class EditorDocumentState {
             for span in newRevealed where !oldRevealed.contains(span) {
                 dirtyUTF16Ranges.append(span.ownerNodeRange)
             }
+        }
+
+        let (oldShaped, newShaped) = (engine.textShapedByCaret(at: oldSelection), engine.textShapedByCaret(at: clampedSelection))
+        if oldShaped != newShaped {
+            dirtyUTF16Ranges += [oldShaped, newShaped].compactMap { $0 }
         }
 
         let oldActiveLine = oldSelection.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
@@ -312,6 +321,8 @@ public final class EditorDocumentState {
         else {
             return []
         }
+        openStyles.textChanged(in: safeOldRange, to: replacement)
+        let shapedByOldCaret = engine.textShapedByCaret(at: activeSelection)
 
         if let editLine = engine.bridge.lineIndex(for: safeOldRange.lowerBound)?.rawValue,
            editLine < viewportLineRange.lowerBound.rawValue || editLine > viewportLineRange.upperBound.rawValue
@@ -359,6 +370,10 @@ public final class EditorDocumentState {
 
         let deltaUTF16 = replacement.utf16.count - safeOldRange.length
         var extraDirtyRanges: [UTF16Range] = []
+        // The caret has left for the place of the edit. An edit in the item itself does not change its look.
+        if let shifted = shapedByOldCaret.flatMap({ shift($0, past: safeOldRange, delta: deltaUTF16) }) {
+            extraDirtyRanges.append(shifted)
+        }
 
         for changedBlock in editResult.changedBlockRanges {
             if let changedUTF16 = engine.bridge.utf16Range(for: changedBlock.byteRange, in: engine.buffer),

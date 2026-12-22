@@ -1,0 +1,806 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+@MainActor
+final class MarkdownEditingEditorTests: XCTestCase {
+    private enum Action: CustomStringConvertible {
+        case key(EditorHarness.Key)
+        case command(CommandId)
+
+        @MainActor
+        func run(in editor: EditorHarness) {
+            switch self {
+            case .key(let key):
+                editor.press(key)
+            case .command(let command):
+                editor.run(command)
+            }
+        }
+
+        var description: String {
+            switch self {
+            case .key(let key):
+                "\(key)"
+            case .command(let command):
+                command.rawValue
+            }
+        }
+    }
+
+    private static let edits: [(action: Action, before: String, after: String)] = [
+        (.key(.enter), "- one¦\n", "- one\n- ¦\n"),
+        (.key(.enter), "9. one ¦two\n", "9. one \n10. ¦two\n"),
+        (.key(.enter), "- [x] one¦", "- [x] one\n- [ ] ¦"),
+        (.key(.enter), "> one\n> ¦\n", "> one\n¦\n"),
+        (.key(.enter), "- one\n- ¦", "- one\n¦"),
+        (.key(.enter), "- one ‹two› 👩‍👩‍👧\n", "- one \n- ¦👩‍👩‍👧\n"),
+        (.key(.tab), "- one\n- tw¦o\n", "- one\n  - tw¦o\n"),
+        (.key(.tab), "- one\n- t‹wo\n- thr›ee\n", "- one\n  - t‹wo\n  - thr›ee\n"),
+        (.key(.backtab), "- one\n  - t‹wo\n  - thr›ee\n", "- one\n- t‹wo\n- thr›ee\n"),
+        (.command(.toggleBold), "a ¦\n", "a **¦**\n"),
+        (.command(.toggleBold), "a ‹word› b\n", "a **‹word›** b\n"),
+        (.command(.toggleBold), "a **‹word›**\n", "a ‹word›\n"),
+        (.command(.toggleItalic), "a ‹né 👍› b\n", "a *‹né 👍›* b\n"),
+        (.command(.toggleStrikethrough), "a ‹word› b\n", "a ~~‹word›~~ b\n"),
+        (.command(.toggleInlineCode), "a ‹word› b\n", "a `‹word›` b\n"),
+        (.command(.insertLink), "a ‹word› b\n", "a [word](¦) b\n"),
+        (.command(.toggleTaskCheckbox), "- [ ] on¦e\n", "- [x] on¦e\n"),
+        (.command(.toggleTaskCheckbox), "on¦e\n", "- [ ] on¦e\n")
+    ]
+
+    private func makeEditor(_ marked: String) -> EditorHarness {
+        let editor = EditorHarness("")
+        editor.textView.pasteboard = NSPasteboard.withUniqueName()
+        editor.marked = marked
+        return editor
+    }
+
+    func testEachActionIsOneUndoStepThatRestoresTheSelection() {
+        for (action, before, after) in Self.edits {
+            let editor = makeEditor(before)
+            let undoManager = editor.textView.undoManager!
+            action.run(in: editor)
+            XCTAssertEqual(editor.marked, after, "\(action)")
+            XCTAssertEqual(editor.controller.documentState.engine.buffer.fullString(), editor.text, "\(action)")
+
+            for _ in 0..<2 {
+                editor.select(NSRange(location: 0, length: 0))
+                editor.undo()
+                XCTAssertEqual(editor.marked, before, "undo \(action)")
+                XCTAssertFalse(undoManager.canUndo, "\(action) is one step")
+                editor.select(NSRange(location: 0, length: 0))
+                editor.redo()
+                XCTAssertEqual(editor.marked, after, "redo \(action)")
+                XCTAssertFalse(undoManager.canRedo, "\(action)")
+            }
+            XCTAssertEqual(editor.textView.willSwitchToNSLayoutManagerCount, 0)
+            XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
+        }
+    }
+
+    func testTypingAroundAnActionStaysOutOfItsUndoStep() {
+        for (action, start, _) in Self.edits {
+            let editor = makeEditor(start)
+            var states = [editor.marked]
+            editor.type("a")
+            editor.type("b")
+            states.append(editor.marked)
+            action.run(in: editor)
+            states.append(editor.marked)
+            editor.type("c")
+            editor.type("d")
+            states.append(editor.marked)
+
+            XCTAssertEqual(Set(states).count, 4, "\(action)")
+            // Cmd+B at the end of bold text only moves the caret, so there is nothing to undo.
+            let texts = states.map(Self.text).reduce(into: [String]()) { texts, text in
+                if texts.last != text {
+                    texts.append(text)
+                }
+            }
+            for text in texts.dropLast().reversed() {
+                editor.undo()
+                XCTAssertEqual(editor.text, text, "\(action)")
+            }
+            XCTAssertFalse(editor.textView.undoManager!.canUndo, "\(action)")
+            for text in texts.dropFirst() {
+                editor.redo()
+                XCTAssertEqual(editor.text, text, "\(action)")
+            }
+        }
+    }
+
+    func testPressingTheShortcutAgainEndsTheStyle() {
+        let steps: [(steps: [Any], expected: String)] = [
+            ([CommandId.toggleBold, "solid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
+            ([CommandId.toggleItalic, "solid", CommandId.toggleItalic, " plan"], "*solid* plan¦"),
+            ([CommandId.toggleStrikethrough, "solid", CommandId.toggleStrikethrough, " plan"], "~~solid~~ plan¦"),
+            ([CommandId.toggleInlineCode, "solid", CommandId.toggleInlineCode, " plan"], "`solid` plan¦"),
+            ([CommandId.toggleBold, "solid ", CommandId.toggleBold, "plan"], "**solid** plan¦"),
+            ([CommandId.toggleBold, "so", CommandId.toggleBold, CommandId.toggleBold, "lid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
+            ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleItalic, " b", CommandId.toggleBold, " c"], "***a* b** c¦"),
+            ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleBold, " b", CommandId.toggleItalic, " c"], "***a** b* c¦"),
+            ([CommandId.toggleBold, "a ", CommandId.toggleItalic, "b ", CommandId.toggleItalic, "c", CommandId.toggleBold, " d"], "**a *b* c** d¦"),
+            ([CommandId.toggleBold, "solid ", CommandId.toggleItalic, "plan"], "**solid *plan¦***"),
+            ([CommandId.toggleStrikethrough, "solid ", CommandId.toggleItalic, "plan"], "~~solid *plan¦*~~")
+        ]
+        let editor = makeEditor("¦")
+        for (before, after) in [("", "\n\nNext\n"), ("We need a ", ""), ("We need a ", "."), ("(", ")"), ("We need a ", " now\n"), ("- ", "")] {
+            for (steps, expected) in steps {
+                editor.marked = "\(before)¦\(after)"
+                for step in steps {
+                    if let command = step as? CommandId {
+                        editor.run(command)
+                    } else {
+                        editor.type(step as! String)
+                    }
+                }
+                XCTAssertEqual(editor.marked, before + expected + after)
+            }
+        }
+    }
+
+    func testAStyleEndsWhateverItsTextLooksLike() {
+        let cases: [(start: String, command: CommandId, text: String, rest: String, expected: String)] = [
+            ("请点击¦", .toggleBold, "“确定”", "按钮。", "请点击**“确定”**按钮。¦"),
+            ("report¦", .toggleBold, ".md", " file", "report**.md** file¦"),
+            ("item¦ left", .toggleItalic, "(s)", ",", "item*(s)*,¦ left"),
+            ("¦**Name**: x", .toggleBold, "Full", " ", "**Full** ¦**Name**: x"),
+            ("from $5 ¦ to $7", .toggleInlineCode, "a", ",", "from $5 `a`,¦ to $7"),
+            ("- ¦", .toggleStrikethrough, "-ish", "x", "- ~~-ish~~x¦")
+        ]
+        for (start, command, text, rest, expected) in cases {
+            let editor = makeEditor(start)
+            editor.run(command)
+            text.forEach { editor.type(String($0)) }
+            editor.run(command)
+            rest.forEach { editor.type(String($0)) }
+            XCTAssertEqual(editor.marked, expected)
+        }
+
+        let editor = makeEditor("请点击¦按钮")
+        editor.run(.toggleBold)
+        editor.compose("“que")
+        editor.compose("“确")
+        editor.type("“确定”")
+        editor.run(.toggleBold)
+        XCTAssertEqual(editor.marked, "请点击**“确定”**¦按钮")
+    }
+
+    /// The styles that are on must be in the text at all times.
+    private func rememberedStyles(in editor: EditorHarness) -> [String] {
+        let text = editor.text as NSString
+        return editor.controller.documentState.openStyles.pairs.map { pair in
+            text.substring(with: NSRange(pair.opening)) + "…" + text.substring(with: NSRange(pair.closing))
+        }
+    }
+
+    /// Undo and redo may forget a style, but never keep one whose delimiters are gone.
+    func testUndoAndRedoLeaveNoWrongStyleOn() {
+        let editor = makeEditor("report¦ x")
+        editor.run(.toggleBold)
+        editor.type(".md")
+        editor.run(.toggleItalic)
+        editor.type("(s)")
+        XCTAssertEqual(rememberedStyles(in: editor), ["**…**", "*…*"])
+        let states = [
+            ("report**.md*(s)*** x", [["**…**", "*…*"], ["**…**"], []]),
+            ("report**.md**** x", [["**…**", "*…*"], ["**…**"], []]),
+            ("report**.md** x", [["**…**"], []]),
+            ("report**** x", [["**…**"], []]),
+            ("report x", [[]])
+        ]
+        for _ in 0..<2 {
+            for (text, remembered) in states.dropFirst() {
+                editor.undo()
+                XCTAssertEqual(editor.text, text)
+                XCTAssertTrue(remembered.contains(rememberedStyles(in: editor)), "\(rememberedStyles(in: editor)) after undo to \(text)")
+            }
+            XCTAssertFalse(editor.textView.undoManager!.canUndo)
+            for (text, remembered) in states.dropLast().reversed() {
+                editor.redo()
+                XCTAssertEqual(editor.text, text)
+                XCTAssertTrue(remembered.contains(rememberedStyles(in: editor)), "\(rememberedStyles(in: editor)) after redo to \(text)")
+            }
+        }
+    }
+
+    func testAStyleIsForgottenOnceTheCaretOrTheDocumentIsElsewhere() {
+        let editor = makeEditor("report¦ x")
+        func start() {
+            editor.marked = "report¦ x"
+            editor.run(.toggleBold)
+            editor.type(".md")
+            XCTAssertEqual(rememberedStyles(in: editor), ["**…**"])
+        }
+        start()
+        let caret = editor.textView.selectedRange()
+        editor.select(NSRange(location: 0, length: 0))
+        editor.select(caret)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+
+        start()
+        editor.controller.loadDocument(text: editor.text, stabilize: true)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+
+        start()
+        editor.press(.enter)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+    }
+
+    func testAStyleStartsInsideExistingStyledTextBeforePunctuation() {
+        let editor = makeEditor("This is **very important¦**.")
+        editor.type(" ")
+        editor.run(.toggleItalic)
+        editor.type("now")
+        XCTAssertEqual(editor.marked, "This is **very important *now¦***.")
+    }
+
+    func testEndingAStyleIsNotAnEdit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("galley-editing-\(UUID().uuidString).md")
+        try Data("a **solid**\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let editor = makeEditor("¦")
+        try editor.controller.loadFile(at: url)
+        editor.controller.stopWatching()
+        editor.select(NSRange(location: 9, length: 0))
+        let undoManager = editor.textView.undoManager!
+        for expected in ["a **solid**¦\n", "a **solid¦**\n", "a **solid**¦\n"] {
+            editor.run(.toggleBold)
+            XCTAssertEqual(editor.marked, expected)
+            XCTAssertFalse(undoManager.canUndo)
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+        }
+
+        editor.type(" plan")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a **solid**\n")
+        XCTAssertFalse(undoManager.canUndo)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+    }
+
+    func testTypingBeforeAndAfterTheEndOfAStyleAreSeparateUndoSteps() {
+        let editor = makeEditor("a **¦**\n")
+        editor.type("solid")
+        editor.run(.toggleBold)
+        editor.type(" plan")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a **solid**\n")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a ****\n")
+    }
+
+    func testDelimitersHideOnceTypingGoesOnAfterTheStyle() {
+        let editor = makeEditor("a **solid¦**\n")
+        let closing = NSRange(location: 9, length: 2)
+        editor.run(.toggleBold)
+        XCTAssertGreaterThan(editor.controller.concealedWidth(for: closing), 3)
+        editor.type(" plan")
+        XCTAssertLessThan(editor.controller.concealedWidth(for: closing), 1)
+    }
+
+    private static func text(_ marked: String) -> String {
+        marked.filter { !"¦‹›".contains($0) }
+    }
+
+    func testKeysDuringCompositionOnlyCommitIt() {
+        for key in [EditorHarness.Key.enter, .tab, .backtab] {
+            let editor = makeEditor("- one\n  - two ¦\n")
+            editor.compose("にほん")
+            editor.press(key)
+            XCTAssertEqual(editor.marked, "- one\n  - two にほん¦\n", "\(key)")
+            XCTAssertFalse(editor.textView.hasMarkedText(), "\(key)")
+
+            editor.press(key)
+            XCTAssertNotEqual(editor.marked, "- one\n  - two にほん¦\n", "\(key) works again")
+        }
+    }
+
+    func testKeysTellTheInputMethodThatTheCompositionIsOver() throws {
+        final class InputContext: NSTextInputContext {
+            nonisolated(unsafe) static var discards = 0
+            override func discardMarkedText() {
+                Self.discards += 1
+                super.discardMarkedText()
+            }
+        }
+        for key in [EditorHarness.Key.enter, .tab, .backtab] {
+            let editor = makeEditor("- one\n  - two ¦\n")
+            object_setClass(try XCTUnwrap(editor.textView.inputContext), InputContext.self)
+            InputContext.discards = 0
+            editor.compose("にほん")
+            XCTAssertEqual(InputContext.discards, 0, "\(key)")
+            editor.press(key)
+            XCTAssertEqual(InputContext.discards, 1, "\(key)")
+        }
+    }
+
+    func testCommandsDuringCompositionDoNothing() {
+        for command in Self.commands {
+            let editor = makeEditor("- [ ] one ¦\n")
+            editor.compose("にほん")
+            editor.run(command)
+            XCTAssertEqual(editor.marked, "- [ ] one にほん¦\n", "\(command)")
+            XCTAssertTrue(editor.textView.hasMarkedText(), "\(command)")
+            editor.textView.unmarkText()
+            editor.run(command)
+            XCTAssertNotEqual(editor.marked, "- [ ] one にほん¦\n", "\(command) works again")
+        }
+    }
+
+    private static let commands: [CommandId] = [
+        .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+    ]
+
+    func testKeysKeepTheirNormalMeaningOutsideLists() {
+        for (key, before, after) in [
+            (EditorHarness.Key.enter, "one¦", "one\n¦"),
+            (.enter, "¦", "\n¦"),
+            (.enter, "```\n- a¦\n```\n", "```\n- a\n¦\n```\n"),
+            (.enter, "---\ntags:\n- a¦\n---\n", "---\ntags:\n- a\n¦\n---\n"),
+            (.tab, "one¦", "one\t¦"),
+            (.tab, "¦", "\t¦"),
+            (.tab, "‹one›\ntwo", "\t¦\ntwo"),
+            (.tab, "```\n- a¦\n```\n", "```\n- a\t¦\n```\n"),
+            (.backtab, "  one¦", "  one¦")
+        ] {
+            let editor = makeEditor(before)
+            editor.press(key)
+            XCTAssertEqual(editor.marked, after, "\(key) in \(before.debugDescription)")
+            XCTAssertTrue(editor.window.firstResponder === editor.textView, "\(key)")
+        }
+    }
+
+    func testTabAndShiftTabDoNothingAtTheirLimit() {
+        for (key, text) in [(EditorHarness.Key.tab, "- one\n    - tw¦o\n"), (.backtab, "- on¦e\n")] {
+            let editor = makeEditor(text)
+            editor.press(key)
+            XCTAssertEqual(editor.marked, text, "\(key)")
+            XCTAssertFalse(editor.textView.undoManager!.canUndo, "\(key)")
+        }
+    }
+
+    func testCommandLDoesWhatAClickOnTheCheckboxDoes() {
+        let source = [
+            "- [ ] open **bold**", "- [x] done", "  - [X] nested upper", "    1. [ ] deep ordered",
+            "1. [ ] ordered", "2) [x] paren", "> - [ ] quoted", "> 1. [x] quoted ordered", "* [ ] star 👩‍👩‍👧", "+ [ ] plus e\u{301}"
+        ]
+        let text = "Top\n\n" + source.joined(separator: "\n") + "\n"
+        for line in source {
+            let clicked = makeEditor("¦" + text)
+            clicked.click(clicked.checkboxCenter(onLineOf: line)!)
+            XCTAssertNotEqual(clicked.text, text, line)
+
+            let toggled = makeEditor("¦" + text)
+            toggled.select(NSRange(location: NSMaxRange(toggled.range(line)), length: 0))
+            toggled.run(.toggleTaskCheckbox)
+            XCTAssertEqual(toggled.text, clicked.text, line)
+        }
+    }
+
+    func testATaskRightBelowABlockIsATask() throws {
+        let containers = [("", ""), ("", "> "), ("- a\n", "  "), ("1. a\n", "   "), ("> - a\n", ">   "), ("- a\n  - b\n", "    ")]
+        let blocks = [
+            ["```", "code", "```"], ["~~~", "code", "~~~"], ["```", "code", "```", ""],
+            ["", "    code"], ["    code"], ["", "    code", ""],
+            ["<div>x</div>", ""], ["<!-- x -->"]
+        ]
+        let editor = makeEditor("¦")
+        var clicks = 0
+        for (head, prefix) in containers {
+            for block in blocks {
+                for indent in ["", " "] {
+                    let above = head + block.map { prefix + $0 + "\n" }.joined() + prefix + indent
+                    let text = above + "- [ ] task\nlast\n"
+                    editor.marked = "¦" + text
+                    // Right below a fence in a quote or item the editor draws the plain `- [ ]`.
+                    if let checkbox = editor.checkboxCenter(onLineOf: "task") {
+                        clicks += 1
+                        editor.click(checkbox)
+                        XCTAssertEqual(editor.text, above + "- [x] task\nlast\n", "click")
+                    }
+
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.run(.toggleTaskCheckbox)
+                    XCTAssertEqual(editor.marked, above + "- [x] task¦\nlast\n")
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.press(.enter)
+                    XCTAssertEqual(editor.marked, above + "- [ ] task\n\(prefix)\(indent)- [ ] ¦\nlast\n")
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.press(.tab)
+                    XCTAssertFalse(editor.text.contains("\t"), text)
+                }
+            }
+        }
+        XCTAssertGreaterThan(clicks, 70)
+    }
+
+    func testInsertLinkReadsThePasteboardOnlyWhenItRuns() throws {
+        final class Provider: NSObject, NSPasteboardItemDataProvider {
+            nonisolated(unsafe) var reads = 0
+            func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+                reads += 1
+                item.setString("https://example.com/a", forType: type)
+            }
+        }
+        let provider = Provider()
+        let item = NSPasteboardItem()
+        item.setDataProvider(provider, forTypes: [.string])
+        let editor = makeEditor("a ‹word› b\n")
+        editor.textView.pasteboard.clearContents()
+        editor.textView.pasteboard.writeObjects([item])
+
+        let built = MainMenuBuilder.build(registry: .default)
+        let menuItem = try XCTUnwrap(built.menuItem(for: .insertLink))
+        XCTAssertTrue(editor.textView.validateUserInterfaceItem(menuItem))
+        editor.run(.toggleBold)
+        editor.undo()
+        XCTAssertEqual(provider.reads, 0)
+
+        editor.run(.insertLink)
+        XCTAssertEqual(provider.reads, 1)
+        XCTAssertEqual(editor.marked, "a [word](https://example.com/a)¦ b\n")
+    }
+
+    func testShiftArrowExtendsFromTheNewSelection() {
+        let editor = makeEditor("a ‹w›ord b\n")
+        editor.textView.moveRightAndModifySelection(nil)
+        editor.textView.moveRightAndModifySelection(nil)
+        XCTAssertEqual(editor.marked, "a ‹wor›d b\n")
+        editor.run(.toggleInlineCode)
+        XCTAssertEqual(editor.marked, "a `‹wor›`d b\n")
+        editor.textView.moveLeftAndModifySelection(nil)
+        XCTAssertEqual(editor.marked, "a ‹`wor›`d b\n")
+    }
+
+    func testSavedFilesKeepTheirLineEndings() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-editing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for ending in LineEnding.allCases {
+            let url = directory.appendingPathComponent("\(ending).md")
+            func written(_ text: String) -> String {
+                text.replacingOccurrences(of: "\n", with: ending.string)
+            }
+            let original = "- one\n\nplain\n"
+            try Data(written(original).utf8).write(to: url)
+
+            let editor = makeEditor("¦")
+            try editor.controller.loadFile(at: url)
+            editor.controller.stopWatching()
+            editor.select(NSRange(location: NSMaxRange(editor.range("one")), length: 0))
+            editor.press(.enter)
+            editor.type("two")
+            editor.press(.tab)
+            editor.select(NSRange(location: NSMaxRange(editor.range("plain")), length: 0))
+            editor.press(.enter)
+            editor.type("next")
+            editor.select(editor.range("next"))
+            editor.run(.toggleBold)
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true)
+            _ = try await editor.controller.saveDocument()
+            XCTAssertEqual(
+                try String(decoding: Data(contentsOf: url), as: UTF8.self),
+                written("- one\n  - two\n\nplain\n**next**\n"),
+                "\(ending)"
+            )
+
+            while editor.textView.undoManager!.canUndo {
+                editor.undo()
+            }
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true)
+            _ = try await editor.controller.saveDocument()
+            XCTAssertEqual(try String(decoding: Data(contentsOf: url), as: UTF8.self), written(original), "\(ending)")
+        }
+    }
+
+    func testUndoingEveryEditMakesTheFileCleanAgain() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("galley-editing-\(UUID().uuidString).md")
+        try Data("- one\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let editor = makeEditor("¦")
+        try editor.controller.loadFile(at: url)
+        editor.controller.stopWatching()
+        editor.select(NSRange(location: 5, length: 0))
+        for action in [Action.key(.enter), .key(.tab), .command(.toggleBold), .command(.toggleTaskCheckbox)] {
+            action.run(in: editor)
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true, "\(action)")
+        }
+        for _ in 0..<4 {
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true)
+            editor.undo()
+        }
+        XCTAssertEqual(editor.text, "- one\n")
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+    }
+
+    private static let scrolledActions: [Action] = [.key(.enter), .key(.tab), .key(.backtab)] + commands.map(Action.command)
+
+    private func makeLongList() -> EditorHarness {
+        makeEditor("¦Top\n\n" + (0..<300).map { "- one \($0) some words\n  - two \($0) and **bold** text\n" }.joined())
+    }
+
+    private func caretFrame(in editor: EditorHarness) -> CGRect {
+        editor.frame(at: editor.textView.selectedRange().location)
+    }
+
+    /// AppKit rounds the distance it scrolls to whole device pixels, so a line can end up half a pixel short.
+    private func assertCaretLineInView(_ editor: EditorHarness, _ message: String, line: UInt = #line) {
+        let caret = editor.textView.selectedRange().location
+        let isAtTheEnd = caret == editor.text.utf16.count
+        let frame = editor.frame(at: isAtTheEnd ? caret - 1 : caret)
+        let halfPixel = 0.5 / editor.window.backingScaleFactor
+        XCTAssertGreaterThan(frame.height, 0, message, line: line)
+        XCTAssertTrue(
+            editor.textView.visibleRect.insetBy(dx: 0, dy: -halfPixel - 0.001).contains(frame),
+            "\(message): \(frame) in \(editor.textView.visibleRect)",
+            line: line
+        )
+    }
+
+    func testActionsOnAVisibleLineDoNotScroll() {
+        for action in Self.scrolledActions {
+            let editor = makeLongList()
+            editor.textView.scrollRangeToVisible(editor.range("two 150 "))
+            editor.layout()
+            editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: editor.scrollY + 300))
+            editor.layout()
+            editor.select(NSRange(location: editor.range("two 150 ").location + 3, length: 0))
+            let scrollY = editor.scrollY
+            XCTAssertGreaterThan(scrollY, 1_000)
+            let text = editor.text
+
+            action.run(in: editor)
+            XCTAssertNotEqual(editor.text, text, "\(action)")
+            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "\(action)")
+            XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "\(action)")
+            editor.undo()
+            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "undo \(action)")
+            editor.redo()
+            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "redo \(action)")
+        }
+    }
+
+    func testActionsAndUndoBringTheCaretBackIntoView() {
+        for action in Self.scrolledActions {
+            let editor = makeLongList()
+            editor.select(NSRange(location: editor.range("two 150 ").location + 3, length: 0))
+            func scrollAway() {
+                editor.controller.scrollView.contentView.scroll(to: .zero)
+                editor.layout()
+                XCTAssertFalse(editor.textView.visibleRect.contains(caretFrame(in: editor)))
+            }
+            scrollAway()
+            action.run(in: editor)
+            XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "\(action)")
+            scrollAway()
+            editor.undo()
+            XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "undo \(action)")
+        }
+
+        let editor = makeLongList()
+        editor.select(NSRange(location: NSMaxRange(editor.range("two 150 and **bold")), length: 0))
+        let text = editor.text
+        editor.controller.scrollView.contentView.scroll(to: .zero)
+        editor.layout()
+        editor.run(.toggleBold)
+        XCTAssertEqual(editor.text, text)
+        XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "ending a style")
+    }
+
+    func testEnterAtTheBottomScrollsJustEnough() {
+        let editor = makeLongList()
+        editor.select(editor.range("two 150 "))
+        editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
+        editor.layout()
+        editor.select(NSRange(location: NSMaxRange(editor.range("two 150 and **bold** text")), length: 0))
+        for _ in 0..<5 {
+            let before = editor.scrollY
+            editor.type("x")
+            editor.press(.enter)
+            assertCaretLineInView(editor, "after Return")
+            XCTAssertLessThan(editor.scrollY - before, caretFrame(in: editor).height * 2.5)
+            XCTAssertGreaterThanOrEqual(editor.scrollY, before)
+        }
+    }
+
+    func testEnterAtTheEndOfTheFileKeepsTheCaretInView() {
+        // Each length puts the last line at another fraction of a pixel.
+        for count in 100..<110 {
+            let editor = makeEditor((0..<count).map { "- item \($0)\n" }.joined() + "- last¦")
+            editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
+            editor.layout()
+            for _ in 0..<5 {
+                editor.press(.enter)
+                assertCaretLineInView(editor, "after Return")
+                editor.type("more")
+                assertCaretLineInView(editor, "after typing")
+            }
+            XCTAssertTrue(editor.text.hasSuffix("- last\n- more\n- more\n- more\n- more\n- more"))
+        }
+    }
+
+    func testASelectionThatIsPartlyOnScreenDoesNotScroll() {
+        for (first, last, visible) in [(20, 200, 100), (20, 100, 100), (100, 200, 100), (90, 100, 100), (100, 110, 100)] {
+            for action in [Action.command(.toggleItalic), .key(.tab), .command(.toggleTaskCheckbox)] {
+                let editor = makeLongList()
+                let start = editor.range("one \(first) ").location
+                editor.select(NSRange(location: start, length: editor.range("one \(last) ").location - start))
+                editor.textView.scrollRangeToVisible(editor.range("two \(visible) "))
+                editor.layout()
+                editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: editor.frame(at: editor.range("one \(visible) ").location).minY - 300))
+                editor.layout()
+                let scrollY = editor.scrollY
+                let text = editor.text
+                action.run(in: editor)
+                XCTAssertNotEqual(editor.text, text)
+                XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "\(action) on \(first)-\(last)")
+                editor.undo()
+                XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01, "undo \(action) on \(first)-\(last)")
+            }
+        }
+    }
+
+    func testANewItemKeepsItsPlaceOnceTyped() {
+        let starts = [
+            "- two¦", "- two¦\n", "- two\n  - deep¦", "> - two¦\n", "* two¦\n\nnext\n", "1. two¦\n", "+ one\n+ two¦\n+ three\n"
+        ]
+        for start in starts {
+            for keys in [[EditorHarness.Key.enter], [.enter, .tab]] {
+                for mode in EditorChromeMode.allCases {
+                    let editor = makeEditor(start)
+                    editor.controller.setChromeMode(mode)
+                    let word = editor.range(editor.text.contains("deep") ? "deep" : "two")
+                    let above = editor.frame(at: word.location)
+                    keys.forEach(editor.press)
+                    let empty = editor.caretX
+                    XCTAssertEqual(editor.frame(at: word.location), above, "\(editor.marked) moved the item above")
+                    editor.type("x")
+                    XCTAssertEqual(empty, editor.frame(at: editor.textView.selectedRange().location - 1).minX, accuracy: 0.5, editor.marked)
+                }
+            }
+        }
+    }
+
+    func testAHeadingUnderlinedByOneDashShowsOnceTheCaretLeaves() {
+        let editor = makeEditor("- two\n  - ¦\n\nnext\n")
+        let asItem = editor.frame(at: 2).height
+        editor.select(editor.range("next"))
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+        editor.select(NSRange(location: 10, length: 0))
+        XCTAssertEqual(editor.frame(at: 2).height, asItem)
+    }
+
+    private static let filler = String(repeating: "text\n\n", count: 1_000)
+
+    func testTheCaretCanJumpFromOneEmptyItemToAnother() {
+        for filler in ["", Self.filler] {
+            let editor = makeEditor("- one\n  - ¦\n\n" + filler + "- two\n  - \n\nend")
+            let (one, two) = (editor.range("one").location, editor.range("two").location)
+            let first = editor.textView.selectedRange()
+            let second = NSRange(location: NSMaxRange(editor.range("two\n  - ")), length: 0)
+            let (asItem, asHeading) = (editor.frame(at: one).height, editor.frame(at: two).height)
+            XCTAssertGreaterThan(asHeading, asItem)
+            for _ in 0..<2 {
+                editor.select(second)
+                XCTAssertEqual(editor.frame(at: one).height, asHeading)
+                XCTAssertEqual(editor.frame(at: two).height, asItem)
+                editor.select(first)
+                XCTAssertEqual(editor.frame(at: one).height, asItem)
+                XCTAssertEqual(editor.frame(at: two).height, asHeading)
+            }
+        }
+    }
+
+    func testAnItemLeftAfterScrollingAwayTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
+        let asItem = editor.frame(at: 2).height
+        let end = NSRange(location: editor.text.utf16.count, length: 0)
+        editor.textView.scrollRangeToVisible(end)
+        editor.layout()
+        editor.layout()
+        XCTAssertGreaterThan(editor.controller.documentState.viewportLineRange.lowerBound.rawValue, 1)
+        editor.select(end)
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAnItemLeftByAFarEditTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
+        let asItem = editor.frame(at: 2).height
+        editor.textView.insertText("!", replacementRange: NSRange(location: editor.text.utf16.count, length: 0))
+        editor.finishEvent()
+        editor.layout()
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAnItemLeftByUndoFarAwayTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - \n\n" + Self.filler + "end¦")
+        let asHeading = editor.frame(at: 2).height
+        editor.type("!")
+        editor.select(NSRange(location: NSMaxRange(editor.range("- two\n  - ")), length: 0))
+        XCTAssertLessThan(editor.frame(at: 2).height, asHeading)
+        editor.undo()
+        XCTAssertEqual(editor.frame(at: 2).height, asHeading)
+    }
+
+    func testALongParagraphAboveTheItemChangesAsAWhole() {
+        let editor = makeEditor("- two\n" + String(repeating: "  more\n", count: 150) + "  - ¦\n\nend")
+        let asItem = editor.frame(at: 2).height
+        editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+        let last = (editor.text as NSString).range(of: "more", options: .backwards).location
+        XCTAssertGreaterThan(editor.frame(at: last).height, asItem)
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAnItemFarFromTheCaretTurnsIntoAHeadingAndBack() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
+        let asItem = editor.frame(at: 2).height
+        let caret = editor.textView.selectedRange()
+        editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+        editor.select(caret)
+        XCTAssertEqual(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAFarCaretJumpLeavesTheTextInBetweenAlone() {
+        let blocks = String(repeating: "## Section\n\n1. one\n2. two\n\n> quote\n\n", count: 400)
+        let editor = makeEditor("¦start\n\n" + blocks + "middle\n\n" + blocks + "end")
+        var redrawn: [NSRange] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: editor.textView.galleyTextStorage,
+            queue: nil
+        ) { [editor] _ in
+            MainActor.assumeIsolated { redrawn.append(editor.textView.galleyTextStorage.editedRange) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for word in ["middle", "end", "start"] {
+            editor.controller.setSelection(NSRange(location: editor.range(word).location, length: 0))
+            XCTAssertEqual(redrawn, [], word)
+        }
+    }
+
+    func testAnEmptyItemAtTheEndOfTheFileKeepsTheListInPlaceWhenTheCaretLeaves() {
+        let editor = makeEditor("intro\n\n- one\n  - two\n  - ¦")
+        let before = editor.frame(at: editor.range("two").location)
+        editor.select(NSRange(location: 0, length: 0))
+        editor.controller.setChromeMode(.monospaceWriter)
+        editor.controller.setChromeMode(.technicalIDE)
+        XCTAssertEqual(editor.frame(at: editor.range("two").location), before)
+    }
+
+    func testTheSelectionShowsThroughTheRevealedSpan() {
+        let editor = EditorHarness("a plain word")
+        editor.select(editor.range("plain"))
+        editor.run(.toggleBold)
+        let paragraph = editor.fragment(of: "plain").textElement as! NSTextParagraph
+        let background = paragraph.attributedString.attribute(.backgroundColor, at: 5, effectiveRange: nil) as? NSColor
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            XCTAssertLessThan(background!.resolvedColor(for: NSAppearance(named: name)!).alphaComponent, 0.5)
+        }
+    }
+
+    func testDelimitersShowAroundTheCaretAndHideAfterIt() {
+        for (command, delimiter) in [
+            (CommandId.toggleBold, "**"), (.toggleItalic, "*"), (.toggleStrikethrough, "~~"), (.toggleInlineCode, "`")
+        ] {
+            for mode in EditorChromeMode.allCases {
+                let editor = makeEditor("Some ‹word› here\n\nNext\n")
+                editor.controller.setChromeMode(mode)
+                let opening = NSRange(location: 5, length: delimiter.count)
+                let closing = NSRange(location: 9 + delimiter.count, length: delimiter.count)
+                editor.run(command)
+                XCTAssertGreaterThan(editor.controller.concealedWidth(for: opening), 3, "\(command)")
+                XCTAssertGreaterThan(editor.controller.concealedWidth(for: closing), 3, "\(command)")
+
+                editor.select(NSRange(location: editor.range("Next").location, length: 0))
+                XCTAssertLessThan(editor.controller.concealedWidth(for: opening), 1, "\(command)")
+                XCTAssertLessThan(editor.controller.concealedWidth(for: closing), 1, "\(command)")
+            }
+        }
+    }
+}

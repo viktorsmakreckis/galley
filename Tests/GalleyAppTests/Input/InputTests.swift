@@ -19,6 +19,12 @@ private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
     @objc func copyMarkdown(_ sender: Any?) { invokedSelectors.append("copyMarkdown:") }
     @objc func copyRenderedRichText(_ sender: Any?) { invokedSelectors.append("copyRenderedRichText:") }
     @objc func copyPathAndHeadingReference(_ sender: Any?) { invokedSelectors.append("copyPathAndHeadingReference:") }
+    @objc func toggleBold(_ sender: Any?) { invokedSelectors.append("toggleBold:") }
+    @objc func toggleItalic(_ sender: Any?) { invokedSelectors.append("toggleItalic:") }
+    @objc func toggleStrikethrough(_ sender: Any?) { invokedSelectors.append("toggleStrikethrough:") }
+    @objc func toggleInlineCode(_ sender: Any?) { invokedSelectors.append("toggleInlineCode:") }
+    @objc func insertLink(_ sender: Any?) { invokedSelectors.append("insertLink:") }
+    @objc func toggleTaskCheckbox(_ sender: Any?) { invokedSelectors.append("toggleTaskCheckbox:") }
     @objc func toggleOutline(_ sender: Any?) { invokedSelectors.append("toggleOutline:") }
     @objc func toggleViewMode(_ sender: Any?) { invokedSelectors.append("toggleViewMode:") }
     @objc func setAppearanceSystem(_ sender: Any?) { invokedSelectors.append("setAppearanceSystem:") }
@@ -407,6 +413,13 @@ final class InputTests: XCTestCase {
             ]
         )
 
+        let editMenu = try XCTUnwrap(built.mainMenu.items.first(where: { $0.submenu?.title == "Edit" })?.submenu)
+        let formatMenu = try XCTUnwrap(editMenu.items.first(where: { $0.title == "Format" })?.submenu)
+        XCTAssertEqual(
+            formatMenu.items.map(\.title),
+            ["Bold", "Italic", "Strikethrough", "Inline Code", "", "Insert Link", "Toggle Task Checkbox"]
+        )
+
         for descriptor in CommandRegistry.default.allDescriptors {
             let item = built.menuItem(for: descriptor.id)
             XCTAssertNotNil(item, "Missing menu item for \(descriptor.id)")
@@ -517,6 +530,12 @@ final class InputTests: XCTestCase {
             (.openFolder, "O", "O", [.command, .shift], 31),
             (.closeWorkspace, "w", "w", [.command], 13),
             (.followLink, "\r", "\r", [.command], 36),
+            (.toggleBold, "b", "b", [.command], 11),
+            (.toggleItalic, "i", "i", [.command], 34),
+            (.toggleStrikethrough, "X", "X", [.command, .shift], 7),
+            (.toggleInlineCode, "e", "e", [.command], 14),
+            (.insertLink, "k", "k", [.command], 40),
+            (.toggleTaskCheckbox, "l", "l", [.command], 37),
             (.reloadFromDisk, "r", "r", [.command], 15),
             (.keepMyEdits, "\u{007F}", "\u{007F}", [.command], 51),
             (.viewConflictDiff, "\u{F708}", "\u{F708}", [.command], 96)
@@ -841,6 +860,153 @@ final class InputTests: XCTestCase {
                     "selectWorkspace\(slot) with \(index) open workspaces"
                 )
             }
+        }
+    }
+
+    private static let editingCommands: [CommandId] = [
+        .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+    ]
+
+    func testEditingCommandsAreEnabledOnlyInTheEditorOfAnOpenDocument() throws {
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        func assertEnabled(_ expected: Bool, _ state: String) {
+            for command in Self.editingCommands {
+                XCTAssertEqual(coordinator.validateCommandViaResponderChain(command), expected, "\(command) \(state)")
+            }
+        }
+
+        assertEnabled(false, "without a document")
+        _ = controller.openScratchDocument(text: "", title: "Empty", chromeMode: .technicalIDE)
+        let textView = controller.editorController.textView
+        window.makeFirstResponder(textView)
+        assertEnabled(true, "in an empty document")
+
+        textView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        assertEnabled(false, "during composition")
+        textView.unmarkText()
+        assertEnabled(true, "after composition")
+
+        window.makeFirstResponder(controller.worktreeSidebarView.outlineView)
+        assertEnabled(false, "in the sidebar")
+        controller.setOutlineVisible(true)
+        window.makeFirstResponder(controller.documentSymbolsView.tableView)
+        assertEnabled(false, "in the outline")
+
+        window.makeFirstResponder(textView)
+        coordinator.focusContextOverride = .palette
+        assertEnabled(false, "behind a panel")
+        coordinator.focusContextOverride = nil
+        assertEnabled(true, "back in the editor")
+    }
+
+    func testEditingChordsEditTheDocumentAndYieldToTheUsersKeymap() throws {
+        let chords: [(command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, result: String)] = [
+            (.toggleBold, "b", [.command], "**word**\n"),
+            (.toggleItalic, "i", [.command], "*word*\n"),
+            (.toggleStrikethrough, "X", [.command, .shift], "~~word~~\n"),
+            (.toggleInlineCode, "e", [.command], "`word`\n"),
+            (.insertLink, "k", [.command], "[word]()\n"),
+            (.toggleTaskCheckbox, "l", [.command], "- [ ] word\n")
+        ]
+        func run(
+            _ registry: CommandRegistry,
+            _ body: (GalleyInputCoordinator, GalleyEditorController, (String, NSEvent.ModifierFlags) throws -> Bool) throws -> Void
+        ) throws {
+            let (controller, coordinator) = try makeWindowAndCoordinator(
+                builtMenu: MainMenuBuilder.build(registry: registry),
+                initialMode: .technicalIDE
+            )
+            _ = controller.openScratchDocument(text: "word\n", title: "Word", chromeMode: .technicalIDE)
+            let editor = controller.editorController
+            let window = try XCTUnwrap(controller.window)
+            editor.textView.pasteboard = makeIsolatedPasteboard()
+            window.makeFirstResponder(editor.textView)
+            editor.setSelection(NSRange(location: 0, length: 4))
+            try body(coordinator, editor) { characters, modifiers in
+                coordinator.dispatchKeyEvent(
+                    try self.makeKeyEvent(characters: characters, modifiers: modifiers, windowNumber: window.windowNumber)
+                )
+            }
+        }
+
+        for chord in chords {
+            try run(.default) { _, editor, press in
+                XCTAssertTrue(try press(chord.characters, chord.modifiers))
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, chord.result, "\(chord.command)")
+            }
+
+            let taken = try XCTUnwrap(CommandRegistry.default.effectiveChord(for: chord.command))
+            try run(CommandRegistry.default.applying(overrides: [.openQuickSwitcher: taken]).registry) { coordinator, editor, press in
+                var opened = 0
+                coordinator.onOpenQuickSwitcher = { opened += 1 }
+                XCTAssertTrue(try press(chord.characters, chord.modifiers))
+                XCTAssertEqual(opened, 1, "\(chord.command)")
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, "word\n", "\(chord.command)")
+            }
+
+            let moved = try KeyChord.parse("Cmd+Opt+J").get()
+            try run(CommandRegistry.default.applying(overrides: [chord.command: moved]).registry) { _, editor, press in
+                XCTAssertTrue(try press(chord.characters, chord.modifiers))
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, "word\n", "\(chord.command) old chord")
+                XCTAssertTrue(try press("j", [.command, .option]))
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, chord.result, "\(chord.command) new chord")
+            }
+        }
+    }
+
+    func testEveryRouteEndsAStyleTheSameWay() throws {
+        let styles: [(command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, delimiter: String)] = [
+            (.toggleBold, "b", [.command], "**"),
+            (.toggleItalic, "i", [.command], "*"),
+            (.toggleStrikethrough, "X", [.command, .shift], "~~"),
+            (.toggleInlineCode, "e", [.command], "`")
+        ]
+        typealias Style = (command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, delimiter: String)
+        let routes: [(name: String, run: (Style, MainWindowController, GalleyInputCoordinator) throws -> Bool)] = [
+            ("key", { style, controller, coordinator in
+                let window = try XCTUnwrap(controller.window)
+                return coordinator.dispatchKeyEvent(
+                    try self.makeKeyEvent(characters: style.characters, modifiers: style.modifiers, windowNumber: window.windowNumber)
+                )
+            }),
+            ("menu", { style, controller, coordinator in
+                let item = try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: style.command))
+                XCTAssertTrue(controller.editorController.textView.validateUserInterfaceItem(item))
+                return NSApp.sendAction(try XCTUnwrap(item.action), to: controller.editorController.textView, from: item)
+            }),
+            ("palette", { style, controller, _ in
+                controller.panelCoordinator.presentCommandPalette()
+                return controller.panelCoordinator.commandPalettePanel.activateCommand(style.command)
+            })
+        ]
+        for style in styles {
+            for route in routes {
+                let name = "\(style.command) from the \(route.name)"
+                let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+                let editor = controller.editorController
+                let text = "\(style.delimiter)word\(style.delimiter)"
+                _ = controller.openScratchDocument(text: text, title: "Word", chromeMode: .technicalIDE)
+                controller.window?.makeFirstResponder(editor.textView)
+                editor.setSelection(NSRange(location: text.utf16.count - style.delimiter.utf16.count, length: 0))
+                XCTAssertTrue(try route.run(style, controller, coordinator), name)
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, text, name)
+                XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: text.utf16.count, length: 0), name)
+            }
+        }
+    }
+
+    func testAnOpenPaletteKeepsCommandsFromTheEditor() {
+        let registry = CommandRegistry.default
+        let gate = GalleyPaletteCommandGate(registry: registry)
+        for command in CommandId.allCases where !registry.isEnabled(command, in: .palette) {
+            let action = Selector(registry.descriptor(for: command).selectorName)
+            XCTAssertTrue(gate.responds(to: action), "\(command)")
+            XCTAssertFalse(gate.validateUserInterfaceItem(NSMenuItem(title: "", action: action, keyEquivalent: "")), "\(command)")
         }
     }
 
