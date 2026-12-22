@@ -1153,6 +1153,11 @@ final class OraclesTests: XCTestCase {
         assertParity(label: "EditorConflict", expectedFocus: .editor)
         activeEditor.keepMyEdits()
 
+        activeEditor.find.open(showingReplace: true)
+        assertParity(label: "FindField", expectedFocus: .editor, countCore: false)
+        XCTAssertFalse(app.window.firstResponder === activeTextView, "the find field has the focus")
+        activeEditor.find.close()
+
         controller.setOutlineVisible(true)
         app.window.makeFirstResponder(controller.documentSymbolsView.tableView)
         assertParity(label: "Outline", expectedFocus: .outline)
@@ -1169,7 +1174,7 @@ final class OraclesTests: XCTestCase {
         activeTextView.unmarkText()
 
         XCTAssertEqual(coreParityMatches, 35)
-        XCTAssertEqual(totalFullParityChecks, CommandId.allCases.count * 6)
+        XCTAssertEqual(totalFullParityChecks, CommandId.allCases.count * 7)
 
         let imeWS = controller.openScratchDocument(text: "", title: "IME", chromeMode: .monospaceWriter)
         let imeTextView = controller.editorController.textView

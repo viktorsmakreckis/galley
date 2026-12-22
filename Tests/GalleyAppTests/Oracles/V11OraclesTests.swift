@@ -1,0 +1,502 @@
+import AppKit
+import GalleyCore
+import XCTest
+@testable import GalleyApp
+
+/// The v1.1 oracles of docs/v1.1/SPEC.md section 3, as far as only the assembled app can prove them.
+/// scripts/verify-oracles.sh lists which test proves which sentence.
+@MainActor
+final class V11OraclesTests: XCTestCase {
+    private func makeFolder(_ files: [String: String]) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-v11-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for (path, text) in files {
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        return folder
+    }
+
+    private func makeApp(
+        opening folder: URL,
+        file: String,
+        mode: EditorChromeMode = .technicalIDE,
+        appearanceController: AppearanceController = .shared
+    ) throws -> HostedOracleApp {
+        let app = try HostedOracleApp(initialMode: mode, appearanceController: appearanceController)
+        addTeardownBlock { @MainActor in app.tearDown() }
+        _ = try app.controller.openWorkspace(
+            at: folder,
+            initialFileURL: folder.appendingPathComponent(file),
+            chromeMode: mode
+        )
+        app.window.makeFirstResponder(app.controller.editorController.textView)
+        app.refreshLayout()
+        return app
+    }
+
+    // MARK: 1. Chrome and copy
+
+    func testOracle1NoScreenShowsLeftoverCopy() throws {
+        let folder = try makeFolder([
+            "README.md": "# Readme\n\n## Usage\n\nText.\n",
+            "docs/guide.md": "# Guide\n",
+            "docs/other.md": "# Other\n"
+        ])
+        let leftovers = [
+            "TextKit 2", "⌘T Quick Switcher", "⇧⌘P Command Palette", "Focus:", "RESPONDER-VALIDATED",
+            "NSUserInterfaceValidations", "Stage DP", "Core DP", "Unvisited", "★"
+        ]
+        let paths = try String(contentsOf: OracleFixturePaths.resolve().navPaths35kURL, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let app = try makeApp(opening: folder, file: "README.md", mode: mode)
+            let panels = app.controller.panelCoordinator
+            app.controller.setOutlineVisible(true)
+            try app.press("f", [.command, .option])
+
+            func check(_ window: NSWindow, _ screen: String) throws -> [String] {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                let copy = visibleCopy(in: try XCTUnwrap(window.contentView))
+                for leftover in leftovers {
+                    XCTAssertEqual(copy.filter { $0.contains(leftover) }, [], "\(mode) \(screen): \(leftover)")
+                }
+                return copy
+            }
+
+            let main = try check(app.window, "main window")
+            XCTAssertTrue(main.contains("Readme"), "the outline is on screen: \(main)")
+            if mode == .monospaceWriter {
+                let outline = visibleCopy(in: app.controller.floatingOutlinePopoverView)
+                XCTAssertEqual(outline.filter { $0.contains("⌘") || $0.contains("⇧") || $0.contains("\\") }, [])
+            }
+
+            try app.controller.openFile(atRelativePath: "docs/guide.md")
+            try app.controller.openFile(atRelativePath: "README.md")
+            panels.presentQuickSwitcher()
+            _ = try check(panels.quickSwitcherPanel.window, "Quick Switcher")
+            _ = panels.quickSwitcherPanel.updateQuery("docs")
+            let found = try check(panels.quickSwitcherPanel.window, "Quick Switcher with a query")
+            XCTAssertEqual(found.filter { $0.contains("just now") || $0.contains("ago") }.count, 1, "only guide.md was visited: \(found)")
+
+            panels.presentQuickSwitcher(overrideIndex: FuzzyIndex(paths: paths))
+            let large = try check(panels.quickSwitcherPanel.window, "Quick Switcher with 35,000 files")
+            XCTAssertEqual(large.filter { $0.wholeMatch(of: /\d+\.\d\d ms · 35k/) != nil }.count, 1, "\(large)")
+
+            panels.presentCommandPalette()
+            let palette = try check(panels.commandPalettePanel.window, "Command Palette")
+            XCTAssertEqual(palette.filter { $0 == "↑↓ Navigate   ↵ Run   ⎋ Dismiss" }.count, 1, "\(palette)")
+        }
+    }
+
+    /// Text a person or VoiceOver can read, without hidden views and without the document itself.
+    private func visibleCopy(in view: NSView) -> [String] {
+        guard !view.isHidden, !(view is NSTextView) else {
+            return []
+        }
+        if let table = view as? NSTableView {
+            for row in 0..<table.numberOfRows {
+                _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+            }
+        }
+        let shown: Set<String?> = [
+            (view as? NSTextField)?.stringValue,
+            (view as? NSTextField)?.placeholderString,
+            (view as? NSButton)?.title,
+            (view as? PanelBadgePillView)?.displayText,
+            view.toolTip,
+            view.accessibilityLabel(),
+            view.accessibilityTitle(),
+            view.accessibilityHelp(),
+            view.accessibilityValue() as? String
+        ]
+        return shown.compactMap { $0 }.filter { !$0.isEmpty } + view.subviews.flatMap(visibleCopy)
+    }
+
+    // MARK: 2. Appearance
+
+    func testOracle2SwitchingLiveLooksLikeStartingInThatAppearance() throws {
+        let previous = NSApp.appearance
+        addTeardownBlock { @MainActor in NSApp.appearance = previous }
+        let suite = "com.galley.tests.v11.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let markdown = """
+        ---
+        title: Appearance
+        ---
+
+        # Heading with `code`
+
+        Prose with **bold**, *italic*, ~~struck~~ and [a link](https://example.com).
+
+        - [ ] open task
+        - [x] done task
+
+        > Quote
+
+        ---
+
+        | Key | Value |
+        | --- | --- |
+        | one | two |
+
+        ```swift
+        let fence = true
+        ```
+        """
+        let folder = try makeFolder(["README.md": markdown, "docs/guide.md": "# Guide\n"])
+
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            func start(_ preference: AppearancePreference) throws -> HostedOracleApp {
+                let appearance = AppearanceController(userDefaults: defaults)
+                appearance.setPreference(preference)
+                let app = try makeApp(opening: folder, file: "README.md", mode: mode, appearanceController: appearance)
+                try showEverything(in: app, conflictingWith: markdown + "\nChanged on disk.\n")
+                return app
+            }
+
+            let light = try look(of: start(.light))
+            let dark = try look(of: start(.dark))
+            let system = try look(of: start(.system))
+            for (name, lightWindow) in light {
+                let darkWindow = try XCTUnwrap(dark[name])
+                XCTAssertGreaterThan(lightWindow.differingPixels(from: darkWindow), 50_000, "\(mode) \(name) looks the same in Light and Dark")
+            }
+
+            let app = try start(.light)
+            for (command, expected) in [
+                (CommandId.setAppearanceDark, dark),
+                (.setAppearanceLight, light),
+                (.setAppearanceDark, dark),
+                (.setAppearanceSystem, system)
+            ] {
+                let item = try XCTUnwrap(app.coordinator.builtMainMenu.menuItem(for: command))
+                XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: app.coordinator, from: item))
+                let actual = try look(of: app)
+                for (name, window) in expected {
+                    let switched = try XCTUnwrap(actual[name])
+                    XCTAssertEqual(switched.layerColors, window.layerColors, "\(mode) \(name) after \(command)")
+                    XCTAssertEqual(switched.differingPixels(from: window), 0, "\(mode) \(name) after \(command)")
+                }
+                app.assertTextKit2Clean(context: "\(mode) after \(command)")
+            }
+        }
+    }
+
+    /// Puts everything on screen that has colors of its own.
+    private func showEverything(in app: HostedOracleApp, conflictingWith diskText: String) throws {
+        let controller = app.controller
+        let editor = controller.editorController
+        controller.setOutlineVisible(true)
+        let identity = FileIdentity(inode: 1, sha256: FileIdentity.sha256(of: Data(diskText.utf8)))
+        editor.handleWatcherEvent(
+            .documentReloaded(
+                url: try XCTUnwrap(controller.activeFileURL),
+                outcome: .conflictDetected(diskInode: identity.inode, diskSHA256: identity.sha256, diskText: diskText),
+                state: .conflict(baseInode: 2, diskInode: identity.inode, diskSHA256: identity.sha256)
+            )
+        )
+        editor.find.open(showingReplace: true)
+        editor.presentConflictDiffSheet()
+        if controller.layoutState.mode == .technicalIDE {
+            controller.panelCoordinator.presentQuickSwitcher()
+        } else {
+            controller.panelCoordinator.presentCommandPalette()
+        }
+    }
+
+    private func look(of app: HostedOracleApp) throws -> [String: WindowLook] {
+        let controller = app.controller
+        let panels = controller.panelCoordinator
+        let windows = [
+            "main window": app.window,
+            "diff sheet": try XCTUnwrap(controller.editorController.activeDiffSheet?.sheetWindow),
+            "panel": controller.layoutState.mode == .technicalIDE
+                ? panels.quickSwitcherPanel.window
+                : panels.commandPalettePanel.window
+        ]
+        app.refreshLayout()
+        return try windows.mapValues { window in
+            try WindowLook(of: window, withoutTextIn: ["galley.panel.quickSwitcher.telemetry", "galley.conflictBanner.subtitle"])
+        }
+    }
+
+    // MARK: 3. Tier 1 Markdown
+
+    func testOracle3Tier1MarkdownInTheMiddleOf50000Lines() throws {
+        let block = """
+        Caret rests here.
+
+        - parent item
+          * nested item
+            + deep item
+        1. first number
+           2) nested number
+        - [ ] open task
+        - [x] done task
+
+        ---
+
+        | Key | Value |
+        | --- | --- |
+        | **bold** | \\| pipe |
+
+        Visit <https://example.com/a> or <team@example.com> for 2 \\* 3.
+
+
+        """
+        let spec = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8) as NSString
+        let middle = spec.range(of: "\n## ", options: [], range: NSRange(location: spec.length / 2, length: spec.length / 2)).location + 1
+        let frontmatter = "---\ntitle: \"**raw** <https://example.com>\"\n---\n\n"
+        let text = frontmatter + spec.replacingCharacters(in: NSRange(location: middle, length: 0), with: block)
+        let folder = try makeFolder(["long.md": text])
+
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let app = try makeApp(opening: folder, file: "long.md", mode: mode)
+            let editor = app.controller.editorController
+            let textView = editor.textView
+
+            func offset(of needle: String, _ distance: Int = 0) -> Int {
+                (text as NSString).range(of: needle).location + distance
+            }
+            func moveCaret(to offset: Int) -> CGFloat {
+                editor.setSelection(NSRange(location: offset, length: 0))
+                app.refreshLayout()
+                return editor.scrollView.contentView.bounds.origin.y
+            }
+            func width(_ location: Int, _ length: Int) -> CGFloat {
+                editor.concealedWidth(for: NSRange(location: location, length: length))
+            }
+
+            XCTAssertGreaterThan(width(offset(of: "**raw**"), 2), 4, "frontmatter stays literal")
+
+            let rest = offset(of: "Caret rests here.")
+            textView.scrollRangeToVisible(NSRange(location: rest, length: block.utf16.count))
+            let scrollY = moveCaret(to: rest)
+            XCTAssertGreaterThan(scrollY, 100_000)
+
+            for (source, markers, caret) in [
+                ("- parent item", 0..<1, 0),
+                ("* nested item", 0..<1, 0),
+                ("+ deep item", 0..<1, 0),
+                ("- [ ] open task", 0..<5, 3),
+                ("- [x] done task", 0..<5, 3),
+                ("---\n\n| Key", 0..<3, 1),
+                ("| **bold**", 0..<4, 5),
+                ("<https://example.com/a>", 0..<1, 4),
+                ("<team@example.com>", 0..<1, 4),
+                ("\\* 3", 0..<1, 1)
+            ] {
+                let start = offset(of: source)
+                XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden")
+                XCTAssertEqual(moveCaret(to: start + caret), scrollY, "\(mode) \(source): entering scrolled")
+                XCTAssertGreaterThan(width(start + markers.lowerBound, markers.count), 2, "\(mode) \(source) is shown")
+                XCTAssertEqual(moveCaret(to: rest), scrollY, "\(mode) \(source): leaving scrolled")
+                XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden again")
+            }
+            for number in ["1. first number", "2) nested number"] {
+                XCTAssertGreaterThan(width(offset(of: number), 2), 4, "\(mode) \(number) keeps its number")
+            }
+
+            let spoken = try XCTUnwrap(textView.accessibilityValue())
+            let start = try XCTUnwrap(spoken.range(of: "Caret rests here."))
+            let end = try XCTUnwrap(spoken.range(of: "2 * 3.", range: start.lowerBound..<spoken.endIndex))
+            XCTAssertEqual(
+                String(spoken[start.lowerBound..<end.upperBound]),
+                """
+                Caret rests here.
+
+                parent item
+                nested item
+                deep item
+                1. first number
+                   2) nested number
+                open task
+                done task
+
+
+
+                Key Value
+
+                bold | pipe
+
+                Visit https://example.com/a or team@example.com for 2 * 3.
+                """,
+                "\(mode) spoken text"
+            )
+            XCTAssertTrue(spoken.hasPrefix(frontmatter), "frontmatter is read as written")
+            XCTAssertEqual(textView.galleyTextStorage.string, text)
+            app.assertTextKit2Clean(context: "Tier 1 in \(mode)")
+        }
+    }
+
+    // MARK: 4. Navigation, editing and find
+
+    func testOracle4AnEditingSessionLeavesAMinimalGitDiff() async throws {
+        let source = [
+            "# Tasks", "", "- [ ] first 👩‍👩‍👧 task", "- [x] second task", "",
+            "See [the layout](docs/arch.md#layout), [below](#details) and [the web](https://example.com/a?b=1).", "",
+            "## Details", "", "Text without a line break at the end"
+        ].joined(separator: "\r\n")
+        let folder = try makeFolder(["notes.md": source, "docs/arch.md": "# Architecture\n\n## Layout\n\nText.\n"])
+        for arguments in [
+            ["init", "-q"], ["add", "."],
+            ["-c", "user.name=Galley", "-c", "user.email=oracle@galley.local", "commit", "-q", "-m", "Add notes"]
+        ] {
+            XCTAssertEqual(try OracleProcessRunner.runGit(arguments, in: folder).exitCode, 0)
+        }
+        let app = try makeApp(opening: folder, file: "notes.md")
+        let controller = app.controller
+        let textView = controller.editorController.textView
+        var openedURLs: [URL] = []
+        controller.openExternalURL = {
+            openedURLs.append($0)
+            return true
+        }
+
+        func assertDiff(_ expected: [String], _ what: String, line: UInt = #line) async throws {
+            if controller.isDocumentDirty {
+                try app.press("s")
+            }
+            let saved = await oracleWaitUntil { !controller.isDocumentDirty && controller.activeWorkspace?.isBeingSaved == false }
+            XCTAssertTrue(saved, "\(what): not saved", line: line)
+            let diff = try OracleProcessRunner.runGit(["diff", "--unified=0"], in: folder).stdout
+            let changes = diff.split(separator: "\n").map(String.init).filter {
+                ($0.hasPrefix("+") || $0.hasPrefix("-")) && !$0.hasPrefix("+++") && !$0.hasPrefix("---")
+            }
+            XCTAssertEqual(changes, expected, what, line: line)
+        }
+        func placeCaret(after needle: String) {
+            let range = (textView.galleyTextStorage.string as NSString).range(of: needle)
+            controller.editorController.setSelection(NSRange(location: NSMaxRange(range), length: 0))
+            app.finishEvent()
+        }
+        func type(_ text: String) {
+            textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            app.finishEvent()
+        }
+        func perform(_ selector: Selector) {
+            textView.doCommand(by: selector)
+            app.finishEvent()
+        }
+        func undoEverything() {
+            while textView.undoManager?.canUndo == true {
+                textView.undoManager?.undo()
+                app.finishEvent()
+            }
+        }
+
+        placeCaret(after: "first")
+        try app.press("l")
+        try await assertDiff(["-- [ ] first 👩‍👩‍👧 task\r", "+- [x] first 👩‍👩‍👧 task\r"], "Cmd+L")
+        try app.press("l")
+        try await assertDiff([], "Cmd+L again")
+
+        placeCaret(after: "second task")
+        perform(#selector(NSResponder.insertNewline(_:)))
+        type("third")
+        perform(#selector(NSResponder.insertNewline(_:)))
+        perform(#selector(NSResponder.insertTab(_:)))
+        try app.press("b")
+        type("nested")
+        try app.press("b")
+        try await assertDiff(["+- [ ] third\r", "+  - [ ] **nested**\r"], "Enter, Tab and Cmd+B")
+        undoEverything()
+        try await assertDiff([], "after undoing the new items")
+
+        try app.press("f", [.command, .option])
+        let find = controller.editorController.find
+        find.bar.query = "task"
+        find.findBarQueryDidChange(find.bar)
+        find.bar.replacementField.stringValue = "job"
+        let searched = await oracleWaitUntil { find.isUpToDate }
+        XCTAssertTrue(searched)
+        app.assertTextKit2Clean(context: "with matches highlighted")
+        find.bar.replaceAllButton.performClick(nil)
+        app.finishEvent()
+        try await assertDiff(
+            [
+                "-# Tasks\r", "+# jobs\r",
+                "-- [ ] first 👩‍👩‍👧 task\r", "-- [x] second task\r",
+                "+- [ ] first 👩‍👩‍👧 job\r", "+- [x] second job\r"
+            ],
+            "Replace All"
+        )
+        textView.undoManager?.undo()
+        app.finishEvent()
+        try await assertDiff([], "one undo after Replace All")
+        app.window.makeFirstResponder(textView)
+
+        placeCaret(after: "[the we")
+        try app.press("\r", keyCode: 36)
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://example.com/a?b=1"])
+        placeCaret(after: "[bel")
+        try app.press("\r", keyCode: 36)
+        XCTAssertEqual(textView.selectedRange().location, (textView.galleyTextStorage.string as NSString).range(of: "## Details").location)
+        placeCaret(after: "[the lay")
+        try app.press("\r", keyCode: 36)
+        XCTAssertEqual(controller.activeRelativePath, "docs/arch.md")
+        let opened = controller.editorController.textView
+        XCTAssertEqual(opened.selectedRange().location, (opened.galleyTextStorage.string as NSString).range(of: "## Layout").location)
+        app.assertTextKit2Clean(context: "after following links")
+    }
+
+    // MARK: Freezes
+
+    /// Counts redrawn text and not time: a redraw of everything between two places froze the app for 2.3 s on macOS 27,
+    /// and the macOS 15 runner did it in 80 ms.
+    func testReturningToUnloadedLongDocumentsLeavesTheTextInBetweenAlone() throws {
+        let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        func offset(ofLine line: Int) -> Int {
+            lines.prefix(line).reduce(0) { $0 + $1.utf16.count + 1 }
+        }
+        let app = try HostedOracleApp(warmCapacity: 1)
+        addTeardownBlock { @MainActor in app.tearDown() }
+        let controller = app.controller
+        let carets = [offset(ofLine: 45_000), offset(ofLine: 10_000)]
+        let ids = try carets.map { caret in
+            let folder = try makeFolder(["long.md": text])
+            let session = try controller.openWorkspace(at: folder, initialFileURL: folder.appendingPathComponent("long.md"))
+            controller.editorController.setSelection(NSRange(location: caret, length: 0))
+            controller.editorController.textView.scrollRangeToVisible(NSRange(location: caret, length: 0))
+            app.refreshLayout()
+            return session.id
+        }
+
+        var redrawn = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: nil,
+            queue: nil
+        ) { notification in
+            nonisolated(unsafe) let storage = notification.object as? NSTextStorage
+            MainActor.assumeIsolated {
+                if let storage, storage.editedMask == .editedAttributes {
+                    redrawn += storage.editedRange.length
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        for round in 1...3 {
+            for (id, caret) in zip(ids, carets) {
+                redrawn = 0
+                let metrics = try controller.selectWorkspace(id: id)
+                app.refreshLayout()
+                XCTAssertFalse(metrics.wasWarmHit, "round \(round): the document was unloaded")
+                XCTAssertEqual(controller.editorController.textView.selectedRange().location, caret)
+                XCTAssertLessThan(redrawn, 20_000, "round \(round), caret at \(caret): redrew \(redrawn) of \(text.utf16.count)")
+            }
+        }
+    }
+}
