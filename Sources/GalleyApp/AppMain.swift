@@ -271,9 +271,11 @@ private final class LiveProbePaletteFocusSource: GalleyPaletteFocusSource {
 final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceValidations {
     private let configuration: LaunchConfiguration
     private let launchStart: ContinuousClock.Instant
-    private var windowController: MainWindowController?
+    private(set) var windowController: MainWindowController?
     private var inputCoordinator: GalleyInputCoordinator?
     private var pendingOpenURL: URL?
+    private var isQuitWaiting = false
+    var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
     private var shouldPersistSessionOnTerminate = false
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
@@ -365,8 +367,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         coordinator.onOpenFolder = { [weak self] in
             self?.openFolder(nil)
         }
-        coordinator.onCloseWindow = {
-            NSApplication.shared.terminate(nil)
+        coordinator.onCloseWindow = { [weak self] in
+            // While a quit waits for its answer, another `terminate` exits without asking.
+            guard let self, !self.isQuitWaiting else {
+                return
+            }
+            self.terminate()
         }
         coordinator.attach(to: controller)
         inputCoordinator = coordinator
@@ -555,9 +561,12 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        windowController?.prepareToQuit { mayQuit in
+        let answer = windowController?.prepareToQuit { [weak self] mayQuit in
+            self?.isQuitWaiting = false
             sender.reply(toApplicationShouldTerminate: mayQuit)
         } ?? .terminateNow
+        isQuitWaiting = answer == .terminateLater
+        return answer
     }
 
     func applicationWillTerminate(_ notification: Notification) {
