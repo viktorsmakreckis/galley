@@ -427,11 +427,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
-        let capturedDiskSHA256 = bufferSyncState?.knownDiskSHA256
         let canonicalPath = CanonicalFilePath(url: fileURL)
 
         if capturedFileURL.map(CanonicalFilePath.init(url:)) == canonicalPath,
-           let newerVersion = try await versionWrittenByAnotherApp(at: fileURL, since: capturedDiskSHA256)
+           let newerVersion = try await versionWrittenByAnotherApp(at: fileURL, since: bufferSyncState?.knownDiskSHA256)
         {
             // The watcher may have been faster, and then the editor knows this version already.
             if documentLoadGeneration == capturedLoadGeneration,

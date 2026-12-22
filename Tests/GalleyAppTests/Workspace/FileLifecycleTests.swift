@@ -205,8 +205,11 @@ final class FileLifecycleTests: XCTestCase {
         editor.textView.undoManager?.redo()
         XCTAssertEqual(desk.text, "note")
 
+        let io = desk.controller.workspaceCoordinator.documentIO
+        XCTAssertNotNil(io.syncState(for: desk.url("notes/new.md")))
         try desk.controller.openFile(atRelativePath: "a.md")
         XCTAssertEqual(desk.text, "# A\n")
+        XCTAssertNil(io.syncState(for: desk.url("notes/new.md")))
         XCTAssertTrue(desk.errors.isEmpty)
     }
 
@@ -881,18 +884,18 @@ final class FileLifecycleTests: XCTestCase {
         let file = desk.url("notes/a.md")
         _ = try desk.controller.openStandaloneFile(at: file)
         try Data("theirs\n".utf8).write(to: file)
-        let theirs = try await desk.controller.workspaceCoordinator.documentIO.load(url: file, track: false)
+        let io = desk.controller.workspaceCoordinator.documentIO
+        let evaluated = try await io.evaluateExternalChange(at: file)
+        let theirs = try XCTUnwrap(evaluated)
         desk.press("s")
         await letTheSaveStart()
-        desk.editor.handleWatcherEvent(.documentReloaded(
-            url: file,
-            outcome: .autoReloaded(theirs),
-            state: .clean(inode: theirs.identity.inode, sha256: theirs.identity.sha256)
-        ))
+        desk.editor.handleWatcherEvent(.documentReloaded(url: file, outcome: theirs.outcome, state: theirs.state))
+        desk.type("late ")
         try await settle()
-        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertEqual(desk.text, "late theirs\n")
         XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
-        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertFalse(desk.editor.conflictBannerState.isVisible)
         XCTAssertTrue(desk.errors.isEmpty)
     }
 
