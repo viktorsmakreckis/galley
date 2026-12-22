@@ -90,7 +90,7 @@ Pure edit-plan transforms live in `GalleyCore` (`MarkdownEditAssistant`), respec
 
 - **Smart `Enter` continuation.**
 	- Pressing `Return` (when `!hasMarkedText()`) on an unordered list item (`- `, `* `, `+ `), ordered list item (`1. ` → `2. `, `1) ` → `2) `), task list item (`- [ ] ` / `- [x] ` → `- [ ] `), or blockquote (`> `, `> > `) automatically inserts the matching continuation prefix with the buffer's active line ending.
-	- Pressing `Return` on a list or blockquote line whose content after the prefix is empty clears that line's prefix instead of repeating it, exiting the list or quote cleanly.
+	- Pressing `Return` on a list or blockquote line whose content after the prefix is empty clears that line's prefix instead of repeating it and leaves a blank line below the list or quote, so that the text typed next is not part of it.
 - **List indentation (`Tab` and `Shift+Tab`).**
 	- On list items (single line or multi-line selection of list lines, when `!hasMarkedText()`), `Tab` indents by 2 spaces (or the item's existing indent unit) and `Shift+Tab` outdents by one level without disturbing cursor affinity.
 	- Outside list lines, `Tab` keeps standard text insertion behavior.

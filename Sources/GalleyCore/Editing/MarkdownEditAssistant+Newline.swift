@@ -4,6 +4,7 @@ extension MarkdownEditAssistant {
     /// - A list item or quote carries on: `N.` counts up, a task starts unchecked, and text after the
     ///   caret moves to the new item. When the selection reaches into a task below, that keeps its checkbox.
     /// - An empty item or quote line loses its marker. A list inside a quote leaves the quote in place.
+    ///   A blank line stays above the caret, because text right below an item or quote is part of it.
     /// - With the caret in or before the marker, the whole line moves down.
     /// - Literal text (code, HTML, frontmatter) never continues a list. Inside a quote it keeps the `>`,
     ///   since without it the block would end.
@@ -32,9 +33,14 @@ extension MarkdownEditAssistant {
         if selection.isEmpty, prefix.isContentBlank,
            caret > prefix.containers[innermostGroup].markerRange.lowerBound
         {
-            let outer = prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound]
-            let kept = outer.allSatisfy(\.isBlank) ? line.start : line.start + outer.count
-            return MarkdownEditPlan(replacing: kept..<line.end, with: [], selecting: kept..<kept)
+            let indent = prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound]
+            let outer = indent.allSatisfy(\.isBlank) ? [] : indent
+            guard endsBlockAbove(line, prefix: prefix) else {
+                let kept = line.start + outer.count
+                return MarkdownEditPlan(replacing: kept..<line.end, with: [], selecting: kept..<kept)
+            }
+            let blankLineEnd = outer.lastIndex { !$0.isBlank }.map { $0 + 1 } ?? 0
+            return breakLine(replacing: line.start + blankLineEnd..<line.end, with: newline + outer)
         }
         guard caret >= prefix.contentStart else {
             return selection.isEmpty
@@ -50,6 +56,20 @@ extension MarkdownEditAssistant {
                 addsCheckbox: prefix.checkbox != nil && !rest.hasCheckbox
             )
         )
+    }
+
+    /// Whether the empty item or quote on `line` carries on a list or quote whose text is right above it.
+    private func endsBlockAbove(_ line: SourceLine, prefix: MarkdownLinePrefix) -> Bool {
+        guard prefix.containers[..<prefix.innermostGroupStart].allSatisfy(\.marker.isQuote),
+              let above = source.line(before: line).map({ MarkdownLinePrefix($0.units) }),
+              !above.isContentBlank || above.itemIndex != nil
+        else {
+            return false
+        }
+        if prefix.containers.last?.marker.isQuote == true {
+            return above.quoteDepth > 0
+        }
+        return MarkdownListItem(line: line, prefix: prefix).map(hasItemAbove) ?? false
     }
 
     private func continueQuotedLiteral(

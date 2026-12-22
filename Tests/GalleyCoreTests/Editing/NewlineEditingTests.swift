@@ -61,26 +61,64 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n\t- b\n\t\t1. c¦", "- a\n\t- b\n\t\t1. c\n\t\t2. ¦")
     }
 
-    func testEmptyItemExits() {
-        assertEnter("- ¦", "¦")
-        assertEnter("- one\n- ¦", "- one\n¦")
-        assertEnter("- one\n- ¦\n- two", "- one\n¦\n- two")
-        assertEnter("1. one\n2. ¦", "1. one\n¦")
-        assertEnter("- one\n- [ ] ¦", "- one\n¦")
-        assertEnter("- one\n- [ ]¦", "- one\n¦")
-        assertEnter("- one\n  - ¦", "- one\n¦")
-        assertEnter("- one\n\t- [x] ¦\n", "- one\n¦\n")
-        assertEnter("- one\n- ¦   \nafter", "- one\n¦\nafter")
-        assertEnter("Text\n- ¦", "Text\n¦")
+    func testEmptyItemEndsTheListWithABlankLine() {
+        assertEnter("- one\n- ¦", "- one\n\n¦")
+        assertEnter("- one\n- ¦\n- two", "- one\n\n¦\n- two")
+        assertEnter("1. one\n2. ¦", "1. one\n\n¦")
+        assertEnter("- one\n- [ ] ¦", "- one\n\n¦")
+        assertEnter("- one\n- [ ]¦", "- one\n\n¦")
+        assertEnter("- one\n  - ¦", "- one\n\n¦")
+        assertEnter("- one\n  - two\n  - ¦", "- one\n  - two\n\n¦")
+        assertEnter("- one\n\t- [x] ¦\n", "- one\n\n¦\n")
+        assertEnter("- one\n- ¦   \nafter", "- one\n\n¦\nafter")
+        assertEnter("- one\n  wrapped\n- ¦", "- one\n  wrapped\n\n¦")
+        assertEnter("- one\nwrapped\n- ¦", "- one\nwrapped\n\n¦")
+        assertEnter("- one\n  ```\n  code\n  ```\n- ¦", "- one\n  ```\n  code\n  ```\n\n¦")
+        assertEnter("- one\n- \n- ¦", "- one\n- \n\n¦")
+        assertEnter("Buy\n- milk\n- ¦", "Buy\n- milk\n\n¦")
     }
 
-    func testEmptyQuoteExits() {
-        assertEnter("> one\n> ¦", "> one\n¦")
-        assertEnter("> one\n>¦", "> one\n¦")
-        assertEnter("> > two\n> > ¦", "> > two\n¦")
-        assertEnter("> - one\n> - ¦", "> - one\n> ¦")
-        assertEnter("> - one\n>   - ¦", "> - one\n> ¦")
-        assertEnter("- > one\n  > ¦", "- > one\n¦")
+    func testEmptyItemOnlyLosesItsMarkerWhenNoListIsRightAbove() {
+        assertEnter("- ¦", "¦")
+        assertEnter("- ¦\n- two", "¦\n- two")
+        assertEnter("Text\n- ¦", "Text\n¦")
+        assertEnter("# Title\n- ¦", "# Title\n¦")
+        assertEnter("- one\n\n- ¦", "- one\n\n¦")
+        assertEnter("- one\n\nText\n- ¦", "- one\n\nText\n¦")
+        assertEnter("> - one\n>\n> - ¦", "> - one\n>\n> ¦")
+        assertEnter("- > - one\n- > - ¦", "- > - one\n- > ¦")
+    }
+
+    func testEmptyQuoteEndsWithABlankLine() {
+        assertEnter("> one\n> ¦", "> one\n\n¦")
+        assertEnter("> one\n>¦", "> one\n\n¦")
+        assertEnter("> > two\n> > ¦", "> > two\n\n¦")
+        assertEnter("> - one\n> - ¦", "> - one\n>\n> ¦")
+        assertEnter("> - one\n>   - ¦", "> - one\n>\n> ¦")
+        assertEnter("- > one\n  > ¦", "- > one\n\n¦")
+        assertEnter("- > - one\n  > - ¦", "- > - one\n  >\n  > ¦")
+        assertEnter("> ¦", "¦")
+        assertEnter("Text\n> ¦", "Text\n¦")
+        assertEnter("> one\n>\n> ¦", "> one\n>\n¦")
+    }
+
+    /// Judged by the grammar: what is typed after Return, Return is a paragraph of its own.
+    func testTextTypedAfterAListIsNotPartOfIt() {
+        for list in ["- one", "1. one", "- [ ] one", "- one\n  - two", "> one", "- one\n  wrapped", "> - one"] {
+            var text = MarkedText(list + "¦")
+            for _ in 0..<2 {
+                guard let plan = text.assistant().insertNewline(selection: text.selection) else {
+                    return XCTFail("No plan for \(text)")
+                }
+                text = text.applying(plan)
+            }
+            text = text.typing("After.")
+            let source = MarkdownSource(engine: DualGrammarEngine(text.text))
+            guard case .standalone = source.paragraphPlacement(of: source.line(at: text.selection.lowerBound.rawValue)) else {
+                XCTFail("Still in the list: \(text)")
+                continue
+            }
+        }
     }
 
     func testCaretInsideTextSplitsTheItem() {
@@ -151,8 +189,8 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\r- b¦\r- c", "- a\r- b\r- ¦\r- c")
         assertEnter("- a\r\n- b¦", "- a\r\n- b\r\n- ¦")
         assertEnter("- a\r- b¦", "- a\r- b\r- ¦")
-        assertEnter("> a\r\n> ¦", "> a\r\n¦")
-        assertEnter("- a\r- ¦\r- c", "- a\r¦\r- c")
+        assertEnter("> a\r\n> ¦", "> a\r\n\r\n¦")
+        assertEnter("- a\r- ¦\r- c", "- a\r\r¦\r- c")
         assertEnter("- a\n- b¦\r\n- c", "- a\n- b\r\n- ¦\r\n- c")
     }
 
