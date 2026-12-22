@@ -1443,7 +1443,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     func keepingTextInPlace(_ change: () -> Void) {
-        let position = readingPosition
+        keepingText(at: readingPosition, change)
+    }
+
+    func keepingText(at position: ReadingPosition?, _ change: () -> Void) {
         change()
         scrollView.tile()
         restore(position)
@@ -1472,24 +1475,36 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let target = scrollY(centering: range) else {
             return
         }
-        let isAnimated = scrollView.window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let duration: Duration = .milliseconds(isAnimated ? 180 : 1)
+        guard scrollView.window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            center(range)
+            return
+        }
+        let duration: Duration = .milliseconds(180)
         let distance = clipView.bounds.minY - target
         let start = ContinuousClock.now
         scrollTask = Task { [weak self] in
             // The target is looked up again for every step, because the text can move while TextKit lays it out.
             while !Task.isCancelled, let self {
-                let elapsed = start.duration(to: .now)
-                guard let target = scrollY(centering: range),
-                      elapsed < duration || (elapsed < duration * 2 && abs(target - clipView.bounds.minY) > 0.5)
-                else {
+                let remaining = 1 - start.duration(to: .now) / duration
+                guard remaining > 0, let target = scrollY(centering: range) else {
+                    center(range)
                     scrollTask = nil
                     return
                 }
-                restoreScrollY(target + distance * pow(max(0, 1 - elapsed / duration), 3))
+                restoreScrollY(target + distance * pow(remaining, 3))
                 layoutVisibleViewport()
                 try? await Task.sleep(for: .milliseconds(8))
             }
+        }
+    }
+
+    private func center(_ range: NSRange) {
+        for _ in 0..<3 {
+            guard let target = scrollY(centering: range), abs(target - scrollView.contentView.bounds.minY) > 0.5 else {
+                return
+            }
+            restoreScrollY(target)
+            layoutVisibleViewport()
         }
     }
 

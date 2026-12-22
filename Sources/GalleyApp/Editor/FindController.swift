@@ -105,9 +105,15 @@ public final class FindController: FindBarViewDelegate {
         guard isOpen else {
             return
         }
-        returnToPreviewOrigin()
+        var position = editor.readingPosition
+        if let origin = previewOrigin {
+            previewOrigin = nil
+            moveSelection(to: origin.selection)
+            position = origin.position
+        }
         invalidateResults()
-        editor.keepingTextInPlace {
+        // Restored once, without the bar. A scroll view with the bar rounds its position to whole pixels.
+        editor.keepingText(at: position) {
             // Focus goes first, because hiding a view that has it hands it to the window.
             textView.window?.makeFirstResponder(textView)
             bar.isHidden = true

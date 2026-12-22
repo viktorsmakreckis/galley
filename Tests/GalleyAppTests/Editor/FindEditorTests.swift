@@ -222,6 +222,24 @@ final class FindEditorTests: XCTestCase {
         }
     }
 
+    func testAMatchFarAwayIsCenteredAtOnceWithoutAnimation() {
+        let editor = EditorHarness(numbered)
+        editor.window.orderOut(nil)
+        editor.controller.reveal(editor.range("Line 1500 "))
+        let line = editor.frame(at: editor.range("Line 1500 ").location)
+        XCTAssertEqual(line.midY, editor.textView.visibleRect.midY, accuracy: 1)
+    }
+
+    func testAStallDoesNotLeaveTheScrollingUnfinished() {
+        let editor = EditorHarness(numbered)
+        editor.controller.reveal(editor.range("Line 1500 "))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+        Thread.sleep(forTimeInterval: 0.5)
+        editor.waitForScrolling()
+        let line = editor.frame(at: editor.range("Line 1500 ").location)
+        XCTAssertEqual(line.midY, editor.textView.visibleRect.midY, accuracy: 1)
+    }
+
     func testANewDocumentStopsTheScrollingInTheOldOne() {
         let editor = EditorHarness(numbered)
         editor.controller.reveal(editor.range("Line 1500 "))
