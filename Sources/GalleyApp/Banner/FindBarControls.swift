@@ -10,7 +10,6 @@ internal enum FindBarPalette {
     static let failure = BannerPalette.diffRemovedText
 }
 
-/// A small icon or text button. As a toggle it stays lit while it is on.
 @MainActor
 internal final class FindBarButton: NSButton {
     enum Content {
@@ -113,7 +112,6 @@ internal final class FindBarButton: NSButton {
 @MainActor
 internal final class FindBarTextField: NSTextField {
     var onFocus: (() -> Void)?
-    /// Kept apart from the document's, so that typing here never counts as an edit of the document.
     let typingUndoManager = UndoManager()
 
     init(placeholder: String, identifier: String) {
@@ -154,7 +152,6 @@ internal final class FindBarTextField: NSTextField {
     }
 }
 
-/// The rounded box around a text field, with an icon before it and an optional readout after it.
 @MainActor
 internal final class FindBarFieldBox: NSView {
     let field: FindBarTextField

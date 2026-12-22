@@ -267,7 +267,6 @@ final class EditorPerfTests: XCTestCase {
             return Int(ceil(controller.scrollView.contentSize.height / lineHeight))
         }
 
-        /// Opens the find bar on a letter that matches more than 200,000 times.
         func highlightCommonLetter() {
             controller.find.open()
             controller.find.bar.query = "e"

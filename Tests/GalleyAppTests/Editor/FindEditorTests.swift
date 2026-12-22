@@ -13,7 +13,6 @@ extension EditorHarness {
     var highlighted: [String] { highlights.ranges.map { (text as NSString).substring(with: $0.nsRange) } }
     var highlights: MatchHighlights { controller.layoutManagerDelegate.matchHighlights }
 
-    /// Types into the field that has focus, one character at a time like a keyboard does.
     func typeInField(_ text: String) {
         for character in text {
             fieldEditor!.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -49,7 +48,6 @@ extension EditorHarness {
         layout()
     }
 
-    /// Whether any part of the selected match is drawn on screen with a width, so the user can see it.
     var currentMatchIsVisible: Bool {
         let frames = controller.selectionFrames(for: selection)
         return frames.contains { $0.width > 1 && textView.visibleRect.contains($0) }
@@ -266,6 +264,13 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(screenY(offset), before, accuracy: 0.01)
         editor.press(.escape)
         XCTAssertEqual(screenY(offset), before, accuracy: 0.01)
+
+        editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 5))
+        let nearTop = screenY(0)
+        editor.find.open()
+        XCTAssertEqual(screenY(0), nearTop, accuracy: 0.01, "almost at the top")
+        editor.press(.escape)
+        XCTAssertEqual(screenY(0), nearTop, accuracy: 0.01)
 
         editor.controller.scrollView.contentView.scroll(to: .zero)
         let top = screenY(0)

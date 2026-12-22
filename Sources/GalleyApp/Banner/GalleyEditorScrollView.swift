@@ -3,7 +3,6 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
-    /// Created the first time the user searches in this editor.
     public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
@@ -33,7 +32,6 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         addSubview(bar)
     }
 
-    /// The find bar sits on top so that a conflict appearing under it never moves the field being typed in.
     public override func tile() {
         super.tile()
         var top: CGFloat = 0
@@ -48,7 +46,6 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             top += height
         }
         if let documentFindBar, showsDocumentFindBar {
-            // The banner below has the same margin, so the space between the two cards would be doubled.
             let sharedMargin = conflictBannerView.isHidden ? 0 : FindBarView.outerInset
             place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
         }

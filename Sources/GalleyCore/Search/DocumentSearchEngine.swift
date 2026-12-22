@@ -208,7 +208,6 @@ public enum DocumentSearchEngine {
         return .success(matches)
     }
 
-    /// Copies the text only when the gap splits it.
     private static func withContiguousUTF8<R>(
         of buffer: UTF8GapBuffer,
         _ body: (UnsafeBufferPointer<UInt8>) -> R
@@ -295,7 +294,6 @@ private enum ReplacementPart {
         return parts
     }
 
-    /// Prefers two digits, so `$12` is group 12 when there is one and group 1 followed by `2` when not.
     private static func groupReference(
         in text: Substring.UnicodeScalarView,
         groupCount: Int
@@ -314,7 +312,6 @@ private enum ReplacementPart {
     }
 }
 
-/// Converts UTF-8 offsets that only ever grow, so mapping every match costs one pass over the text.
 private struct UTF16Cursor {
     private var position = 0
     private var units: UInt32 = 0
@@ -330,7 +327,6 @@ private struct UTF16Cursor {
 }
 
 private struct LiteralQuery {
-    /// Tests eight neighbouring bytes at once. A byte passes when it equals `value` outside `mask`.
     private struct ByteFilter {
         let mask: UInt64
         let value: UInt64
@@ -347,7 +343,6 @@ private struct LiteralQuery {
         }
     }
 
-    /// The characters each query character accepts. Spare lanes repeat the first one.
     private let accepted: [SIMD4<UInt32>]
     private let firstFilter: ByteFilter
     private let lastFilter: ByteFilter
@@ -380,7 +375,6 @@ private struct LiteralQuery {
         lastFilterOffset = filters.count - 1
     }
 
-    /// The next position that could start a match, judged by two of the match's bytes.
     @inline(__always)
     func nextCandidate(in text: UnsafeBufferPointer<UInt8>, from start: Int) -> Int? {
         let bytes = UnsafeRawBufferPointer(text)

@@ -31,6 +31,7 @@ public enum EditorSyncPhase: Sendable, Equatable {
 public final class EditorDocumentState {
     private static let initialViewportLines = 120
     private static let recenterOverscanLines = 60
+    private static let maxViewportPaddingBytes = 65_536
     private static let scrollOverscanLines = 40
     private static let scrollEdgeThresholdLines = 15
 
@@ -334,9 +335,9 @@ public final class EditorDocumentState {
             )
         }
 
-        // Inserted text can push the viewport down. Whatever is still missing is parsed when it is shown, so a
-        // replacement of the whole document must not count as one big viewport.
-        let viewportUTF8 = currentViewportUTF8Range(paddingBytes: min(replacement.utf8.count, 65_536) + 256)
+        let viewportUTF8 = currentViewportUTF8Range(
+            paddingBytes: min(replacement.utf8.count, Self.maxViewportPaddingBytes) + 256
+        )
         guard let editResult = engine.applyEdit(
             utf16Range: safeOldRange,
             replacement: replacement,

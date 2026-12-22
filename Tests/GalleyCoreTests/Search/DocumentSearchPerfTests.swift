@@ -5,7 +5,6 @@ import XCTest
 final class DocumentSearchPerfTests: XCTestCase {
     private static let literalBudgetMilliseconds = 10.0
 
-    /// The gap sits mid-document, as it does while someone edits, which is the slower layout to search.
     private func loadHostile50k() throws -> UTF8GapBuffer {
         try XCTSkipUnless(
             BenchRunner.isBenchmarkModeEnabled,

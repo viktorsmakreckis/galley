@@ -494,7 +494,6 @@ public enum PipeTableLayoutEngine {
         drawInactiveDataRow(row, cardRect: cardRect, in: context, theme: theme)
     }
 
-    /// Boxes around the glyphs that show the source text `source`. Text the table hides has none.
     static func boxes(
         ofSource source: Range<Int>,
         in row: PipeTableRowRenderModel,
@@ -511,8 +510,8 @@ public enum PipeTableLayoutEngine {
         for (cell, colWidth) in zip(row.cells, row.columnWidths) {
             defer { colX += colWidth }
             let offsets = cell.proseToSourceUTF16Offsets
-            let lower = offsets.firstIndex(ordered: { $0 >= source.lowerBound })
-            let upper = offsets.firstIndex(ordered: { $0 >= source.upperBound })
+            let lower = offsets.partitioningIndex(where: { $0 >= source.lowerBound })
+            let upper = offsets.partitioningIndex(where: { $0 >= source.upperBound })
             guard cell.displayAttributedString.length > 0,
                   lower < upper || (source.isEmpty && lower < offsets.count && offsets[lower] == source.lowerBound)
             else {
@@ -547,8 +546,6 @@ public enum PipeTableLayoutEngine {
         return boxes
     }
 
-    /// The lines of a cell and their baseline origins, measured from the bottom left of a box `height` high
-    /// whose top left is that of `textRect`.
     private static func layOutText(
         _ text: NSAttributedString,
         of cell: PipeTableCellRenderModel,

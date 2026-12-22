@@ -1385,11 +1385,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         fileprivate let y: CGFloat
     }
 
-    /// Where the text on screen is now, or `nil` at the very top of the document.
     var readingPosition: ReadingPosition? {
         let storage = textView.galleyContentStorage
         let clipView = scrollView.contentView
-        let top = CGPoint(x: 0, y: clipView.bounds.minY - textView.textContainerOrigin.y)
+        let top = CGPoint(x: 0, y: max(0, clipView.bounds.minY - textView.textContainerOrigin.y))
         guard clipView.bounds.minY > 0,
               let fragment = textView.galleyTextLayoutManager.textLayoutFragment(for: top)
         else {
@@ -1430,8 +1429,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y - clipView.bounds.minY + clipView.frame.minY
     }
 
-    /// Runs `change`, which shows, hides or resizes a bar above the text, without moving the text on screen. The
-    /// bar covers the lines it lands on. At the very top of the document the text makes room for it instead.
     func keepingTextInPlace(_ change: () -> Void) {
         let position = readingPosition
         change()
@@ -1439,7 +1436,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         restore(position)
     }
 
-    /// Scrolls `range` to the middle of the view unless it is already on screen.
     func reveal(_ range: NSRange) {
         let isOnTheWay = scrollTask != nil
         scrollTask?.cancel()
@@ -1453,7 +1449,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
 
-        // Only the last stretch of a long way is worth watching.
         for _ in 0..<3 {
             guard let target = scrollY(centering: range), abs(target - clipView.bounds.minY) > height / 2 else {
                 break

@@ -94,7 +94,6 @@ private struct SearchCaseGenerator {
         self.pieces = pieces
     }
 
-    /// Few distinct pieces per document, so that queries match often and nearly match even more often.
     mutating func next() -> (text: String, query: String, gap: Int) {
         let local = (0..<Int.random(in: 1...5, using: &random)).map { _ in pieces.randomElement(using: &random)! }
         func run(_ lengths: ClosedRange<Int>) -> String {
@@ -117,7 +116,6 @@ private struct SeededGenerator: RandomNumberGenerator {
     }
 }
 
-/// Tries the query at every character. Case comes from `String`, word characters from ICU.
 private struct ReferenceSearch {
     private let wordCharacter = try! NSRegularExpression(pattern: #"^[\w&&[^\p{Ideographic}\u3040-\u309F]]$"#)
     private var joinsWords: [Unicode.Scalar: Bool] = [:]

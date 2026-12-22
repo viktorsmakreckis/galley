@@ -127,7 +127,6 @@ public final class GalleyTextView: NSTextView {
         onEffectiveAppearanceDidChange?()
     }
 
-    /// The current match is the selection too. Its highlight is drawn in place of the selection color.
     var showsSelectionAsMatch = false {
         didSet {
             if showsSelectionAsMatch != oldValue {

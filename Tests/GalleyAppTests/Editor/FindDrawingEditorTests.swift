@@ -3,7 +3,6 @@ import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
-/// What an editor window draws, as pixels.
 @MainActor
 private struct Drawing {
     static let scale = 2
@@ -31,7 +30,6 @@ private struct Drawing {
         max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) > 24
     }
 
-    /// The rows where the two drawings are not the same, to look at pixels only there.
     func rows(differingFrom other: Drawing) -> [Int] {
         (0..<bitmap.pixelsHigh).filter {
             let start = $0 * bitmap.bytesPerRow
@@ -168,7 +166,6 @@ final class FindDrawingEditorTests: XCTestCase {
         XCTAssertFalse(plain.rows(differingFrom: Drawing(of: view)).isEmpty)
     }
 
-    /// Only the lines on screen are searched for boxes, so each part of a long line needs its own look.
     func testMatchesAreDrawnInEveryPartOfALineHigherThanTheWindow() {
         let editor = EditorHarness(String(repeating: "some words ", count: 1_500) + "\n\nLast\n")
         let view = editor.controller.scrollView
@@ -190,7 +187,6 @@ final class FindDrawingEditorTests: XCTestCase {
         }
     }
 
-    /// The count includes every character of the source, so stepping onto any of them has to show something.
     func testTheCurrentMatchIsDrawnWhereverItIs() {
         let blocks = [
             "# Heading", "## Two ##", "Setext\n===", "> quote", "> > deep", "- bullet", "  * nested", "1. number",

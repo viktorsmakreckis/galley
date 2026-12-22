@@ -4,7 +4,6 @@ import GalleyCore
 public enum FindBarStatus: Equatable {
     case empty
     case searching
-    /// `current` counts from 1. It is `nil` while the caret is not on a match.
     case matches(current: Int?, total: Int)
     case replaced(Int)
     case failed(DocumentSearchFailure)
@@ -32,11 +31,9 @@ protocol FindBarViewDelegate: AnyObject {
     func findBarReplaceAll(_ bar: FindBarView)
     func findBarToggleReplaceRow(_ bar: FindBarView)
     func findBarClose(_ bar: FindBarView)
-    /// Undoes edits to the document once there is no typing left to undo in the fields.
     func documentUndoManager(for bar: FindBarView) -> UndoManager?
 }
 
-/// The find and replace card above the text. It holds what the user typed, and leaves searching to its delegate.
 @MainActor
 public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceValidations {
     let queryField = FindBarTextField(placeholder: "Find", identifier: "galley.findBar.query")
@@ -63,7 +60,6 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     private static let rowHeight: CGFloat = 26
     private static let rowSpacing: CGFloat = 8
     private static let gap: CGFloat = 8
-    /// Below this width the buttons move to rows of their own.
     private static let compactWidth: CGFloat = 500
 
     init() {
@@ -173,7 +169,6 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         }
     }
 
-    /// Whether an input method is still composing text in one of the fields.
     var hasMarkedText: Bool {
         fieldEditor?.hasMarkedText() ?? false
     }
@@ -426,7 +421,6 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         redoTarget?.redo()
     }
 
-    /// Cmd+C sends this from everywhere in the window.
     @objc func copyMarkdown(_ sender: Any?) {
         fieldEditor?.copy(sender)
     }

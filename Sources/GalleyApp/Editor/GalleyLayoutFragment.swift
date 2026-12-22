@@ -340,7 +340,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             break
         }
 
-        // An empty line has nothing to draw, unless a match is on it.
         if let layoutDelegate, MainActor.assumeIsolated({ !layoutDelegate.matchHighlights.ranges.isEmpty }) {
             bounds = bounds.union(
                 CGRect(x: -2, y: 0, width: MatchHighlightStyle.lineBreakWidth + 4, height: layoutFragmentFrame.height)
@@ -452,7 +451,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             if boxes.isEmpty, isCurrent, drawn.contains(match.lowerBound) {
                 boxes = self.boxes(ofText: match.lowerBound..<match.lowerBound, at: origin)
                 if boxes.isEmpty, case .pipeTable(let row) = decoration.blockSurface {
-                    // The line break after a rendered table row.
                     let width = MatchHighlightStyle.lineBreakWidth
                     let card = pipeTableCardRect(for: row, at: origin)
                     boxes = [CGRect(x: card.maxX - width, y: card.minY, width: width, height: card.height)]
@@ -462,12 +460,9 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
     }
 
-    /// The text on the lines being drawn now. One paragraph can be many times as high as the window.
     private func drawnText(at origin: CGPoint, in context: CGContext) -> Range<Int>? {
         var lines = textLineFragments
-        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
-            // A rendered row does not use the lines TextKit laid out.
-        } else {
+        if !isRenderedTableRow {
             let clip = context.boundingBoxOfClipPath
             lines = lines.filter { line in
                 let minY = origin.y + line.typographicBounds.minY
@@ -481,7 +476,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         return start + first.characterRange.location..<start + NSMaxRange(last.characterRange)
     }
 
-    /// The `#` of a heading, the `>` of a quote and the fences of a code block are drawn beside the text.
     private func boxes(ofHangingMarkerIn range: Range<Int>, at origin: CGPoint) -> [CGRect] {
         guard let marker = decoration.hangingMarker,
               range.overlaps(
@@ -491,7 +485,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         else {
             return []
         }
-        // The marker is highlighted as a whole when it is not shown the way it is written.
         let length = marker.displayText.utf16.count
         var visible = 0..<length
         if marker.markerRange.length == length {
@@ -509,7 +502,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         ]
     }
 
-    /// Boxes around the glyphs of `range`, one per line. Hidden text has none.
     func boxes(ofText range: Range<Int>, at origin: CGPoint) -> [CGRect] {
         if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
             let decorated = (range.lowerBound - offsetShift)..<(range.upperBound - offsetShift)

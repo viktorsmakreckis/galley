@@ -1,22 +1,18 @@
 import AppKit
 import GalleyCore
 
-/// The search matches to draw, in document order.
 struct MatchHighlights: Equatable {
     static let none = MatchHighlights(ranges: [], currentIndex: nil)
 
     var ranges: [UTF16Range]
     var currentIndex: Int?
 
-    /// The matches that touch `text`. An empty match at either end counts.
     func indices(touching text: Range<Int>) -> Range<Int> {
-        let lower = ranges.firstIndex(ordered: { $0.upperBound.rawValue >= text.lowerBound })
-        let upper = ranges.firstIndex(ordered: { $0.lowerBound.rawValue > text.upperBound })
+        let lower = ranges.partitioningIndex(where: { $0.upperBound.rawValue >= text.lowerBound })
+        let upper = ranges.partitioningIndex(where: { $0.lowerBound.rawValue > text.upperBound })
         return lower..<max(lower, upper)
     }
 
-    /// Keeps the matches on screen in place until the next search. Matches outside `visible` are dropped,
-    /// so typing costs the same however many there are.
     mutating func textDidChange(in edited: Range<Int>, delta: Int, visible: Range<Int>) {
         ranges = ranges[indices(touching: visible)].compactMap { range in
             if range.upperBound.rawValue <= edited.lowerBound {
@@ -34,8 +30,7 @@ struct MatchHighlights: Equatable {
 }
 
 extension Array {
-    /// Binary search for the first element that satisfies `predicate`, which all later ones must satisfy too.
-    func firstIndex(ordered predicate: (Element) -> Bool) -> Int {
+    func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
         var low = startIndex
         var high = endIndex
         while low < high {
@@ -50,8 +45,6 @@ extension Array {
     }
 }
 
-/// How one match looks. The colors are blended into the finished drawing, because each paragraph paints
-/// opaque code blocks, table rows and inline code behind its own text and would cover anything below.
 enum MatchHighlightStyle {
     private static let match = ChromePalette.adaptiveColor(light: 0xFFEFA8, dark: 0x4A3B0C)
     private static let currentMatch = ChromePalette.adaptiveColor(light: 0xFFC53D, dark: 0x7A4E00)

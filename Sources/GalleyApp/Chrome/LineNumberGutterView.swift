@@ -29,7 +29,6 @@ public final class LineNumberGutterView: NSView {
 
         super.init(frame: frame)
 
-        // The number of a line that is scrolled half out of view must not end up in the bars above the text.
         clipsToBounds = true
         setAccessibilityElement(false)
         setAccessibilityIdentifier("galley.chrome.lineNumberGutter")

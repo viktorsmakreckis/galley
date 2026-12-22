@@ -6,14 +6,9 @@ public enum FindDirection: Sendable {
     case backward
 }
 
-/// Finds and replaces text in one editor, driven by its find bar.
-///
-/// The current match is always the one selected in the editor, so moving the caret, undo and reloads
-/// need no bookkeeping here.
 @MainActor
 public final class FindController: FindBarViewDelegate {
     private enum Results {
-        /// The text or the query changed since the last search.
         case outdated
         case searching
         case found([DocumentSearchMatch])
@@ -22,7 +17,6 @@ public final class FindController: FindBarViewDelegate {
 
     private enum FollowUp {
         case none
-        /// Shows the match nearest to where typing the query began.
         case preview
         case step(FindDirection)
         case select(atOrAfter: Int)
@@ -31,7 +25,7 @@ public final class FindController: FindBarViewDelegate {
         case report(replaced: Int)
     }
 
-    private static let refreshDelay: Duration = .milliseconds(100)
+    private static let refreshDelay: TimeInterval = 0.1
     private static let searchingNoticeDelay: Duration = .milliseconds(200)
 
     private unowned let editor: GalleyEditorController
@@ -39,8 +33,7 @@ public final class FindController: FindBarViewDelegate {
     private var results = Results.outdated
     private var followUp = FollowUp.none
     private var searchTask: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
-    /// Where the user was before typing a query moved the selection. Esc goes back there.
+    private var refreshTimer: Timer?
     private var previewOrigin: (selection: NSRange, position: GalleyEditorController.ReadingPosition?)?
     private var isMovingSelection = false
 
@@ -60,7 +53,6 @@ public final class FindController: FindBarViewDelegate {
         scrollView.showsDocumentFindBar
     }
 
-    /// Whether the count and highlights show the last search of the current text and query.
     var isUpToDate: Bool {
         switch results {
         case .outdated, .searching: false
@@ -82,7 +74,7 @@ public final class FindController: FindBarViewDelegate {
     private var currentIndex: Int? {
         let selection = textView.selectedRange()
         let matches = matches
-        let index = matches.firstIndex(ordered: {
+        let index = matches.partitioningIndex(where: {
             ($0.range.lowerBound.rawValue, $0.range.length) >= (selection.location, selection.length)
         })
         return index < matches.count && matches[index].range.nsRange == selection ? index : nil
@@ -121,7 +113,6 @@ public final class FindController: FindBarViewDelegate {
         highlight([])
     }
 
-    /// Forgets everything, for an editor that starts over in another workspace.
     func reset() {
         guard scrollView.documentFindBar != nil else {
             return
@@ -132,7 +123,6 @@ public final class FindController: FindBarViewDelegate {
         bar.clear()
     }
 
-    /// Without a query there is nothing to step to, so this opens the bar.
     public func step(_ direction: FindDirection) {
         guard !bar.query.isEmpty else {
             open()
@@ -157,14 +147,10 @@ public final class FindController: FindBarViewDelegate {
             delta: delta,
             visible: visibleText
         )
-        refreshTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.refreshDelay)
-            guard !Task.isCancelled, let self else {
-                return
+        refreshTimer = .scheduledTimer(withTimeInterval: Self.refreshDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.search(then: .none)
             }
-            // The search cancels a waiting refresh. It must not find this one, or it would stop itself.
-            refreshTask = nil
-            search(then: .none)
         }
     }
 
@@ -190,13 +176,12 @@ public final class FindController: FindBarViewDelegate {
 
     private func invalidateResults() {
         searchTask?.cancel()
-        refreshTask?.cancel()
+        refreshTimer?.invalidate()
         results = .outdated
     }
 
     // MARK: Searching
 
-    /// Runs `action` on up to date matches. While a pattern is still being searched, only the last action waits.
     private func run(_ action: FollowUp) {
         switch results {
         case .outdated:
@@ -210,7 +195,7 @@ public final class FindController: FindBarViewDelegate {
 
     private func search(then action: FollowUp) {
         searchTask?.cancel()
-        refreshTask?.cancel()
+        refreshTimer?.invalidate()
         followUp = action
         let query = bar.query
         let options = bar.options
@@ -230,11 +215,9 @@ public final class FindController: FindBarViewDelegate {
             }
             let result = await Self.searchInBackground(query, options: options, in: buffer)
             notice.cancel()
-            guard !Task.isCancelled, let self else {
-                return
+            if !Task.isCancelled {
+                self?.finishSearch(result)
             }
-            searchTask = nil
-            finishSearch(result)
         }
     }
 
@@ -282,7 +265,7 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func wrappedIndex(atOrAfter location: Int) -> Int {
-        let index = matches.firstIndex(ordered: { $0.range.lowerBound.rawValue >= location })
+        let index = matches.partitioningIndex(where: { $0.range.lowerBound.rawValue >= location })
         return index == matches.count ? 0 : index
     }
 
@@ -325,7 +308,7 @@ public final class FindController: FindBarViewDelegate {
         case (.backward, let current?):
             select((current + count - 1) % count)
         case (.backward, nil):
-            let next = matches.firstIndex(ordered: { $0.range.upperBound.rawValue > selection.location })
+            let next = matches.partitioningIndex(where: { $0.range.upperBound.rawValue > selection.location })
             select((next + count - 1) % count)
         }
     }
@@ -339,7 +322,6 @@ public final class FindController: FindBarViewDelegate {
         editor.reveal(range)
     }
 
-    /// The editor shows raw Markdown around the selection, so this also reveals a match in hidden text.
     private func moveSelection(to range: NSRange) {
         isMovingSelection = true
         textView.clearSelectionAnchor()
@@ -363,7 +345,6 @@ public final class FindController: FindBarViewDelegate {
         }
         let end = edit.range.lowerBound.rawValue + edit.replacement.utf16.count
         apply(edit, actionName: "Replace", selection: NSRange(location: end, length: 0))
-        // An empty match, such as the end of a line, is still there behind the inserted text.
         search(then: .select(atOrAfter: match.range.isEmpty ? end + 1 : end))
     }
 
@@ -389,7 +370,7 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func offsetAfterReplacingAll(_ offset: Int) -> Int {
-        let before = matches.prefix(matches.firstIndex(ordered: { $0.range.lowerBound.rawValue >= offset }))
+        let before = matches.prefix(matches.partitioningIndex(where: { $0.range.lowerBound.rawValue >= offset }))
         guard let edit = edit(replacing: Array(before)) else {
             return offset
         }
@@ -402,7 +383,6 @@ public final class FindController: FindBarViewDelegate {
         isMovingSelection = true
         editor.applySearchEdit(edit, actionName: actionName, selection: selection)
         isMovingSelection = false
-        // Cmd+Z in the find bar should now undo the replacement, not the typing before it.
         bar.forgetTypingUndo()
     }
 
