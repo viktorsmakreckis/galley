@@ -1,3 +1,5 @@
+import Foundation
+
 /// A list marker with no text after it yet, laid out as the list item it becomes.
 ///
 /// The grammar sees something else there until text follows. In `- a⏎  - ` the second dash underlines a
@@ -31,7 +33,7 @@ struct UnfinishedListItem {
         return items
     }
 
-    private init?(engine: DualGrammarEngine, at offset: UTF16CodeUnitOffset) {
+    fileprivate init?(engine: DualGrammarEngine, at offset: UTF16CodeUnitOffset) {
         guard let line = engine.bridge.lineIndex(for: offset),
               let lineRange = engine.bridge.lineUTF16Range(for: line),
               lineRange.length <= Self.maximumLineLength
@@ -110,5 +112,29 @@ struct UnfinishedListItem {
             }
         }
         return items[..<countFromTopLevel].reversed()
+    }
+}
+
+extension DualGrammarEngine {
+    /// The text that looks different while the caret is at `selection`: an empty item, and the paragraph above,
+    /// which the dash turns into a heading once the caret is gone. Nearly always `nil`.
+    public func textShapedByCaret(at selection: UTF16Range?) -> UTF16Range? {
+        guard let selection, selection.isEmpty, UnfinishedListItem(engine: self, at: selection.lowerBound) != nil else {
+            return nil
+        }
+        let source = MarkdownSource(engine: self)
+        let item = source.line(at: selection.lowerBound.rawValue)
+        var first = item
+        while let above = source.line(before: first),
+              !above.units.allSatisfy({ $0.isBlank || $0 == UInt16(ascii: ">") })
+        {
+            first = above
+            // An empty item right below a paragraph is part of it.
+            let prefix = MarkdownLinePrefix(above.units)
+            if let container = prefix.containers.last, !container.marker.isQuote, !prefix.isContentBlank {
+                break
+            }
+        }
+        return UTF16Range(nsRange: NSRange(location: first.start, length: item.end - first.start))
     }
 }

@@ -107,4 +107,56 @@ final class UnfinishedListItemTests: XCTestCase {
         XCTAssertEqual(layout("- a\n  - \n", caret: nil).headings, 1)
         XCTAssertEqual(layout("Title\n---\n", caret: 9).headings, 1)
     }
+    private func headings(_ engine: DualGrammarEngine, caret: Int?) -> Set<UTF16Range> {
+        let selection = caret.map { UTF16Range(emptyAt: UTF16CodeUnitOffset(exact: $0)!) }
+        let plan = ConcealmentPlan.build(engine: engine, selection: selection, chromeMode: .technicalIDE)
+        return Set(plan.semanticSpans.filter {
+            switch $0.kind {
+            case .heading, .headingUnderline: true
+            default: false
+            }
+        }.map(\.range))
+    }
+
+    /// The editor draws only this text again when the caret comes or goes.
+    func testTheTextThatChangesWithTheCaretIsKnown() {
+        var random = SplitMix64(seed: 11)
+        var changes = 0
+        let lines = ["- one", "  - two", "  - ", "- ", "  more", "    more", "text", "", "> - q", ">   - ", "> text", "1. one", "   - ", "-", "+ "]
+        for _ in 0..<3_000 {
+            let text = (0..<Int.random(in: 2...8, using: &random)).map { _ in lines.randomElement(using: &random)! }
+                .joined(separator: "\n") + "\n"
+            let engine = DualGrammarEngine(text)
+            let withoutCaret = headings(engine, caret: nil)
+            var start = 0
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                let caret = start + line.utf16.count
+                start = caret + 1
+                let changed = headings(engine, caret: caret).symmetricDifference(withoutCaret)
+                let shaped = engine.textShapedByCaret(at: UTF16Range(emptyAt: UTF16CodeUnitOffset(exact: caret)!))
+                changes += changed.isEmpty ? 0 : 1
+                XCTAssertTrue(
+                    changed.allSatisfy { range in
+                        shaped.map { $0.lowerBound <= range.lowerBound && range.upperBound <= $0.upperBound } ?? false
+                    },
+                    "caret at \(caret) in \(text.debugDescription)"
+                )
+            }
+        }
+        XCTAssertGreaterThan(changes, 500)
+    }
+
+    func testOnlyTheItemAndTheParagraphAboveItChangeWithTheCaret() {
+        func shaped(_ marked: String) -> String? {
+            let start = MarkedText(marked)
+            return start.assistant().source.engine.textShapedByCaret(at: start.selection)
+                .map { (start.text as NSString).substring(with: $0.nsRange) }
+        }
+        let paragraph = "- two\n" + String(repeating: "  more\n", count: 150)
+        XCTAssertEqual(shaped("- one\n" + paragraph + "  - ¦\n\nend"), paragraph + "  - ")
+        XCTAssertEqual(shaped("text\n\none\n- ¦\nnext"), "one\n- ")
+        XCTAssertEqual(shaped("> text\n>\n> one\n> - ¦\n"), "> one\n> - ")
+        XCTAssertNil(shaped("- one\n  - tw¦o\n"))
+        XCTAssertNil(shaped("- one\n  ‹- ›\n"))
+    }
 }
