@@ -598,6 +598,34 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.frame(at: two).height, asItem)
     }
 
+    func testAnItemFarFromTheCaretTurnsIntoAHeadingAndBack() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + String(repeating: "text\n\n", count: 1_000) + "end")
+        let asItem = editor.frame(at: 2).height
+        let caret = editor.textView.selectedRange()
+        editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+        editor.select(caret)
+        XCTAssertEqual(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAFarCaretJumpLeavesTheTextInBetweenAlone() {
+        let blocks = String(repeating: "## Section\n\n1. one\n2. two\n\n> quote\n\n", count: 400)
+        let editor = makeEditor("¦start\n\n" + blocks + "middle\n\n" + blocks + "end")
+        var redrawn: [NSRange] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: editor.textView.galleyTextStorage,
+            queue: nil
+        ) { [editor] _ in
+            MainActor.assumeIsolated { redrawn.append(editor.textView.galleyTextStorage.editedRange) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for word in ["middle", "end", "start"] {
+            editor.controller.setSelection(NSRange(location: editor.range(word).location, length: 0))
+            XCTAssertEqual(redrawn, [], word)
+        }
+    }
+
     func testAnEmptyItemAtTheEndOfTheFileKeepsTheListInPlaceWhenTheCaretLeaves() {
         let editor = makeEditor("intro\n\n- one\n  - two\n  - ¦")
         let before = editor.frame(at: editor.range("two").location)

@@ -212,6 +212,7 @@ public final class EditorDocumentState {
 
         let oldSelection = activeSelection
         let oldPlan = currentPlan
+        let oldViewportLineRange = viewportLineRange
         activeSelection = clampedSelection
         invalidateAccessibilityCache()
 
@@ -244,16 +245,10 @@ public final class EditorDocumentState {
             }
         }
 
-        // The caret alone can make a line a list item. Without it, the `-` there may underline a heading.
-        if oldPlan.listItems.map(\.line) != newPlan.listItems.map(\.line) {
-            let isBlockSpan = { (span: SemanticSpan) in Self.isBlockStructuralSemanticSpan(span.kind) }
-            let changed = Set(oldPlan.semanticSpans.filter(isBlockSpan))
-                .symmetricDifference(newPlan.semanticSpans.filter(isBlockSpan))
-            dirtyUTF16Ranges += changed.map(\.range)
-        }
-
         let oldActiveLine = oldSelection.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
         let newActiveLine = clampedSelection.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
+        dirtyUTF16Ranges += blockRangesShapedByCaret(on: oldActiveLine, in: oldPlan, covering: oldViewportLineRange)
+        dirtyUTF16Ranges += blockRangesShapedByCaret(on: newActiveLine, in: newPlan, covering: viewportLineRange)
         if oldActiveLine != newActiveLine {
             if let oldLine = oldActiveLine,
                hasHangingMarker(on: oldLine, in: oldPlan),
@@ -998,6 +993,31 @@ public final class EditorDocumentState {
         }
         let paddedEnd = UTF8ByteOffset(exact: highRange.upperBound.rawValue + max(0, paddingBytes)) ?? highRange.upperBound
         return UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: paddedEnd) ?? lowRange
+    }
+
+    /// The caret alone can make a line a list item. Without it, the `-` there may underline a heading.
+    ///
+    /// Compares `plan` with one of the same lines without a caret. After a jump, the plans before and after it
+    /// cover other lines and have nothing in common.
+    private func blockRangesShapedByCaret(
+        on line: DocumentLineIndex?,
+        in plan: ConcealmentPlan,
+        covering lineRange: ClosedRange<DocumentLineIndex>
+    ) -> [UTF16Range] {
+        // Saves the second plan for every other caret move. Only an empty item can depend on the caret.
+        guard plan.listItems.contains(where: { $0.line == line && $0.contentRange.isEmpty }) else {
+            return []
+        }
+        let withoutCaret = ConcealmentPlan.build(
+            engine: engine,
+            lineRange: lineRange,
+            selection: nil,
+            chromeMode: chromeMode
+        )
+        let isBlockSpan = { (span: SemanticSpan) in Self.isBlockStructuralSemanticSpan(span.kind) }
+        return Set(plan.semanticSpans.filter(isBlockSpan))
+            .symmetricDifference(withoutCaret.semanticSpans.filter(isBlockSpan))
+            .map(\.range)
     }
 
     private func hasHangingMarker(on line: DocumentLineIndex, in plan: ConcealmentPlan) -> Bool {
