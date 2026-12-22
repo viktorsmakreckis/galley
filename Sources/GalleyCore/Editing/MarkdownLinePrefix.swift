@@ -177,7 +177,7 @@ struct MarkdownLinePrefix {
 
     /// Text that keeps a new line inside the first `count` containers. List markers become equally
     /// wide indentation, except a final one when `startsNewItem` is set.
-    func continuation(through count: Int, startsNewItem: Bool) -> [UInt16] {
+    func continuation(through count: Int, startsNewItem: Bool, addsCheckbox: Bool) -> [UInt16] {
         var result: [UInt16] = []
         for (index, container) in containers.prefix(count).enumerated() {
             result += units[container.indent]
@@ -190,7 +190,7 @@ struct MarkdownLinePrefix {
             }
             result += units[container.padding]
         }
-        if startsNewItem, checkbox != nil {
+        if addsCheckbox {
             result += "[ ] ".utf16
         }
         return result

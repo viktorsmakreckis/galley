@@ -113,6 +113,22 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("te‹xt\n- one› more")
     }
 
+    func testASelectionThatReachesIntoATaskKeepsItsCheckbox() {
+        assertEnter("- a‹\n›- [x] done", "- a\n- ¦[x] done")
+        assertEnter("- a‹\n›- [ ] open", "- a\n- ¦[ ] open")
+        assertEnter("- a‹\n- ›[X] done", "- a\n- ¦[X] done")
+        assertEnter("- one ‹two\n- three\n›  - [x] done", "- one \n- ¦[x] done")
+        assertEnter("- [ ] a‹\n›- [x] done", "- [ ] a\n- ¦[x] done")
+        assertEnter("- [x] a‹\n›- [ ] open", "- [x] a\n- ¦[ ] open")
+        assertEnter("1. a‹\r\n›2. [x] done\r\n", "1. a\r\n2. ¦[x] done\r\n")
+        assertEnter("> - a‹\n›> - [x] done", "> - a\n> - ¦[x] done")
+        assertEnter("> a‹\n›> - [x] done", "> a\n> ¦- [x] done")
+
+        assertEnter("- a‹\n- [x] ›done", "- a\n- ¦done")
+        assertEnter("- [x] a‹\n›- b", "- [x] a\n- [ ] ¦b")
+        assertPlainEnter("a‹\n›- [x] done")
+    }
+
     func testLineEndingsArePreserved() {
         assertEnter("- a\r\n- b¦\r\n", "- a\r\n- b\r\n- ¦\r\n")
         assertEnter("- a\r- b¦\r- c", "- a\r- b\r- ¦\r- c")

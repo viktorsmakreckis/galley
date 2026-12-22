@@ -2,7 +2,7 @@ extension MarkdownEditAssistant {
     /// The edit for Enter, or `nil` for a plain line break.
     ///
     /// - A list item or quote carries on: `N.` counts up, a task starts unchecked, and text after the
-    ///   caret moves to the new item.
+    ///   caret moves to the new item. When the selection reaches into a task below, that keeps its checkbox.
     /// - An empty item or quote line loses its marker. A list inside a quote leaves the quote in place.
     /// - With the caret in or before the marker, the whole line moves down.
     /// - Literal text (code, HTML, frontmatter) never continues a list. Inside a quote it keeps the `>`,
@@ -41,9 +41,14 @@ extension MarkdownEditAssistant {
                 ? plan([.insert(newline, at: line.start, pushesSelection: true)], selection: selection)
                 : nil
         }
+        let rest = remainingText(after: selection.upperBound, startsNewItem: prefix.containers.last?.marker.isQuote == false)
         return breakLine(
-            replacing: selection.lowerBound..<startOfRemainingText(after: selection.upperBound),
-            with: newline + prefix.continuation(through: prefix.containers.count, startsNewItem: true)
+            replacing: selection.lowerBound..<rest.start,
+            with: newline + prefix.continuation(
+                through: prefix.containers.count,
+                startsNewItem: true,
+                addsCheckbox: prefix.checkbox != nil && !rest.hasCheckbox
+            )
         )
     }
 
@@ -64,7 +69,7 @@ extension MarkdownEditAssistant {
         }
         return breakLine(
             replacing: selection,
-            with: newline + prefix.continuation(through: innermostQuote + 1, startsNewItem: false)
+            with: newline + prefix.continuation(through: innermostQuote + 1, startsNewItem: false, addsCheckbox: false)
         )
     }
 
@@ -73,14 +78,19 @@ extension MarkdownEditAssistant {
         return MarkdownEditPlan(replacing: range, with: text, selecting: caret..<caret)
     }
 
-    /// Skips the spaces, and any list or quote marker, that would otherwise end up doubled behind the new marker.
-    private func startOfRemainingText(after offset: Int) -> Int {
+    /// Skips the spaces, and any list or quote marker, that would otherwise end up doubled behind the new
+    /// marker. A checkbox after `offset` stays. In a quote, so does the list marker that it needs.
+    private func remainingText(after offset: Int, startsNewItem: Bool) -> (start: Int, hasCheckbox: Bool) {
         let line = source.line(at: offset)
         let prefix = MarkdownLinePrefix(line.units)
+        let checkbox = prefix.checkbox.flatMap { offset - line.start <= $0.lowerBound ? $0 : nil }
         var local = offset - line.start
-        if !prefix.containers.isEmpty {
+        if let checkbox {
+            let lastItem = prefix.containers[prefix.containers.count - 1]
+            local = max(local, startsNewItem ? checkbox.lowerBound : lastItem.markerRange.lowerBound)
+        } else if !prefix.containers.isEmpty {
             local = max(local, prefix.contentStart)
         }
-        return line.start + MarkdownLinePrefix.skipBlanks(in: line.units, from: local)
+        return (line.start + MarkdownLinePrefix.skipBlanks(in: line.units, from: local), checkbox != nil)
     }
 }
