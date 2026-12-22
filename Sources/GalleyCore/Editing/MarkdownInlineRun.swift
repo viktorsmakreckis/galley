@@ -11,155 +11,123 @@ struct MarkdownInlineRun {
         spans = parser.spans(in: units)
     }
 
-    enum CaretToggle {
-        /// The caret steps over the closing delimiter.
-        case move(to: Int)
-        /// The closing delimiter moves in front of the spaces before the caret, which belongs after the splice.
-        case end(TextSplice)
-        case remove([TextSplice])
-        case add([TextSplice])
-    }
-
-    /// Toggles `style` for the text about to be typed at `caret`. `nil` when a second press would not
-    /// restore this exact text.
-    func toggle(_ style: MarkdownInlineStyle, at caret: Int) -> CaretToggle? {
-        let toggle = toggleWithoutCheck(style, at: caret)
-        guard case .add(let splices) = toggle else {
-            return toggle
+    /// The styles around `caret`, outermost first, as the text shows them. A style that ends right before the
+    /// caret counts too.
+    func pairs(around caret: Int) -> [StylePair] {
+        func contains(_ span: InlineSpan) -> Bool {
+            span.range.lowerBound < caret && caret <= span.range.upperBound
         }
-        let added = MarkdownInlineRun(units: splices.applied(to: units), parser: parser)
-        guard case .remove(let inverse) = added.toggleWithoutCheck(style, at: splices.mappedOffset(caret)),
-              inverse.applied(to: added.units) == units
-        else {
-            return nil
-        }
-        return toggle
-    }
-
-    private func toggleWithoutCheck(_ style: MarkdownInlineStyle, at caret: Int) -> CaretToggle? {
+        let shown = spans.filter(contains).compactMap(pair)
         guard let typed = withLetter(at: caret) else {
-            let closings = closingDelimiters(of: style)
-            if let target = closings.first(where: { $0.lowerBound == caret })?.upperBound
-                ?? closings.first(where: { $0.upperBound == caret })?.lowerBound {
-                return .move(to: target)
-            }
-            return removal(of: style, from: caret..<caret).map(CaretToggle.remove)
-                ?? additionWithoutCheck(of: style, to: caret..<caret).map(CaretToggle.add)
+            return shown
         }
-        func withoutLetter(_ splices: [TextSplice]) -> [TextSplice] {
-            splices.map { $0.range.lowerBound > caret ? $0.shifted(by: -1) : $0 }
-        }
-        if let emptyPair = huggingDelimiters(of: style, around: caret..<caret)
-            ?? typed.huggingDelimiters(of: style, around: caret..<caret + 1).map(withoutLetter) {
-            return .remove(emptyPair)
-        }
-        if let closing = typed.closingDelimiters(of: style).first(where: { $0.lowerBound == caret + 1 }) {
-            let end = closing.upperBound - 1
-            let textEnd = trimmed(0..<caret).upperBound
-            guard textEnd < caret, style != .inlineCode else {
-                return .move(to: end)
-            }
-            let splice = TextSplice(textEnd..<end, Array(units[caret..<end] + units[textEnd..<caret]))
-            // In `**a\ **` the backslash would escape the delimiter.
-            let ended = MarkdownInlineRun(units: [splice, Self.letter(at: end)].applied(to: units), parser: parser)
-            if ended.closingDelimiters(of: style).contains(where: { $0.lowerBound == textEnd }) {
-                return .end(splice)
-            }
-        } else if let closing = closingDelimiters(of: style).first(where: { $0.upperBound == caret }) {
-            return .move(to: closing.lowerBound)
-        }
+        let around = typed.spans.filter { $0.content.contains(caret) }
+            .compactMap { typed.pair(of: $0)?.shifted(opening: 0, closing: -1) }
+        return (around + shown.filter { $0.closing.upperBound == caret })
+            .sorted { $0.opening.lowerBound < $1.opening.lowerBound }
+    }
 
-        let letter = caret..<caret + 1
-        guard typed.core(of: letter, for: style) == letter else {
+    /// This run once a letter is typed at `caret`, when that gives more delimiters a partner. `**word ¦**` is not
+    /// bold until then because of the space.
+    private func withLetter(at caret: Int) -> MarkdownInlineRun? {
+        // In `*.txt and ¦*.md`, the asterisk belongs to what follows.
+        let next = units[caret...].first { !"*_~".utf16.contains($0) }
+        guard caret == 0 || !units[caret - 1].isBlank || next?.isBlank ?? true else {
             return nil
         }
-        return typed.removal(of: style, from: letter).map { .remove(withoutLetter($0)) }
-            ?? typed.additionWithoutCheck(of: style, to: letter).map { .add(withoutLetter($0)) }
+        let letter = TextSplice.insert([UInt16(ascii: "x")], at: caret, pushesSelection: false)
+        let typed = MarkdownInlineRun(units: [letter].applied(to: units), parser: parser)
+        return typed.spans.delimiterCount > spans.delimiterCount ? typed : nil
     }
 
-    /// Every place where a closing delimiter of `style` can be.
-    private func closingDelimiters(of style: MarkdownInlineStyle) -> [Range<Int>] {
-        spans.filter { $0.kind == style.spanKind }.flatMap(closingDelimiterPlaces)
-    }
-
-    /// This run once a letter is typed at `caret`, when that gives more delimiters a partner. `**word ¦**` is
-    /// not bold until then because of the space.
-    private func withLetter(at caret: Int) -> MarkdownInlineRun? {
-        let typed = MarkdownInlineRun(units: [Self.letter(at: caret)].applied(to: units), parser: parser)
-        return typed.pairedDelimiterCount > pairedDelimiterCount ? typed : nil
-    }
-
-    private var pairedDelimiterCount: Int {
-        spans.reduce(0) { $0 + ($1.kind == .atom ? 0 : $1.opening.count + $1.closing.count) }
-    }
-
-    private static func letter(at offset: Int) -> TextSplice {
-        .insert([UInt16(ascii: "x")], at: offset, pushesSelection: false)
-    }
-
-    /// Where the closing delimiter of `span` can be. In `***both***` bold and italic can end in either order,
-    /// so each has two places. The space that pads `` `a` `` counts as part of the delimiter.
-    private func closingDelimiterPlaces(of span: InlineSpan) -> [Range<Int>] {
-        let closing = span.closing
-        guard span.kind != .code else {
-            return [closing.lowerBound - codePadding(of: span)..<closing.upperBound, closing]
+    private func pair(of span: InlineSpan) -> StylePair? {
+        MarkdownInlineStyle.allCases.first { $0.spanKind == span.kind }.map { style in
+            let padding = codePadding(of: span)
+            return StylePair(
+                style: style,
+                opening: span.opening.lowerBound..<span.opening.upperBound + padding,
+                closing: span.closing.lowerBound - padding..<span.closing.upperBound
+            )
         }
-        let twin = spans.first { other in
-            [span.kind, other.kind].contains(.strong) && [span.kind, other.kind].contains(.emphasis)
-                && (other.content == span.range || other.range == span.content)
-                && units[other.closing.lowerBound] == units[closing.lowerBound]
+    }
+
+    /// Whether `style` can start at `caret`. Not inside code or a delimiter, and not where a stray backtick or
+    /// tilde would join the new delimiter.
+    func canStart(_ style: MarkdownInlineStyle, at caret: Int) -> Bool {
+        guard !isInsideUnstylableText(at: caret, for: style) else {
+            return false
         }
-        guard let twin else {
-            return [closing]
+        guard style == .inlineCode || style == .strikethrough else {
+            return true
         }
-        let both = min(closing.lowerBound, twin.closing.lowerBound)..<max(closing.upperBound, twin.closing.upperBound)
-        return [
-            both.lowerBound..<both.lowerBound + closing.count,
-            both.upperBound - closing.count..<both.upperBound
-        ]
+        let delimiter = style.delimiter[0]
+        let joinsText = caret > 0 && units[caret - 1] == delimiter
+        let joinsStrayDelimiter = caret < units.count && units[caret] == delimiter
+            && !spans.contains { $0.opening.lowerBound == caret }
+        return !joinsText && !joinsStrayDelimiter
     }
 
     /// Splices that remove `style` from `selection`, or `nil` when no selected text has it.
     func removal(of style: MarkdownInlineStyle, from selection: Range<Int>) -> [TextSplice]? {
-        if selection.isEmpty, let split = spans.last(where: { $0.splitsDelimiter(at: selection.lowerBound) }) {
-            guard split.kind == style.spanKind else {
-                return nil
-            }
-            // After a stray ` `` `, the grammar takes an empty pair of backticks as the closing delimiter.
-            return huggingDelimiters(of: style, around: selection) ?? removal(of: split)
-        }
-        guard let target = selection.isEmpty ? selection : core(of: selection, for: style) else {
+        guard let target = core(of: selection, for: style) else {
             return nil
         }
-        if let hugging = huggingDelimiters(of: style, around: target) {
-            return hugging
-        }
-
         let styled = spans.filter { span in
-            guard span.kind == style.spanKind else {
-                return false
-            }
-            if target.isEmpty {
-                return span.content.lowerBound <= target.lowerBound && target.upperBound <= span.content.upperBound
-            }
-            return style == .inlineCode
+            span.kind == style.spanKind && (style == .inlineCode
                 ? span.range == target || span.content.encloses(target)
-                : span.content.overlaps(target)
+                : span.content.overlaps(target))
         }
-        guard let innermost = styled.last else {
+        .compactMap(pair)
+        guard let first = styled.first else {
+            return looseDelimiters(of: style, around: target)
+        }
+        if styled.count == 1 {
+            return [.delete(nearest(to: target, first.opening)), .delete(nearest(to: target, first.closing))]
+        }
+        return styled.flatMap { [.delete($0.opening), .delete($0.closing)] }
+            .sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    /// The part of the same run of asterisks that touches `target`. It does not matter to the text which part of
+    /// `***` goes, but a selection that starts between them would move.
+    private func nearest(to target: Range<Int>, _ delimiter: Range<Int>) -> Range<Int> {
+        let gap = delimiter.upperBound <= target.lowerBound
+            ? delimiter.upperBound..<target.lowerBound
+            : target.upperBound..<max(target.upperBound, delimiter.lowerBound)
+        guard units[gap].allSatisfy({ $0 == units[delimiter.lowerBound] }) else {
+            return delimiter
+        }
+        return delimiter.shifted(by: delimiter.upperBound <= target.lowerBound ? gap.count : -gap.count)
+    }
+
+    /// Delimiters right around `target` that style nothing, as in `report*.md*`. Not those of its neighbors, as
+    /// in `*a*b*c*`, and not escaped ones.
+    private func looseDelimiters(of style: MarkdownInlineStyle, around target: Range<Int>) -> [TextSplice]? {
+        let delimiter = style.delimiter
+        let opening = target.lowerBound - delimiter.count..<target.lowerBound
+        let closing = target.upperBound..<target.upperBound + delimiter.count
+        guard (0..<units.count).encloses(opening.union(closing)),
+              units[opening].elementsEqual(delimiter), units[closing].elementsEqual(delimiter),
+              !spans.contains(where: { span in
+                  [opening, closing].contains { $0.overlaps(span.opening) || $0.overlaps(span.closing) }
+              })
+        else {
             return nil
         }
-        if target.isEmpty {
-            return removal(of: innermost)
-        }
-        return styled.flatMap(removal(of:)).sorted { $0.range.lowerBound < $1.range.lowerBound }
+        return [.delete(opening), .delete(closing)]
     }
 
     /// Splices that add `style` to `selection`, or `nil` when toggling again would not restore this exact text.
     func addition(of style: MarkdownInlineStyle, to selection: Range<Int>) -> [TextSplice]? {
-        guard let splices = additionWithoutCheck(of: style, to: selection) else {
+        guard let target = core(of: selection, for: style),
+              let (opening, closing) = delimiters(of: style, around: target)
+        else {
             return nil
         }
+        let splices = [
+            TextSplice.insert(opening, at: target.lowerBound, pushesSelection: true),
+            TextSplice.insert(closing, at: target.upperBound, pushesSelection: false)
+        ]
         let styled = MarkdownInlineRun(units: splices.applied(to: units), parser: parser)
         let styledSelection = splices.mappedRange(selection)
         guard let inverse = styled.removal(of: style, from: styledSelection),
@@ -171,27 +139,6 @@ struct MarkdownInlineRun {
         return splices
     }
 
-    private func additionWithoutCheck(of style: MarkdownInlineStyle, to selection: Range<Int>) -> [TextSplice]? {
-        guard let target = selection.isEmpty ? selection : core(of: selection, for: style),
-              !isInsideUnstylableText(target, for: style),
-              let (opening, closing) = delimiters(of: style, around: target)
-        else {
-            return nil
-        }
-        return [
-            TextSplice.insert(opening, at: target.lowerBound, pushesSelection: true),
-            TextSplice.insert(closing, at: target.upperBound, pushesSelection: false)
-        ]
-    }
-
-    private func removal(of span: InlineSpan) -> [TextSplice] {
-        let padding = codePadding(of: span)
-        return [
-            .delete(span.opening.lowerBound..<span.opening.upperBound + padding),
-            .delete(span.closing.lowerBound - padding..<span.closing.upperBound)
-        ]
-    }
-
     /// The number of spaces inside each delimiter that are not part of the code, as in ``` `` `a` `` ```.
     private func codePadding(of span: InlineSpan) -> Int {
         let content = units[span.content]
@@ -200,65 +147,10 @@ struct MarkdownInlineRun {
         return isPadded ? 1 : 0
     }
 
-    /// Delimiters typed directly against `target`, whether or not they parse as a span. This is what
-    /// finds an empty pair around the caret.
-    private func huggingDelimiters(of style: MarkdownInlineStyle, around target: Range<Int>) -> [TextSplice]? {
-        let delimiter = style.delimiter
-        let run = delimiterRun(delimiter[0], around: target)
-        let isPresent: Bool
-        switch style {
-        case .bold, .strikethrough:
-            isPresent = run >= 2
-        case .italic:
-            // `***` is bold plus italic, so an odd run is what carries the italic.
-            isPresent = !run.isMultiple(of: 2)
-        case .inlineCode:
-            isPresent = target.isEmpty && run == 1
-        }
-        guard isPresent else {
-            return nil
-        }
-        return [
-            .delete(target.lowerBound - delimiter.count..<target.lowerBound),
-            .delete(target.upperBound..<target.upperBound + delimiter.count)
-        ]
-    }
-
-    /// Length of the run of `delimiter` found on both sides of `target`. Escaped delimiters and those of a span
-    /// that only sits next to `target`, as in `**a**[b]`, do not count.
-    private func delimiterRun(_ delimiter: UInt16, around target: Range<Int>) -> Int {
-        func counts(_ offset: Int) -> Bool {
-            units.isDelimiter(delimiter, at: offset)
-                && !spans.contains { $0.kind == .atom && $0.range.contains(offset) }
-                && !isNeighborDelimiter(offset, of: target)
-        }
-        var lower = target.lowerBound
-        while lower > 0, counts(lower - 1) {
-            lower -= 1
-        }
-        var upper = target.upperBound
-        while upper < units.count, counts(upper) {
-            upper += 1
-        }
-        return min(target.lowerBound - lower, upper - target.upperBound)
-    }
-
-    private func isNeighborDelimiter(_ offset: Int, of target: Range<Int>) -> Bool {
+    private func isInsideUnstylableText(at caret: Int, for style: MarkdownInlineStyle?) -> Bool {
         spans.contains { span in
-            guard span.opening.contains(offset) || span.closing.contains(offset) else {
-                return false
-            }
-            return target.isEmpty
-                ? target.lowerBound <= span.range.lowerBound || target.lowerBound >= span.range.upperBound
-                : !span.range.overlaps(target)
-        }
-    }
-
-    private func isInsideUnstylableText(_ target: Range<Int>, for style: MarkdownInlineStyle?) -> Bool {
-        target.isEmpty && spans.contains { span in
-            span.splitsDelimiter(at: target.lowerBound)
-                || (span.isOpaque(to: style) && span.range.lowerBound < target.lowerBound
-                    && target.lowerBound < span.range.upperBound)
+            span.splitsDelimiter(at: caret)
+                || (span.isOpaque(to: style) && span.range.lowerBound < caret && caret < span.range.upperBound)
         }
     }
 
@@ -275,9 +167,6 @@ struct MarkdownInlineRun {
             || (target.upperBound < units.count && units[target.upperBound] == delimiter[0])
         guard !touchesDelimiter else {
             return nil
-        }
-        if target.isEmpty {
-            return (delimiter, delimiter)
         }
         guard style == .inlineCode else {
             let startsOrEndsWithTilde = units[target].first == .tilde || units[target].last == .tilde
@@ -321,7 +210,7 @@ struct MarkdownInlineRun {
     /// The part of `selection` that delimiters go around: no outer whitespace, no half-selected delimiters,
     /// and whole spans where the selection ends in the middle of one. `nil` when nothing is left.
     func core(of selection: Range<Int>, for style: MarkdownInlineStyle?) -> Range<Int>? {
-        var core = trimmed(selection.clamped(to: 0..<units.count))
+        var core = units.withoutOuterSpaces(selection.clamped(to: 0..<units.count))
         for _ in 0...spans.count {
             let previous = core
             for span in spans where !core.isEmpty && span.range.overlaps(core) && !core.encloses(span.range) {
@@ -338,7 +227,7 @@ struct MarkdownInlineRun {
                 } else {
                     core = min(core.upperBound, span.closing.upperBound)..<core.upperBound
                 }
-                core = trimmed(core)
+                core = units.withoutOuterSpaces(core)
             }
             if core == previous {
                 break
@@ -347,45 +236,14 @@ struct MarkdownInlineRun {
         return core.isEmpty ? nil : core
     }
 
-    private func trimmed(_ range: Range<Int>) -> Range<Int> {
-        let text = NSString(string: String(decoding: units, as: UTF16.self))
-        var lower = range.lowerBound
-        var upper = range.upperBound
-        while lower < upper, isWhitespace(units[lower]) || isQuoteMarker(at: lower) {
-            lower = NSMaxRange(text.rangeOfComposedCharacterSequence(at: lower))
-        }
-        while lower < upper {
-            let last = text.rangeOfComposedCharacterSequence(at: upper - 1).location
-            guard isWhitespace(units[last]) || isQuoteMarker(at: last) else {
-                break
-            }
-            upper = last
-        }
-        return lower..<max(lower, upper)
-    }
-
-    private func isWhitespace(_ unit: UInt16) -> Bool {
-        Unicode.Scalar(unit)?.properties.isWhitespace ?? false
-    }
-
-    /// Inline text can only have `>` at the start of a line when a block quote continues there.
-    private func isQuoteMarker(at offset: Int) -> Bool {
-        guard units[offset] == UInt16(ascii: ">") else {
-            return false
-        }
-        let before = units[..<offset].last { !$0.isBlank && $0 != UInt16(ascii: ">") }
-        return before?.isLineBreak ?? false
-    }
-
     /// Whether a link around `target` would sit inside another link, or contain one.
     func wouldNestLinks(_ target: Range<Int>) -> Bool {
-        isInsideUnstylableText(target, for: nil) || spans.contains { span in
-            guard span.kind == .link else {
-                return false
-            }
-            return target.isEmpty
-                ? span.range.lowerBound < target.lowerBound && target.lowerBound < span.range.upperBound
-                : span.range.overlaps(target)
+        guard target.isEmpty else {
+            return spans.contains { $0.kind == .link && $0.range.overlaps(target) }
+        }
+        let caret = target.lowerBound
+        return isInsideUnstylableText(at: caret, for: nil) || spans.contains { span in
+            span.kind == .link && span.range.lowerBound < caret && caret < span.range.upperBound
         }
     }
 
@@ -401,6 +259,39 @@ struct MarkdownInlineRun {
             }
         }
         return (unbalanced + open).sorted()
+    }
+}
+
+extension [UInt16] {
+    /// `range` without the whitespace at both ends, quote markers of continued lines included.
+    func withoutOuterSpaces(_ range: Range<Int>) -> Range<Int> {
+        let text = NSString(string: String(decoding: self, as: UTF16.self))
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        while lower < upper, isWhitespace(at: lower) || isQuoteMarker(at: lower) {
+            lower = NSMaxRange(text.rangeOfComposedCharacterSequence(at: lower))
+        }
+        while lower < upper {
+            let last = text.rangeOfComposedCharacterSequence(at: upper - 1).location
+            guard isWhitespace(at: last) || isQuoteMarker(at: last) else {
+                break
+            }
+            upper = last
+        }
+        return lower..<Swift.max(lower, upper)
+    }
+
+    private func isWhitespace(at offset: Int) -> Bool {
+        Unicode.Scalar(self[offset])?.properties.isWhitespace ?? false
+    }
+
+    /// Inline text can only have `>` at the start of a line when a block quote continues there.
+    private func isQuoteMarker(at offset: Int) -> Bool {
+        guard self[offset] == UInt16(ascii: ">") else {
+            return false
+        }
+        let before = self[..<offset].last { !$0.isBlank && $0 != UInt16(ascii: ">") }
+        return before?.isLineBreak ?? false
     }
 }
 

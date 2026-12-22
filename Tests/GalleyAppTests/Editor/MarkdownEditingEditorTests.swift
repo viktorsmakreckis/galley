@@ -142,6 +142,93 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    func testAStyleEndsWhateverItsTextLooksLike() {
+        let cases: [(start: String, command: CommandId, text: String, rest: String, expected: String)] = [
+            ("请点击¦", .toggleBold, "“确定”", "按钮。", "请点击**“确定”**按钮。¦"),
+            ("report¦", .toggleBold, ".md", " file", "report**.md** file¦"),
+            ("item¦ left", .toggleItalic, "(s)", ",", "item*(s)*,¦ left"),
+            ("¦**Name**: x", .toggleBold, "Full", " ", "**Full** ¦**Name**: x"),
+            ("from $5 ¦ to $7", .toggleInlineCode, "a", ",", "from $5 `a`,¦ to $7"),
+            ("- ¦", .toggleStrikethrough, "-ish", "x", "- ~~-ish~~x¦")
+        ]
+        for (start, command, text, rest, expected) in cases {
+            let editor = makeEditor(start)
+            editor.run(command)
+            text.forEach { editor.type(String($0)) }
+            editor.run(command)
+            rest.forEach { editor.type(String($0)) }
+            XCTAssertEqual(editor.marked, expected)
+        }
+
+        let editor = makeEditor("请点击¦按钮")
+        editor.run(.toggleBold)
+        editor.compose("“que")
+        editor.compose("“确")
+        editor.type("“确定”")
+        editor.run(.toggleBold)
+        XCTAssertEqual(editor.marked, "请点击**“确定”**¦按钮")
+    }
+
+    /// The styles that are on must be in the text at all times.
+    private func rememberedStyles(in editor: EditorHarness) -> [String] {
+        let text = editor.text as NSString
+        return editor.controller.documentState.openStyles.pairs.map { pair in
+            text.substring(with: NSRange(pair.opening)) + "…" + text.substring(with: NSRange(pair.closing))
+        }
+    }
+
+    func testUndoAndRedoLeaveNoWrongStyleOn() {
+        let editor = makeEditor("report¦ x")
+        editor.run(.toggleBold)
+        editor.type(".md")
+        editor.run(.toggleItalic)
+        editor.type("(s)")
+        XCTAssertEqual(rememberedStyles(in: editor), ["**…**", "*…*"])
+        let states = [
+            ("report**.md*(s)*** x", [["**…**", "*…*"]]),
+            ("report**.md**** x", [["**…**", "*…*"], ["**…**"], []]),
+            ("report**.md** x", [["**…**"], []]),
+            ("report**** x", [["**…**"], []]),
+            ("report x", [[]])
+        ]
+        for _ in 0..<2 {
+            for (text, remembered) in states.dropFirst() {
+                editor.undo()
+                XCTAssertEqual(editor.text, text)
+                XCTAssertTrue(remembered.contains(rememberedStyles(in: editor)), "\(rememberedStyles(in: editor)) after undo to \(text)")
+            }
+            XCTAssertFalse(editor.textView.undoManager!.canUndo)
+            for (text, remembered) in states.dropLast().reversed() {
+                editor.redo()
+                XCTAssertEqual(editor.text, text)
+                XCTAssertTrue(remembered.contains(rememberedStyles(in: editor)), "\(rememberedStyles(in: editor)) after redo to \(text)")
+            }
+        }
+    }
+
+    func testAStyleIsForgottenOnceTheCaretOrTheDocumentIsElsewhere() {
+        let editor = makeEditor("report¦ x")
+        func start() {
+            editor.marked = "report¦ x"
+            editor.run(.toggleBold)
+            editor.type(".md")
+            XCTAssertEqual(rememberedStyles(in: editor), ["**…**"])
+        }
+        start()
+        let caret = editor.textView.selectedRange()
+        editor.select(NSRange(location: 0, length: 0))
+        editor.select(caret)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+
+        start()
+        editor.controller.loadDocument(text: editor.text, stabilize: true)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+
+        start()
+        editor.press(.enter)
+        XCTAssertEqual(rememberedStyles(in: editor), [])
+    }
+
     func testAStyleStartsInsideExistingStyledTextBeforePunctuation() {
         let editor = makeEditor("This is **very important¦**.")
         editor.type(" ")

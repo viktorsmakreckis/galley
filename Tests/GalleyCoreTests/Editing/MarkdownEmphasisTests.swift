@@ -16,7 +16,7 @@ final class MarkdownEmphasisTests: XCTestCase {
         for _ in 0..<20_000 {
             let text = (0..<Int.random(in: 1...12, using: &random)).map { _ in parts.randomElement(using: &random)! }.joined()
             let units = Array(text.utf16)
-            let spans = InlineSpanParser().spans(in: units)
+            let spans = MarkdownEmphasis(units: units).spans(in: 0..<units.count, skipping: [])
             // In `**a* b*`, Foundation forgets the outer italic where the inner one ends.
             let nestsAStyleInItself = spans.contains { outer in
                 spans.contains { $0.kind == outer.kind && outer.content.encloses($0.range) }

@@ -88,14 +88,14 @@ final class EditingPerfTests: XCTestCase {
         XCTAssertLessThan(tab.p99Milliseconds, 0.5)
 
         for style in MarkdownInlineStyle.allCases {
-            let toggle = measure("\(style), hostile_50k", selections: carets) { assistant.toggle(style, selection: $0) }
+            let toggle = measure("\(style), hostile_50k", selections: carets) { assistant.toggle(style, selection: $0)?.plan }
             XCTAssertLessThan(toggle.p99Milliseconds, 2)
         }
         measure("task, hostile_50k", selections: carets) { assistant.toggleTask(selection: $0) }
         measure("link, hostile_50k", selections: carets) { assistant.insertLink(selection: $0, pasteboardText: nil) }
 
         let everything = UTF16Range(nsRange: NSRange(location: 0, length: text.utf16.count))!
-        measure("bold on all of hostile_50k", selections: [everything]) { assistant.toggle(.bold, selection: $0) }
+        measure("bold on all of hostile_50k", selections: [everything]) { assistant.toggle(.bold, selection: $0)?.plan }
     }
 
     func testEditPlansInOneList() throws {

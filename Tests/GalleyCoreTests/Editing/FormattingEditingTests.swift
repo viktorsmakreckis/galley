@@ -9,7 +9,7 @@ final class FormattingEditingTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        assertEdit(input, expected, file: file, line: line) { $0.toggle(style, selection: $1) }
+        assertEdit(input, expected, file: file, line: line) { $0.toggle(style, selection: $1)?.plan }
     }
 
     /// Checks that `style` turns `plain` into `styled` and back again, selection included.
@@ -20,8 +20,28 @@ final class FormattingEditingTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        assertToggle(style, plain, styled, file: file, line: line)
-        assertToggle(style, styled, plain, file: file, line: line)
+        let start = MarkedText(plain)
+        let pressed = start.pressing(style)
+        XCTAssertEqual(pressed, MarkedText(styled), "from \(start)", file: file, line: line)
+        XCTAssertEqual(pressed?.pressing(style), start, "after \(MarkedText(styled))", file: file, line: line)
+    }
+
+    /// Presses one shortcut after the other, with what the editor remembers in between.
+    private func assertPresses(
+        _ input: String,
+        _ presses: [(MarkdownInlineStyle, String)],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        var editor = MarkedText(input)
+        for (style, expected) in presses {
+            guard let next = editor.pressing(style) else {
+                XCTFail("\(style) does nothing at \(editor)", file: file, line: line)
+                return
+            }
+            XCTAssertEqual(next, MarkedText(expected), "\(style) at \(editor)", file: file, line: line)
+            editor = next
+        }
     }
 
     private func assertNoToggle(
@@ -30,7 +50,7 @@ final class FormattingEditingTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        assertNoEdit(input, file: file, line: line) { $0.toggle(style, selection: $1) }
+        assertNoEdit(input, file: file, line: line) { $0.toggle(style, selection: $1)?.plan }
     }
 
     func testWrapAndUnwrapAreInverses() {
@@ -55,8 +75,12 @@ final class FormattingEditingTests: XCTestCase {
 
     func testStrikethroughAtTheStartOfALineDoesNotOpenACodeFence() {
         for prefix in ["", "- ", "> ", "- [ ] ", "a\n\n", "a\n", "  ", "> - "] {
-            assertRoundTrip(.strikethrough, "\(prefix)¦\n\nb", "\(prefix)~~‹ ›~~\n\nb")
-            assertRoundTrip(.bold, "\(prefix)~~‹ ›~~\n\nb", "\(prefix)~~**¦**~~\n\nb")
+            assertPresses("\(prefix)¦\n\nb", [
+                (.strikethrough, "\(prefix)~~‹ ›~~\n\nb"),
+                (.bold, "\(prefix)~~**¦**~~\n\nb"),
+                (.bold, "\(prefix)~~‹ ›~~\n\nb"),
+                (.strikethrough, "\(prefix)¦\n\nb")
+            ])
         }
         for prefix in ["text ", "te", "# "] {
             assertRoundTrip(.strikethrough, "\(prefix)¦", "\(prefix)~~¦~~")
@@ -97,7 +121,7 @@ final class FormattingEditingTests: XCTestCase {
     ) {
         assertToggle(style, input, expected, file: file, line: line)
         let start = MarkedText(input)
-        let plan = start.assistant().toggle(style, selection: start.selection)
+        let plan = start.assistant().toggle(style, selection: start.selection)?.plan
         XCTAssertEqual(plan?.onlyMovesCaret, true, "\(start) changes text", file: file, line: line)
     }
 
@@ -133,8 +157,8 @@ final class FormattingEditingTests: XCTestCase {
     func testNestedStylesEndOneAtATime() {
         assertStepsOutAndIn(.bold, "***word¦***", "***word**¦*")
         assertStepsOutAndIn(.italic, "***word**¦*", "***word***¦")
-        assertStepsOutAndIn(.italic, "***word¦***", "***word*¦**")
-        assertStepsOutAndIn(.bold, "***word*¦**", "***word***¦")
+        assertPresses("***word¦***", [(.italic, "***word*¦**"), (.italic, "***word¦***")])
+        assertPresses("***word¦***", [(.italic, "***word*¦**"), (.bold, "***word***¦"), (.bold, "***word*¦**")])
         assertStepsOutAndIn(.bold, "___word¦___", "___word__¦_")
         assertStepsOutAndIn(.italic, "**a *b¦***", "**a *b*¦**")
         assertStepsOutAndIn(.bold, "**a *b*¦**", "**a *b***¦")
@@ -148,11 +172,14 @@ final class FormattingEditingTests: XCTestCase {
         assertCaretMoves(.bold, "****word**¦**", "****word****¦")
         assertCaretMoves(.bold, "____word__¦__", "____word____¦")
 
-        assertToggle(.italic, "_**word¦**_", "**word¦**")
-        assertToggle(.bold, "**_word¦_**", "_word¦_")
-        assertToggle(.bold, "**a *b¦***", "a *b¦*")
-        assertToggle(.italic, "*a **b¦***", "a **b¦**")
-        assertToggle(.bold, "**~~word¦~~**", "~~word¦~~")
+        // The style that started first ends first. One that started at the same place stays on.
+        assertToggle(.italic, "_**word¦**_", "**_word_¦**")
+        assertToggle(.bold, "**_word¦_**", "_**word**¦_")
+        assertToggle(.bold, "**~~word ¦~~**", "~~**word** ¦~~")
+        // One that started later cannot go on without the other.
+        assertCaretMoves(.bold, "**a *b¦***", "**a *b***¦")
+        assertCaretMoves(.italic, "*a **b¦***", "*a **b***¦")
+        assertCaretMoves(.bold, "**`word¦`**", "**`word`**¦")
     }
 
     func testCodeEndsAfterAllItsBackticks() {
@@ -177,7 +204,6 @@ final class FormattingEditingTests: XCTestCase {
         assertToggle(.bold, "**word\u{3000}¦**", "**word**\u{3000}¦")
         assertToggle(.bold, "**one\n two ¦**", "**one\n two** ¦")
         assertToggle(.bold, "> **one\n> ¦**", "> **one**\n> ¦")
-        assertToggle(.bold, "**one\\ ¦**", "one\\ ¦")
         assertCaretMoves(.inlineCode, "`word ¦`", "`word `¦")
         assertNoToggle(.bold, "** ¦**")
         assertToggle(.italic, "**word ¦**", "**word *¦***")
@@ -191,7 +217,7 @@ final class FormattingEditingTests: XCTestCase {
         assertToggle(.bold, "**wor¦d**", "wor¦d")
         assertToggle(.italic, "*a _wor¦d_ b*", "*a wor¦d b*")
         assertToggle(.inlineCode, "`wor¦d`", "wor¦d")
-        assertToggle(.bold, "**¦**", "¦")
+        assertToggle(.bold, "a **¦**", "a ¦")
         assertToggle(.bold, "**word****¦**", "**word**¦")
         assertToggle(.bold, "**word** ¦", "**word** **¦**")
         assertToggle(.italic, "**word**¦", "**word***¦*")
@@ -230,16 +256,11 @@ final class FormattingEditingTests: XCTestCase {
         for text in ["a **b ¦", "a **b\n¦", "a ~~b ¦", "- a **b\n¦", "a `` b ¦", "a ***b ¦"] {
             for style in MarkdownInlineStyle.allCases {
                 let start = MarkedText(text)
-                guard let plan = start.assistant().toggle(style, selection: start.selection) else {
+                guard let pair = start.pressing(style) else {
                     XCTFail("\(style) does nothing in \(start)")
                     continue
                 }
-                let pair = start.applying(plan)
-                XCTAssertEqual(
-                    pair.assistant().toggle(style, selection: pair.selection).map(pair.applying),
-                    start,
-                    "\(style) in \(pair)"
-                )
+                XCTAssertEqual(pair.pressing(style), start, "\(style) in \(pair)")
             }
         }
     }
@@ -247,12 +268,12 @@ final class FormattingEditingTests: XCTestCase {
     func testDelimitersNeverCreateABlock() {
         assertNoToggle(.bold, "--¦-")
         assertNoToggle(.bold, "***¦")
-        assertNoToggle(.bold, "a\n*¦")
         assertNoToggle(.italic, "a ‹b\n**›")
         assertNoToggle(.inlineCode, "a\n~~~¦")
         assertNoToggle(.strikethrough, "‹~a›")
         assertNoToggle(.bold, "#¦ a")
         assertRoundTrip(.bold, "* ¦", "* **¦**")
+        assertRoundTrip(.bold, "a\n*¦", "a\n***¦**")
         assertRoundTrip(.strikethrough, "- ¦a", "- ~~‹ ›~~a")
     }
 
@@ -307,16 +328,16 @@ final class FormattingEditingTests: XCTestCase {
         let family = "a👩‍👩‍👧b"
         for offset in 2..<9 {
             let caret = UTF16Range(nsRange: NSRange(location: offset, length: 0))!
-            let plan = MarkedText(text: family, selection: caret).assistant().toggle(.bold, selection: caret)
+            let plan = MarkedText(text: family, selection: caret).assistant().toggle(.bold, selection: caret)?.plan
             XCTAssertEqual(plan?.replacementRange.lowerBound.rawValue, 1)
             let partial = UTF16Range(nsRange: NSRange(location: offset, length: 1))!
-            let wrap = MarkedText(text: family, selection: partial).assistant().toggle(.bold, selection: partial)
+            let wrap = MarkedText(text: family, selection: partial).assistant().toggle(.bold, selection: partial)?.plan
             XCTAssertEqual(wrap?.replacementText, "**👩‍👩‍👧**")
         }
         let accent = "e\u{301}"
         let base = UTF16Range(nsRange: NSRange(location: 0, length: 1))!
         XCTAssertEqual(
-            MarkedText(text: accent, selection: base).assistant().toggle(.bold, selection: base)?.replacementText,
+            MarkedText(text: accent, selection: base).assistant().toggle(.bold, selection: base)?.plan.replacementText,
             "**e\u{301}**"
         )
     }

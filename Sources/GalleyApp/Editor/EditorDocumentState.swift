@@ -47,6 +47,8 @@ public final class EditorDocumentState {
         }
     }
     public private(set) var activeSelection: UTF16Range?
+    /// The styles that shortcuts have turned on around the caret.
+    var openStyles = OpenStyles()
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
     public private(set) var currentPlan: ConcealmentPlan
     public var tableContainerWidth: CGFloat = 640 {
@@ -108,6 +110,7 @@ public final class EditorDocumentState {
         linkReferences = LinkReferenceDefinitionIndex(engine: engine)
         self.metadata = metadata
         activeSelection = .zero
+        openStyles = OpenStyles()
         viewportLineRange = Self.clampedLineRange(
             lower: 0,
             upper: Self.initialViewportLines,
@@ -206,6 +209,7 @@ public final class EditorDocumentState {
 
     public func updateSelection(_ selection: UTF16Range?) -> [NSRange] {
         let clampedSelection = clampSelection(selection)
+        openStyles.selectionChanged(to: clampedSelection ?? .zero)
         if clampedSelection == activeSelection {
             return []
         }
@@ -315,6 +319,7 @@ public final class EditorDocumentState {
         else {
             return []
         }
+        openStyles.textChanged(in: safeOldRange, to: replacement)
 
         if let editLine = engine.bridge.lineIndex(for: safeOldRange.lowerBound)?.rawValue,
            editLine < viewportLineRange.lowerBound.rawValue || editLine > viewportLineRange.upperBound.rawValue

@@ -36,19 +36,19 @@ extension GalleyTextView {
     }
 
     @objc public func toggleBold(_ sender: Any?) {
-        format("Bold") { $0.toggle(.bold, selection: $1) }
+        toggle(.bold, actionName: "Bold")
     }
 
     @objc public func toggleItalic(_ sender: Any?) {
-        format("Italic") { $0.toggle(.italic, selection: $1) }
+        toggle(.italic, actionName: "Italic")
     }
 
     @objc public func toggleStrikethrough(_ sender: Any?) {
-        format("Strikethrough") { $0.toggle(.strikethrough, selection: $1) }
+        toggle(.strikethrough, actionName: "Strikethrough")
     }
 
     @objc public func toggleInlineCode(_ sender: Any?) {
-        format("Inline Code") { $0.toggle(.inlineCode, selection: $1) }
+        toggle(.inlineCode, actionName: "Inline Code")
     }
 
     @objc public func insertLink(_ sender: Any?) {
@@ -77,6 +77,16 @@ extension GalleyTextView {
             return
         }
         onMarkdownEdit?(plan, actionName)
+    }
+
+    private func toggle(_ style: MarkdownInlineStyle, actionName: String) {
+        guard canFormat, let selection,
+              let toggle = editAssistant.toggle(style, selection: selection, openStyles: documentState.openStyles)
+        else {
+            return
+        }
+        onMarkdownEdit?(toggle.plan, actionName)
+        documentState.openStyles = toggle.openStyles
     }
 
     /// Returns `false` when no list item is selected, so the key keeps its normal meaning.

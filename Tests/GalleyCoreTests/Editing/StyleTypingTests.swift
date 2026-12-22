@@ -9,16 +9,29 @@ final class StyleTypingTests: XCTestCase {
         await assertTyped(StyleScript.all(), in: TypingPlace.all())
     }
 
-    /// The second press takes the first one back. Where the style cannot end in Markdown, there is nothing
-    /// to go back into.
+    /// The second press takes the first one back.
     func testPressingEveryShortcutThreeTimesIsLikePressingItOnce() async {
-        await assertTyped(StyleScript.all(presses: 3), in: TypingPlace.oneOfEachKind()) { script, place in
-            Self.inexpressibleBeforeALetter.contains(script.styledMarkdown) && place.inlineAfter.first?.isLetter == true
-        }
+        await assertTyped(StyleScript.all(presses: 3), in: TypingPlace.oneOfEachKind())
     }
 
     func testASpaceTypedBeforeEndingAStyleGoesAfterIt() async {
         await assertTyped(StyleScript.all(typesSpaceBeforeEnding: true), in: TypingPlace.oneOfEachKind())
+    }
+
+    /// Text that starts or ends with punctuation often has no style by the rules of Markdown: `report**.md**`,
+    /// `请点击**“确定”**按钮`. The markers still go where the person puts them, next to styled text too.
+    func testStyledPunctuationIsTypedNextToLettersAndStyledText() async {
+        let texts = [
+            ("“确定”", "「好」"), ("(s)", "[x]"), (".md", "-ish"), ("50%", "%"), ("\"ok\"", "'s"), ("（注）", "。"),
+            ("$5", "$x$"), ("a/b", "👍"), ("\\*", "_x_"), ("...", "!")
+        ]
+        let scripts = texts.flatMap { first, second in
+            StyleScript.short(first, second) + StyleScript.short(first, second, presses: 3)
+        }
+        await assertTyped(scripts, in: TypingPlace.nextToStyledText()) { script, place in
+            // The shortcut goes back into the style that ends there, or takes the style around it away.
+            !script.usedStyles.isDisjoint(with: place.stylesAtCaret)
+        }
     }
 
     /// Markdown has no way to write these. A closing marker counts only when it can end a word, and one that
@@ -97,6 +110,7 @@ private struct StyleScript: Sendable {
     /// `markdown` up to where the last style ends.
     private(set) var styledMarkdown = ""
     private(set) var styles: [Character: Set<MarkdownInlineStyle>] = [:]
+    private(set) var usedStyles: Set<MarkdownInlineStyle> = []
     private let presses: Int
 
     private static func marker(of style: MarkdownInlineStyle) -> String {
@@ -139,6 +153,28 @@ private struct StyleScript: Sendable {
         return scripts
     }
 
+    /// `first` in one style, with and without `second` in another one on top.
+    static func short(_ first: String, _ second: String, presses: Int = 1) -> [StyleScript] {
+        var scripts: [StyleScript] = []
+        for outer in MarkdownInlineStyle.allCases {
+            for inner in [nil] + MarkdownInlineStyle.allCases where inner != outer && (inner == nil || outer != .inlineCode) {
+                for middle in inner == nil ? [""] : ["", "c"] {
+                    var script = StyleScript(presses: presses)
+                    script.start(outer)
+                    script.type(first, in: [outer])
+                    if let inner {
+                        script.start(inner)
+                        script.type(second, in: [outer, inner])
+                        script.end(inner, thenType: middle, in: [outer], typesSpaceFirst: false)
+                    }
+                    script.end(outer, thenType: "d", in: [], typesSpaceFirst: false)
+                    scripts.append(script)
+                }
+            }
+        }
+        return scripts
+    }
+
     private init(presses: Int) {
         self.presses = presses
     }
@@ -146,6 +182,7 @@ private struct StyleScript: Sendable {
     private mutating func start(_ style: MarkdownInlineStyle) {
         steps += [Step](repeating: .press(style), count: presses)
         markdown += Self.marker(of: style)
+        usedStyles.insert(style)
     }
 
     private mutating func type(_ text: String, in styles: Set<MarkdownInlineStyle>) {
@@ -184,13 +221,13 @@ private struct StyleScript: Sendable {
             switch step {
             case .type(let text):
                 for character in text {
-                    editor = editor.typing(character)
+                    editor = editor.typing(String(character))
                 }
             case .press(let style):
-                guard let plan = editor.assistant().toggle(style, selection: editor.selection) else {
+                guard let pressed = editor.pressing(style) else {
                     return (trace + ["\(style) does nothing"]).joined(separator: " → ")
                 }
-                editor = editor.applying(plan)
+                editor = pressed
             }
             trace.append(editor.description)
         }
@@ -205,6 +242,8 @@ private struct TypingPlace: Sendable {
     /// `before` and `after` without what belongs to the list item, quote or table.
     let inlineBefore: String
     let inlineAfter: String
+    /// The styles that end right before the caret or are on around it.
+    var stylesAtCaret: Set<MarkdownInlineStyle> = []
 
     private struct Block {
         let start: String
@@ -233,6 +272,26 @@ private struct TypingPlace: Sendable {
 
     static func oneOfEachKind() -> [TypingPlace] {
         places(before: kindsBefore, after: kindsAfter)
+    }
+
+    static func nextToStyledText() -> [TypingPlace] {
+        let styled: [(String, Set<MarkdownInlineStyle>)] = [
+            ("**old**", [.bold]), ("*old*", [.italic]), ("~~old~~", [.strikethrough]), ("`old`", [.inlineCode]),
+            ("***old***", [.bold, .italic]), ("[old](u)", [])
+        ]
+        let plain: [(String, Set<MarkdownInlineStyle>)] = [("", []), ("one", []), ("字", []), ("one ", [])]
+        let inside: [(String, String, Set<MarkdownInlineStyle>)] = [
+            ("**one", "two**", [.bold]), ("*字", "字*", [.italic]), ("~~one ", " two~~", [.strikethrough]),
+            ("[one", "two](u)", []), ("**one ", "*two***", [.bold])
+        ]
+        // "`old``old`" is a single piece of code.
+        let nextTo = (plain + styled).flatMap { before, styles in
+            (["", "two", "字", " two", "。"] + styled.map(\.0)).map { after in (before, after, styles) }
+        }
+        return (nextTo.filter { ($0.0, $0.1) != ("`old`", "`old`") } + inside)
+        .map { before, after, styles in
+            TypingPlace(before: before, after: after, inlineBefore: before, inlineAfter: after, stylesAtCaret: styles)
+        }
     }
 
     private static func places(before: [String], after: [String]) -> [TypingPlace] {

@@ -106,13 +106,12 @@ final class InvariantEditingTests: XCTestCase {
         var wraps = 0
         for style in MarkdownInlineStyle.allCases {
             sweep(seed: 21) { start, assistant in
-                guard let plan = assistant.toggle(style, selection: start.selection) else {
+                guard let plan = assistant.toggle(style, selection: start.selection)?.plan, let styled = start.pressing(style) else {
                     return nil
                 }
                 if let problem = problem(with: plan, on: start) {
                     return "\(style) \(problem)"
                 }
-                let styled = start.applying(plan)
                 guard words(styled.text) == words(start.text) else {
                     return "\(style) changed the words to \(styled)"
                 }
@@ -123,10 +122,9 @@ final class InvariantEditingTests: XCTestCase {
                     return nil
                 }
                 wraps += 1
-                guard let undo = styled.assistant().toggle(style, selection: styled.selection) else {
+                guard let restored = styled.pressing(style) else {
                     return "\(style) cannot be removed from \(styled)"
                 }
-                let restored = styled.applying(undo)
                 let snapped = assistant.source.snapped(start.selection)
                 guard restored.text == start.text,
                       restored.selection.lowerBound.rawValue == snapped.lowerBound,

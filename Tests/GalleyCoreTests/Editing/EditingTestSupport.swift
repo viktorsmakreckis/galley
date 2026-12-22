@@ -5,6 +5,8 @@ import XCTest
 struct MarkedText: Equatable, CustomStringConvertible {
     let text: String
     let selection: UTF16Range
+    /// What the editor remembers between two shortcuts. Not part of the document.
+    private(set) var openStyles = OpenStyles()
 
     init(_ marked: String) {
         var text = ""
@@ -29,6 +31,10 @@ struct MarkedText: Equatable, CustomStringConvertible {
         self.selection = selection
     }
 
+    static func == (lhs: MarkedText, rhs: MarkedText) -> Bool {
+        lhs.text == rhs.text && lhs.selection == rhs.selection
+    }
+
     func applying(_ plan: MarkdownEditPlan) -> MarkedText {
         MarkedText(
             text: (text as NSString).replacingCharacters(
@@ -39,13 +45,41 @@ struct MarkedText: Equatable, CustomStringConvertible {
         )
     }
 
-    func typing(_ character: Character) -> MarkedText {
-        let typed = String(character)
-        let caret = NSRange(location: selection.lowerBound.rawValue + typed.utf16.count, length: 0)
-        return MarkedText(
-            text: (text as NSString).replacingCharacters(in: selection.nsRange, with: typed),
-            selection: UTF16Range(nsRange: caret)!
+    /// Replaces the selection, as typing and pasting do.
+    func typing(_ typed: String) -> MarkedText {
+        replacing(selection, with: typed)
+    }
+
+    /// Puts `replacement` where `range` was and the caret after it, as an edit in the editor does. Without
+    /// `movesCaret`, the selection keeps its offsets until the test moves it.
+    func replacing(_ range: UTF16Range, with replacement: String, movesCaret: Bool = true) -> MarkedText {
+        let caret = NSRange(location: range.lowerBound.rawValue + replacement.utf16.count, length: 0)
+        var result = MarkedText(
+            text: (text as NSString).replacingCharacters(in: range.nsRange, with: replacement),
+            selection: movesCaret ? UTF16Range(nsRange: caret)! : selection
         )
+        result.openStyles = openStyles
+        result.openStyles.textChanged(in: range, to: replacement)
+        if movesCaret {
+            result.openStyles.selectionChanged(to: result.selection)
+        }
+        return result
+    }
+
+    func selecting(_ location: Int, length: Int = 0) -> MarkedText {
+        var result = MarkedText(text: text, selection: UTF16Range(nsRange: NSRange(location: location, length: length))!)
+        result.openStyles = openStyles
+        result.openStyles.selectionChanged(to: result.selection)
+        return result
+    }
+
+    /// `nil` when the shortcut does nothing.
+    func pressing(_ style: MarkdownInlineStyle) -> MarkedText? {
+        assistant().toggle(style, selection: selection, openStyles: openStyles).map { toggle in
+            var result = applying(toggle.plan)
+            result.openStyles = toggle.openStyles
+            return result
+        }
     }
 
     func assistant() -> MarkdownEditAssistant {
