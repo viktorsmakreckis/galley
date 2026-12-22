@@ -246,7 +246,6 @@ fi
 run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
-# Everything that leaves the main thread: the file watcher, the worktree scan, saves and the search in the document.
 SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
 run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER"
 run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER"
@@ -642,8 +641,7 @@ o6_pass = (
     and o6_ax_ok
 )
 
-# Coarse enough for a loaded CI runner: the slowest of these actions took 125 ms in 17 runs there, a freeze that a user
-# reports takes seconds.
+# Coarse on purpose: a busy CI runner takes up to 125 ms for one of these actions, a real freeze takes seconds.
 FREEZE_LIMIT_MS = 750.0
 SINGLE_ACTION_BENCHMARKS = [
     "GalleyEditor.hostile_50k.line25000.per_keystroke",

@@ -3,8 +3,6 @@ import GalleyCore
 import XCTest
 @testable import GalleyApp
 
-/// The v1.1 oracles of docs/v1.1/SPEC.md section 3, as far as only the assembled app can prove them.
-/// scripts/verify-oracles.sh lists which test proves which sentence.
 @MainActor
 final class V11OraclesTests: XCTestCase {
     private func makeFolder(_ files: [String: String]) throws -> URL {
@@ -38,8 +36,6 @@ final class V11OraclesTests: XCTestCase {
         app.refreshLayout()
         return app
     }
-
-    // MARK: 1. Chrome and copy
 
     func testOracle1NoScreenShowsLeftoverCopy() throws {
         let folder = try makeFolder([
@@ -96,7 +92,6 @@ final class V11OraclesTests: XCTestCase {
         }
     }
 
-    /// Text a person or VoiceOver can read, without hidden views and without the document itself.
     private func visibleCopy(in view: NSView) -> [String] {
         guard !view.isHidden, !(view is NSTextView) else {
             return []
@@ -119,8 +114,6 @@ final class V11OraclesTests: XCTestCase {
         ]
         return shown.compactMap { $0 }.filter { !$0.isEmpty } + view.subviews.flatMap(visibleCopy)
     }
-
-    // MARK: 2. Appearance
 
     func testOracle2SwitchingLiveLooksLikeStartingInThatAppearance() throws {
         let application = NSApplication.shared
@@ -177,7 +170,6 @@ final class V11OraclesTests: XCTestCase {
             for (preference, expected) in [
                 (AppearancePreference.dark, dark), (.light, light), (.dark, dark), (.system, system)
             ] {
-                // Not with the menu command, which is off while a panel is open.
                 appearance.setPreference(preference)
                 let actual = try look(of: app)
                 for (name, window) in expected {
@@ -190,7 +182,6 @@ final class V11OraclesTests: XCTestCase {
         }
     }
 
-    /// Puts everything on screen that has colors of its own.
     private func showEverything(in app: HostedOracleApp, conflictingWith diskText: String) throws {
         let controller = app.controller
         let editor = controller.editorController
@@ -227,8 +218,6 @@ final class V11OraclesTests: XCTestCase {
             try WindowLook(of: window, withoutTextIn: ["galley.panel.quickSwitcher.telemetry", "galley.conflictBanner.subtitle"])
         }
     }
-
-    // MARK: 3. Tier 1 Markdown
 
     func testOracle3Tier1MarkdownInTheMiddleOf50000Lines() throws {
         let block = """
@@ -336,8 +325,6 @@ final class V11OraclesTests: XCTestCase {
             app.assertTextKit2Clean(context: "Tier 1 in \(mode)")
         }
     }
-
-    // MARK: 4. Navigation, editing and find
 
     func testOracle4AnEditingSessionLeavesAMinimalGitDiff() async throws {
         let source = [
@@ -453,9 +440,6 @@ final class V11OraclesTests: XCTestCase {
         app.assertTextKit2Clean(context: "after following links")
     }
 
-    // MARK: Freezes
-
-    /// A caret jump once redrew all text in between, which took seconds in a long document.
     func testFarCaretMovesLeaveTheTextInBetweenAlone() throws {
         let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8) as NSString
         let carets = [0.9, 0.2].map { part in

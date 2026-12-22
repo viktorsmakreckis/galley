@@ -632,8 +632,7 @@ internal func oracleWaitUntil(
     return condition()
 }
 
-/// What a window shows at this moment. Nothing is asked to draw again, so a view that missed an appearance change
-/// still has its old colors here.
+/// Draws only the views that asked for it, so one that missed an appearance change keeps its old colors here.
 @MainActor
 internal struct WindowLook {
     private let layerColors: [String]
@@ -646,7 +645,7 @@ internal struct WindowLook {
         window.displayIfNeeded()
         CATransaction.flush()
 
-        layerColors = Self.layerColors(of: root, path: "")
+        layerColors = Self.visibleLayerColors(of: root, path: "")
         let layer = try XCTUnwrap(root.layer)
         let width = Int(root.bounds.width), height = Int(root.bounds.height)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -694,8 +693,7 @@ internal struct WindowLook {
         }
     }
 
-    /// Leaves out hidden views. A view may wait with its colors until it shows.
-    private static func layerColors(of view: NSView, path: String) -> [String] {
+    private static func visibleLayerColors(of view: NSView, path: String) -> [String] {
         guard !view.isHidden else {
             return []
         }
@@ -707,6 +705,6 @@ internal struct WindowLook {
         ].compactMap { name, color in
             color.map { "\(path) \(name) \($0.components ?? [])" }
         }
-        return colors + view.subviews.flatMap { layerColors(of: $0, path: path) }
+        return colors + view.subviews.flatMap { visibleLayerColors(of: $0, path: path) }
     }
 }

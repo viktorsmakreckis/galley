@@ -374,9 +374,8 @@ func cmdRusage(pid: pid_t) {
     print(String(format: "phys_footprint_bytes=%llu phys_footprint_mib=%.3f", bytes, mib))
 }
 
-/// Leaves the Find bar open, its matches highlighted, and the caret back in the line it was in.
-func openFindBar(pid: pid_t, textArea: AXUIElement, query: String) {
-    // The first requests can fail while the app still lays out the long document.
+func highlightMatchesKeepingCaret(pid: pid_t, textArea: AXUIElement, query: String) {
+    // Accessibility requests fail while the app is busy.
     let deadline = ContinuousClock.now + Duration.seconds(10)
     while copyRangeAttr(textArea, kAXSelectedTextRangeAttribute) == nil, ContinuousClock.now < deadline {
         usleep(100_000)
@@ -410,7 +409,7 @@ func cmdHostile50kWarmup(pid: pid_t, watchFile: String) {
     activateApp(pid: pid)
     let (textArea, scrollArea) = findTextAreaAndScrollArea(pid: pid)
     usleep(150_000)
-    openFindBar(pid: pid, textArea: textArea, query: "with")
+    highlightMatchesKeepingCaret(pid: pid, textArea: textArea, query: "with")
     postKey(pid: pid, keyCode: 123, flags: [.maskCommand])
     usleep(50_000)
     for _ in 0..<20 {

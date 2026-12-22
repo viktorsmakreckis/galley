@@ -61,8 +61,7 @@ jobs:
           codesign --verify --strict .build/release/Galley.app
           ./.build/release/Galley.app/Contents/MacOS/GalleyApp --smoke-exit --print-launch-ms
 
-      # In release, because that is what users run. -O once made a save compare the text on screen with itself, so new
-      # edits counted as saved, and every debug test passed. The sanitizer gates still run in debug.
+      # Not in debug: only -O turns an older copy of the text back into the live text, and a save once compared the two.
       - name: Run unit tests in release, OraclesTests with zero skips
         run: |
           set -o pipefail
