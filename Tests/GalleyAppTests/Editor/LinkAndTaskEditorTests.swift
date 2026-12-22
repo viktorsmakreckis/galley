@@ -281,9 +281,51 @@ final class LinkAndTaskEditorTests: XCTestCase {
         )
         XCTAssertNil(editor.textView.pointerTarget(atWindowPoint: editor.textView.convert(link, to: nil), modifiers: .command))
         XCTAssertNil(editor.textView.pointerTarget(atWindowPoint: editor.textView.convert(checkbox, to: nil), modifiers: []))
+        XCTAssertTrue(editor.text.contains("- [ ] task"))
+        editor.textView.unmarkText()
+
+        editor.controller.setSelection(NSRange(location: editor.range("guide").location + 2, length: 0))
+        editor.textView.setMarkedText(
+            "か",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertNotNil(editor.textView.linkAtCaret)
         editor.textView.followLink(nil)
         XCTAssertEqual(editor.followed, [])
-        XCTAssertTrue(editor.text.contains("- [ ] task"))
+        editor.textView.unmarkText()
+        editor.textView.followLink(nil)
+        XCTAssertEqual(editor.followed, [.relativeFile(path: "a.md", anchor: nil)])
+    }
+
+    func testAReferenceLinkFollowsItsLatestDefinition() {
+        for newline in ["\n", "\r\n"] {
+            let editor = Editor(["See [guide].", "", "[guide]: old.md", "  \"The Guide\"", ""].joined(separator: newline))
+            func target() -> String? {
+                editor.controller.setSelection(NSRange(location: editor.range("guide").location, length: 0))
+                editor.followed = []
+                editor.textView.followLink(nil)
+                guard case .relativeFile(let path, _)? = editor.followed.first else { return nil }
+                return path
+            }
+            func replace(_ old: String, with new: String) {
+                editor.controller.setSelection(editor.range(old))
+                editor.type(new)
+            }
+            XCTAssertEqual(target(), "old.md")
+            replace("old.md", with: "new.md")
+            XCTAssertEqual(target(), "new.md")
+            replace("\"The Guide\"", with: "[faq]: faq.md")
+            XCTAssertEqual(target(), "new.md")
+            replace("[guide]: ", with: "")
+            XCTAssertNil(target())
+            for expected in ["new.md", "new.md", "old.md"] {
+                editor.undo()
+                XCTAssertEqual(target(), expected)
+            }
+            editor.textView.undoManager!.redo()
+            XCTAssertEqual(target(), "new.md")
+        }
     }
 
     func testFollowLinkUsesTheLinkAroundOrBeforeTheCaret() {

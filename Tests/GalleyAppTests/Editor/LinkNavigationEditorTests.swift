@@ -194,6 +194,66 @@ final class LinkNavigationEditorTests: XCTestCase {
         XCTAssertEqual(browser.openedURLs, [])
     }
 
+    func testAPipeIsNotOpened() throws {
+        let browser = try makeBrowser(["a.md": "# A\n"])
+        let pipe = browser.root.appendingPathComponent("pipe.md")
+        XCTAssertEqual(mkfifo(pipe.path(percentEncoded: false), 0o644), 0)
+        let document = browser.root.appendingPathComponent("a.md")
+        let answered = expectation(description: "answers without waiting for a writer")
+        Thread.detachNewThread {
+            do {
+                let url = try LinkedFile.locate(path: "pipe.md", from: document, workspaceRoot: nil)
+                XCTFail("found \(url)")
+            } catch {
+                XCTAssertEqual(error as? LinkFollowError, .notText(path: "pipe.md"))
+            }
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 5)
+    }
+
+    func testTheDefaultOpenerHandsAURLToTheAppThatTakesIt() throws {
+        let browser = try makeBrowser(["a.md": "[w](https://example.com/x)\n"])
+        browser.controller.openExternalURL = MainWindowController(autoWatchFiles: false).openExternalURL
+        try browser.open("a.md")
+
+        let safari = URL(fileURLWithPath: "/Applications/Safari.app")
+        XCTAssertEqual(
+            withLaunchServices(handler: safari) { browser.follow("[w]") }.map(\.absoluteString),
+            ["https://example.com/x"]
+        )
+        XCTAssertEqual(browser.errors, [])
+
+        XCTAssertEqual(withLaunchServices(handler: nil) { browser.follow("[w]") }, [])
+        XCTAssertEqual(browser.errors, [.cannotOpen(URL(string: "https://example.com/x")!)])
+    }
+
+    /// Replaces the two `NSWorkspace` methods while `body` runs, so nothing really opens.
+    /// Returns the URLs that would have.
+    private func withLaunchServices(handler: URL?, _ body: () -> Void) -> [URL] {
+        var opened: [URL] = []
+        let findHandler: @convention(block) (NSWorkspace, URL) -> URL? = { _, _ in handler }
+        let open: @convention(block) (NSWorkspace, URL) -> Bool = { _, url in
+            opened.append(url)
+            return true
+        }
+        let replacements: [(Selector, Any)] = [
+            (NSSelectorFromString("URLForApplicationToOpenURL:"), findHandler),
+            (NSSelectorFromString("openURL:"), open)
+        ]
+        let originals = replacements.map { selector, block in
+            let method = class_getInstanceMethod(type(of: NSWorkspace.shared), selector)!
+            return (method, method_setImplementation(method, imp_implementationWithBlock(block)))
+        }
+        defer {
+            for (method, implementation) in originals {
+                method_setImplementation(method, implementation)
+            }
+        }
+        body()
+        return opened
+    }
+
     func testAnUnsavedDocumentHasNoFolderToReadLinksFrom() {
         XCTAssertThrowsError(try LinkedFile.locate(path: "a.md", from: nil, workspaceRoot: nil)) {
             XCTAssertEqual($0 as? LinkFollowError, .noBaseFolder(path: "a.md"))
@@ -273,6 +333,153 @@ final class LinkNavigationEditorTests: XCTestCase {
         browser.answer = .discard
         browser.follow("[b]")
         try await waitUntil { browser.place == "b.md ## Two" }
+    }
+
+    func testTextTypedInTheEmptyEditorIsKeptWhateverOpensNext() throws {
+        let openers: [(String, (Browser) throws -> Void)] = [
+            ("path link", { $0.follow("[path]") }),
+            ("file URL link", { $0.follow("[url]") }),
+            ("open file", { try $0.open("b.md") }),
+            ("File > Open", { try $0.controller.openStartupTarget(.resolve(path: $0.root.appendingPathComponent("b.md").path)) }),
+            ("Open Folder", { _ = try $0.controller.openWorkspace(at: $0.root.appendingPathComponent("folder")) }),
+            ("untitled document", { _ = $0.controller.openScratchDocument(text: "# B\n") })
+        ]
+        for (name, open) in openers {
+            let browser = try makeBrowser(["b.md": "# B\n", "folder/README.md": "# B\n"])
+            _ = try browser.controller.closeActiveWorkspace()
+            XCTAssertTrue(browser.controller.workspaces.isEmpty)
+            let file = browser.root.appendingPathComponent("b.md")
+            let typed = "notes [path](<\(file.path(percentEncoded: false))>) [url](\(file.absoluteString))"
+            browser.type(typed)
+
+            try open(browser)
+            XCTAssertEqual(browser.text, "# B\n", name)
+            XCTAssertEqual(browser.controller.workspaces.count, 2, name)
+
+            _ = try browser.controller.selectWorkspace(atZeroBasedIndex: 0)
+            XCTAssertEqual(browser.text, typed, name)
+            XCTAssertTrue(browser.controller.isDocumentDirty, name)
+            browser.editor.textView.undoManager!.undo()
+            XCTAssertEqual(browser.text, "", name)
+            XCTAssertFalse(browser.controller.isDocumentDirty, name)
+            XCTAssertEqual(browser.questions, [], name)
+            XCTAssertEqual(browser.errors, [], name)
+        }
+    }
+
+    func testTextTypedInTheEmptyEditorStaysOnScreenWhenTheOpenFails() throws {
+        let browser = try makeBrowser(["b.md": "# B\n"])
+        _ = try browser.controller.closeActiveWorkspace()
+        browser.type("notes")
+        XCTAssertThrowsError(try browser.open("gone.md"))
+        XCTAssertThrowsError(try browser.open("gone.md"))
+        XCTAssertEqual(browser.text, "notes")
+        browser.type("more ")
+        XCTAssertEqual(browser.text, "more notes")
+        try browser.open("b.md")
+        XCTAssertEqual(browser.controller.workspaces.count, 2)
+    }
+
+    func testTheUntouchedEmptyEditorIsReused() throws {
+        let browser = try makeBrowser(["b.md": "# B\n"])
+        _ = try browser.controller.closeActiveWorkspace()
+        let empty = browser.editor
+        try browser.open("b.md")
+        XCTAssertTrue(browser.editor === empty)
+        XCTAssertEqual(browser.controller.workspaces.count, 1)
+    }
+
+    func testSaveDuringCompositionWritesNothingAndStays() async throws {
+        let browser = try makeBrowser(linked)
+        try browser.open("a.md")
+        browser.type("edit ")
+        browser.editor.textView.setMarkedText(
+            "k",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        browser.answer = .save
+        try browser.open("b.md")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(try browser.contents(of: "a.md"), linked["a.md"])
+        XCTAssertEqual(browser.controller.activeFileURL?.lastPathComponent, "a.md")
+        XCTAssertTrue(browser.editor.textView.hasMarkedText())
+
+        browser.editor.textView.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try browser.open("b.md")
+        try await waitUntil { browser.controller.activeFileURL?.lastPathComponent == "b.md" }
+        XCTAssertEqual(try browser.contents(of: "a.md"), "edit か" + linked["a.md"]!)
+    }
+
+    func testDiscardingDuringCompositionLeavesNoneOfItInTheNextFile() async throws {
+        let browser = try makeBrowser(linked)
+        try browser.open("a.md")
+        browser.type("edit ")
+        browser.editor.textView.setMarkedText(
+            "k",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        browser.answer = .discard
+        try browser.open("b.md")
+        try await waitUntil { browser.controller.activeFileURL?.lastPathComponent == "b.md" }
+        XCTAssertFalse(browser.editor.textView.hasMarkedText())
+        browser.editor.textView.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(browser.text, "か" + linked["b.md"]!)
+    }
+
+    func testTheSheetButtonsDoWhatTheySay() async throws {
+        for (button, openFile, savedText) in [
+            ("Save", "b.md", "edit " + linked["a.md"]!),
+            ("Don’t Save", "b.md", linked["a.md"]!),
+            ("Cancel", "a.md", linked["a.md"]!)
+        ] {
+            let browser = try makeBrowser(linked)
+            browser.controller.askAboutUnsavedChanges = MainWindowController(autoWatchFiles: false).askAboutUnsavedChanges
+            let window = browser.controller.window!
+            window.orderBack(nil)
+            try browser.open("a.md")
+            browser.type("edit ")
+            browser.follow("[b]")
+            let sheet = try XCTUnwrap(window.attachedSheet, button)
+
+            try browser.open("b.md")
+            XCTAssertEqual(window.sheets, [sheet], "a second open doesn't add a sheet")
+            try click(button, in: sheet)
+            try await waitUntil { browser.controller.activeFileURL?.lastPathComponent == openFile && window.sheets.isEmpty }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertNil(window.attachedSheet, button)
+            XCTAssertEqual(browser.controller.activeFileURL?.lastPathComponent, openFile, button)
+            XCTAssertEqual(try browser.contents(of: "a.md"), savedText, button)
+            XCTAssertEqual(browser.text, button == "Cancel" ? "edit " + linked["a.md"]! : linked["b.md"], button)
+        }
+    }
+
+    func testTheSheetForNeverSavedTextOnlyOffersToDiscardIt() async throws {
+        for (button, text) in [("Cancel", "typed"), ("Discard", "# B\n\n## Two\n")] {
+            let browser = try makeBrowser([:])
+            browser.controller.askAboutUnsavedChanges = MainWindowController(autoWatchFiles: false).askAboutUnsavedChanges
+            let window = browser.controller.window!
+            window.orderBack(nil)
+            browser.type("typed")
+            try Data(linked["b.md"]!.utf8).write(to: browser.root.appendingPathComponent("b.md"))
+            try browser.open("b.md")
+            let sheet = try XCTUnwrap(window.attachedSheet, button)
+            XCTAssertEqual(buttons(in: sheet).map(\.title).filter { !$0.isEmpty }.sorted(), ["Cancel", "Discard"])
+            try click(button, in: sheet)
+            try await waitUntil { browser.text == text && window.sheets.isEmpty }
+        }
+    }
+
+    private func buttons(in sheet: NSWindow) -> [NSButton] {
+        func buttons(under view: NSView) -> [NSButton] {
+            (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        return sheet.contentView.map(buttons) ?? []
+    }
+
+    private func click(_ title: String, in sheet: NSWindow) throws {
+        try XCTUnwrap(buttons(in: sheet).first { $0.title == title }, "no \(title) button").performClick(nil)
     }
 
     func testAFailedSaveKeepsTheEditsOnScreen() async throws {

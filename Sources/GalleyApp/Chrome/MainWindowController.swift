@@ -920,6 +920,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 do {
                     switch choice {
                     case .save:
+                        guard !editorController.textView.hasMarkedText() else {
+                            return
+                        }
                         _ = try await editorController.saveDocument()
                         guard let self, session === self.activeWorkspace else {
                             return
@@ -1571,6 +1574,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return nil
         }
         unusedPlaceholderStack = nil
+        if scratchDirty {
+            mountedWorkspaceId = workspaceCoordinator.adoptAsScratchWorkspace(placeholder).id
+            syncActiveSessionChromeState()
+            return nil
+        }
         unbindActiveEditor()
         return placeholder
     }
