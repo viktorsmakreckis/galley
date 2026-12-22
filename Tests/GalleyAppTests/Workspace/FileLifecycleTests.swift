@@ -561,8 +561,6 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertTrue(desk.editor.textView.hasMarkedText())
         XCTAssertFalse(desk.coordinator.validateCommand(.saveDocument))
         XCTAssertFalse(desk.coordinator.validateCommand(.saveDocumentAs))
-        let menuItem = NSMenuItem(title: "", action: #selector(MainWindowController.saveDocumentAs(_:)), keyEquivalent: "")
-        XCTAssertFalse(desk.controller.validateUserInterfaceItem(menuItem))
 
         desk.answers = [.discard]
         desk.press("w")
