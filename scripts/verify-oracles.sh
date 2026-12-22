@@ -246,8 +246,10 @@ fi
 run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
-run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "FileSystemTests|WorktreeTests"
-run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "FileSystemTests|WorktreeTests"
+# Everything that leaves the main thread: the file watcher, the worktree scan, saves and the search in the document.
+SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
+run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER"
+run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER"
 
 run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
 run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"

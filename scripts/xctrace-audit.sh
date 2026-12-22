@@ -376,10 +376,14 @@ func cmdRusage(pid: pid_t) {
 
 /// Leaves the Find bar open, its matches highlighted, and the caret back in the line it was in.
 func openFindBar(pid: pid_t, textArea: AXUIElement, query: String) {
-    guard var caret = copyRangeAttr(textArea, kAXSelectedTextRangeAttribute),
-          let caretValue = AXValueCreate(.cfRange, &caret)
-    else {
-        fail("Unable to read the caret before opening the Find bar")
+    // The first requests can fail while the app still lays out the long document.
+    let deadline = ContinuousClock.now + Duration.seconds(10)
+    while copyRangeAttr(textArea, kAXSelectedTextRangeAttribute) == nil, ContinuousClock.now < deadline {
+        usleep(100_000)
+    }
+    let (caretError, caretValue) = copyRawAttr(textArea, kAXSelectedTextRangeAttribute)
+    guard caretError == .success, let caretValue else {
+        fail("Unable to read the caret before opening the Find bar (AXError \(caretError.rawValue))")
     }
     func waitForFindBar(_ identifier: String, _ isReady: (AXUIElement) -> Bool = { _ in true }) {
         guard waitForElement(pid: pid, timeoutSeconds: 8.0, matching: { el in
