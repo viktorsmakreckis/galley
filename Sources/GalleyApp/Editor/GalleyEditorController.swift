@@ -12,7 +12,7 @@ public enum GalleyEditorIOError: Error, Sendable, Equatable {
     case changedOnDisk(fileName: String)
 }
 
-private extension BufferSyncState {
+extension BufferSyncState {
     var knownDiskSHA256: Data {
         switch self {
         case .clean(_, let sha256), .dirty(_, let sha256), .conflict(_, _, let sha256):
@@ -457,21 +457,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 replacing: replaceable ?? replaceableFile(at: fileURL)
             )
         } catch CoordinatedDocumentIOError.atomicWriteError(.targetChanged) where isOwnFile {
-            let newerVersion = try await documentIO.load(url: fileURL, track: false)
-            if documentLoadGeneration == capturedLoadGeneration,
-               bufferSyncState?.knownDiskSHA256 != newerVersion.identity.sha256
-            {
-                let newerState: BufferSyncState = .clean(
-                    inode: newerVersion.identity.inode,
-                    sha256: newerVersion.identity.sha256
-                )
-                if bufferSyncState?.isDirty == false {
-                    documentIO.registerBuffer(url: fileURL, state: newerState)
-                }
-                handleWatcherEvent(
-                    .documentReloaded(url: fileURL, outcome: .autoReloaded(newerVersion), state: newerState)
-                )
-            }
+            let newerVersion = try await documentIO.load(url: fileURL)
+            showVersionOnDisk(newerVersion)
             guard bufferSyncState?.hasConflict != true else {
                 throw GalleyEditorIOError.changedOnDisk(fileName: fileURL.lastPathComponent)
             }
@@ -512,8 +499,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             updateWindowDirtyAppearance()
             onSyncStateChange?(cleanState)
         } else {
-            let dirtyState = documentIO.markBufferEdited(url: fileURL)
-                ?? .dirty(baseInode: result.identity.inode, baseSHA256: result.identity.sha256)
+            documentIO.markBufferEdited(url: fileURL)
+            let dirtyState: BufferSyncState = .dirty(
+                baseInode: result.identity.inode,
+                baseSHA256: result.identity.sha256
+            )
             bufferSyncState = dirtyState
             undoCleanTracker.invalidateCleanPoint()
             updateWindowDirtyAppearance()
@@ -544,6 +534,21 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self.onSaveError?(error)
             }
         }
+    }
+
+    /// Shows `snapshot` unless it is known already. With unsaved edits the conflict banner comes up.
+    func showVersionOnDisk(_ snapshot: DocumentSnapshot) {
+        let identity = snapshot.identity
+        guard bufferSyncState?.knownDiskSHA256 != identity.sha256 else {
+            return
+        }
+        handleWatcherEvent(
+            .documentReloaded(
+                url: snapshot.url,
+                outcome: .autoReloaded(snapshot),
+                state: .clean(inode: identity.inode, sha256: identity.sha256)
+            )
+        )
     }
 
     public func handleWatcherEvent(_ event: WorktreeWatcherEvent) {
@@ -686,20 +691,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func keepMyEdits() {
-        guard let fileURL = currentFileURL else {
+        guard let fileURL = currentFileURL, var updatedState = bufferSyncState else {
             return
         }
-
-        let updatedState: BufferSyncState
-        if let transition = documentIO.keepMyEdits(url: fileURL) {
-            updatedState = transition.state
-        } else if case .conflict(_, let diskInode, let diskSHA256) = bufferSyncState {
+        if case .conflict(_, let diskInode, let diskSHA256) = updatedState {
             updatedState = .dirty(baseInode: diskInode, baseSHA256: diskSHA256)
+        }
+        if documentIO.keepMyEdits(url: fileURL) == nil {
             documentIO.registerBuffer(url: fileURL, state: updatedState)
-        } else if let existing = bufferSyncState {
-            updatedState = existing
-        } else {
-            return
         }
 
         bufferSyncState = updatedState
@@ -977,15 +976,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func markCurrentBufferDirtyIfClean(url: URL) {
-        guard case .clean = bufferSyncState else {
+        guard case .clean(let inode, let sha256) = bufferSyncState else {
             return
         }
-        let updated = documentIO.markBufferEdited(url: url)
-        if let updated {
-            bufferSyncState = updated
-        } else if case .clean(let inode, let sha256) = bufferSyncState {
-            bufferSyncState = .dirty(baseInode: inode, baseSHA256: sha256)
-        }
+        // Other workspaces share the record in `documentIO`, so it can name a version not shown here.
+        documentIO.markBufferEdited(url: url)
+        bufferSyncState = .dirty(baseInode: inode, baseSHA256: sha256)
         updateWindowDirtyAppearance()
         onSyncStateChange?(bufferSyncState)
     }
@@ -1018,16 +1014,18 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         switch currentState {
         case .conflict:
             return
-        case .dirty:
+        case .dirty(let baseInode, let baseSHA256):
             if returnedToClean {
-                let updated = documentIO.markBufferRevertedToBase(url: fileURL) ?? currentState
+                documentIO.markBufferRevertedToBase(url: fileURL)
+                let updated: BufferSyncState = .clean(inode: baseInode, sha256: baseSHA256)
                 bufferSyncState = updated
                 updateWindowDirtyAppearance()
                 onSyncStateChange?(updated)
             }
-        case .clean:
+        case .clean(let inode, let sha256):
             if !returnedToClean {
-                let updated = documentIO.markBufferEdited(url: fileURL) ?? currentState
+                documentIO.markBufferEdited(url: fileURL)
+                let updated: BufferSyncState = .dirty(baseInode: inode, baseSHA256: sha256)
                 bufferSyncState = updated
                 updateWindowDirtyAppearance()
                 onSyncStateChange?(updated)

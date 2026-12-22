@@ -324,6 +324,9 @@ final class FileLifecycleCoordinator {
         document.lastSave = Task { @MainActor in
             await earlierSave?.value
             let wentWell = await self.writeNow(document, to: chosenURL, replacing: replaceable)
+            if let fileURL = editor.currentFileURL {
+                self.controller?.workspaceCoordinator.catchUp(on: fileURL)
+            }
             document.unfinishedSaves -= 1
             if document.unfinishedSaves == 0 {
                 document.writtenVersions = [:]

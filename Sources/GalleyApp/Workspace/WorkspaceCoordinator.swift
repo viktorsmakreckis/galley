@@ -1465,28 +1465,58 @@ public final class WorkspaceCoordinator {
                 session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
             }
 
+        case .documentReloaded(_, .conflictDetected, _) where !session.isDirty:
+            // The unsaved edits are those of another workspace that shows the same file.
+            break
+
         case .documentReloaded, .documentMissing, .watcherError:
-            switch session.residency {
-            case .warm(let stack):
-                stack.editorController.handleWatcherEvent(event)
-            case .dehydrated(var state):
-                switch event {
-                case .documentReloaded(let url, _, _), .documentMissing(let url):
-                    if let activeURL = session.activeFileURL,
-                       CanonicalFilePath(url: activeURL) == CanonicalFilePath(url: url)
-                    {
-                        state.needsExternalReloadEvaluation = true
-                        session.residency = .dehydrated(state)
-                    }
-                case .worktreeUpdated, .watcherError:
-                    break
-                }
-            case .pendingRestore:
-                break
-            }
+            session.warmStack?.editorController.handleWatcherEvent(event)
         }
 
+        switch event {
+        case .documentReloaded(let url, _, _), .documentMissing(let url):
+            catchUp(on: url)
+        case .worktreeUpdated, .watcherError:
+            break
+        }
         onWorkspaceWatcherEvent?(workspaceId, event)
+    }
+
+    /// Brings every workspace that shows `fileURL` to the version `documentIO` knows. They all share
+    /// that knowledge, and only the first watcher to look at a changed file is told what is new.
+    func catchUp(on fileURL: URL) {
+        let path = CanonicalFilePath(url: fileURL)
+        for session in workspaces where session.activeFileURL.map(CanonicalFilePath.init(url:)) == path {
+            catchUp(session)
+        }
+    }
+
+    private func catchUp(_ session: WorkspaceSession) {
+        switch session.residency {
+        case .warm(let stack):
+            guard let fileURL = session.activeFileURL,
+                  let newest = documentIO.syncState(for: fileURL)?.knownDiskSHA256,
+                  newest != stack.editorController.bufferSyncState?.knownDiskSHA256
+            else {
+                return
+            }
+            Task { @MainActor in
+                let snapshot = try? await documentIO.load(url: fileURL, track: false)
+                guard let stack = session.warmStack else {
+                    catchUp(session)
+                    return
+                }
+                // A running save catches up when it ends.
+                if let snapshot, stack.fileBeingSaved == nil {
+                    stack.editorController.showVersionOnDisk(snapshot)
+                }
+            }
+        case .dehydrated(var state):
+            state.needsExternalReloadEvaluation = true
+            session.residency = .dehydrated(state)
+        case .pendingRestore:
+            break
+        }
     }
 
     func makeSharedDocumentIOGuard(

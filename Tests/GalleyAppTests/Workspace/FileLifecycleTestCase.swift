@@ -147,6 +147,25 @@ class FileLifecycleTestCase: XCTestCase {
         return disk
     }
 
+    /// Presses Cmd+S on the document on screen, and returns when its save is stuck on the slow disk.
+    func startSlowSave(_ desk: Desk, of path: String) async throws -> SlowDisk {
+        let disk = makeSlow(desk.url(path))
+        desk.press("s")
+        try await waitUntil("the save never reached the disk") { disk.isHoldingASave }
+        return disk
+    }
+
+    /// Afterwards the save has ended, but nothing on the main thread has heard of it yet.
+    func blockTheMainThread(until isWritten: () throws -> Bool) rethrows {
+        for _ in 0..<1_000 {
+            if try isWritten() {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
     func saveCopy(_ desk: Desk, to path: String) {
         desk.saveTo = desk.url(path)
         desk.press("S", [.command, .shift])
