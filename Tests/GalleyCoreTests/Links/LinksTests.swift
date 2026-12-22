@@ -200,29 +200,84 @@ final class LinksTests: XCTestCase {
         XCTAssertEqual(target(), .relativeFile(path: "two.md", anchor: nil))
     }
 
-    func testIncrementalIndexMatchesAFullRebuildAfterRandomEdits() throws {
-        let fragments = [
-            "[a]: one.md\n", "[b]: <two three.md> \"T\"\n", "> [c]: c.md\n", "- [d]: d.md\n", "[A]: other.md\n",
-            "\n", "\n\n", "```\n", "text [a] [b][]\n", "# Heading\n", "> ", "    ", "- ", "[", "]", ":", "\"", "é", "👍", "\r\n",
-            "<!--\n", "-->\n", "| h |\n| - |\n", "---\n"
+    func testPastingADefinitionOverATitleKeepsTheOneItBelongedTo() throws {
+        for newline in ["\n", "\r\n"] {
+            let text = ["[guide]: docs/guide.md", "  \"The Guide\"", ""].joined(separator: newline)
+            var document = Document(text)
+            let title = try XCTUnwrap(UTF16Range(nsRange: range(of: "\"The Guide\"", in: text)))
+            let result = try XCTUnwrap(document.engine.applyEdit(utf16Range: title, replacement: "[faq]: docs/faq.md"))
+            document.references.update(after: result, in: document.engine)
+            XCTAssertEqual(
+                document.references.definition(forLabel: "guide"),
+                LinkReferenceDefinition(destination: "docs/guide.md", title: nil)
+            )
+            XCTAssertEqual(document.references.definition(forLabel: "faq")?.destination, "docs/faq.md")
+        }
+    }
+
+    func testTheIndexMatchesAFreshBuildAfterRandomEditsUndoAndRedo() throws {
+        let definitions = [
+            "[a]: one.md\n", "[a]: two.md 'T'\n", "[A]: three.md\n", "[b]:\n  four.md\n  \"T\nmore\"\n",
+            "[c]: five.md\n  \"The Guide\"\n", "[c]:d\n \"\"\n", "> [d]: six.md\n> [e]: seven.md\n",
+            "- item\n\n  [e]: eight.md\n", "[a]:", "[f]: x"
         ]
+        let others = [
+            "See [a] and [b][c].\n", "\n", "# H\n", "```\n", "<!--\n",
+            "-->\n", "<div>\n", "| h |\n| - |\n", "---\n", "> ", "- ", "    ", "\t", "[", "]", ":", "\"", "'", "\\", "é", "👍",
+            (0..<20).map { "[p\($0 % 7)]: p\($0).md\n" }.joined()
+        ]
+        struct Edit {
+            let location: Int
+            let removed: String
+            let inserted: String
+        }
         var random = SplitMix64(seed: 20)
-        for round in 0..<40 {
-            let engine = DualGrammarEngine((0..<30).map { _ in fragments.randomElement(using: &random)! }.joined())
+        for round in 0..<2_000 {
+            let newline = round.isMultiple(of: 2) ? "\n" : "\r\n"
+            func text(_ count: ClosedRange<Int>) -> String {
+                (0..<Int.random(in: count, using: &random))
+                    .map { _ in (Bool.random(using: &random) ? definitions : others).randomElement(using: &random)! }
+                    .joined()
+                    .replacingOccurrences(of: "\n", with: newline)
+            }
+            let engine = DualGrammarEngine(text(1...6))
             var index = LinkReferenceDefinitionIndex(engine: engine)
-            for step in 0..<60 {
+            var undoStack: [Edit] = []
+            var redoStack: [Edit] = []
+
+            for step in 0..<10 {
                 let before = engine.buffer.fullString()
-                let characters = Array(before)
-                let start = Int.random(in: 0...characters.count, using: &random)
-                let removed = min(characters.count - start, [0, 0, 1, 1, 5, 40].randomElement(using: &random)!)
-                let location = String(characters[..<start]).utf16.count
-                let length = String(characters[start..<(start + removed)]).utf16.count
-                let replacement = Bool.random(using: &random) ? fragments.randomElement(using: &random)! : ""
-                let range = try XCTUnwrap(UTF16Range(nsRange: NSRange(location: location, length: length)))
-                let result = try XCTUnwrap(engine.applyEdit(utf16Range: range, replacement: replacement))
+                let edit: Edit
+                switch Int.random(in: 0..<10, using: &random) {
+                case 0..<2 where !undoStack.isEmpty:
+                    let undone = undoStack.removeLast()
+                    redoStack.append(undone)
+                    edit = Edit(location: undone.location, removed: undone.inserted, inserted: undone.removed)
+                case 2 where !redoStack.isEmpty:
+                    edit = redoStack.removeLast()
+                    undoStack.append(edit)
+                default:
+                    let scalars = Array(before.unicodeScalars)
+                    let start = Int.random(in: 0...scalars.count, using: &random)
+                    let count = min(scalars.count - start, [0, 0, 1, 3, 12, 40].randomElement(using: &random)!)
+                    func string(_ slice: ArraySlice<Unicode.Scalar>) -> String {
+                        String(String.UnicodeScalarView(slice))
+                    }
+                    edit = Edit(
+                        location: string(scalars[..<start]).utf16.count,
+                        removed: string(scalars[start..<(start + count)]),
+                        inserted: Bool.random(using: &random) ? text(1...2) : ""
+                    )
+                    undoStack.append(edit)
+                    redoStack = []
+                }
+                let range = NSRange(location: edit.location, length: edit.removed.utf16.count)
+                let result = try XCTUnwrap(
+                    engine.applyEdit(utf16Range: XCTUnwrap(UTF16Range(nsRange: range)), replacement: edit.inserted)
+                )
                 index.update(after: result, in: engine)
                 guard index == LinkReferenceDefinitionIndex(engine: engine) else {
-                    XCTFail("round \(round) step \(step): \(range) -> \(replacement.debugDescription) in \(before.debugDescription)")
+                    XCTFail("round \(round) step \(step): \(range) -> \(edit.inserted.debugDescription) in \(before.debugDescription)")
                     return
                 }
             }

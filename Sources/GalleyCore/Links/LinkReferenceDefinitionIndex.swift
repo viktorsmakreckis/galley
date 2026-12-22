@@ -23,7 +23,7 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
     private var definitionsByLabel: [String: LinkReferenceDefinition]
 
     public init(engine: DualGrammarEngine) {
-        entries = Self.entriesTouching(startByte: 0, endByte: engine.buffer.byteCount, in: engine)
+        entries = Self.entries(overlapping: 0..<(engine.buffer.byteCount + 1), in: engine)
         definitionsByLabel = Dictionary(
             entries.map { ($0.label, $0.definition) },
             uniquingKeysWith: { first, _ in first }
@@ -43,22 +43,36 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         let newRange = result.bridgeEdit.newByteRange
         let delta = newRange.upperBound.rawValue - oldRange.upperBound.rawValue
 
-        var start = newRange.lowerBound.rawValue
-        var end = newRange.upperBound.rawValue
-        for changed in result.changedBlockRanges {
-            start = min(start, changed.byteRange.lowerBound.rawValue)
-            end = max(end, changed.byteRange.upperBound.rawValue)
+        // One byte wider than the change, so a definition that ends or starts at it counts as overlapping.
+        let changed = [newRange] + result.changedBlockRanges.map(\.byteRange)
+        var start = max(0, changed.map(\.lowerBound.rawValue).min()! - 1)
+        var end = changed.map(\.upperBound.rawValue).max()! + 1
+
+        // An edit can shrink a definition away from the edited bytes, or split one in two. So the range
+        // grows until no definition, old or new, crosses its edges. Everything outside it only moved.
+        var firstStale = 0
+        var firstMoved = 0
+        var fresh: [Entry] = []
+        while true {
+            firstStale = entries.partitioningIndex { $0.endByte > start }
+            firstMoved = entries.partitioningIndex { $0.startByte >= end - delta }
+            fresh = Self.entries(overlapping: start..<end, in: engine)
+            let stale = entries[firstStale..<firstMoved]
+            let widerStart = min(start, stale.first?.startByte ?? start, fresh.first?.startByte ?? start)
+            let widerEnd = max(end, stale.last.map { $0.endByte + delta } ?? end, fresh.last?.endByte ?? end)
+            if widerStart == start, widerEnd == end {
+                break
+            }
+            start = widerStart
+            end = widerEnd
         }
 
-        let firstStale = entries.partitioningIndex { $0.endByte >= start }
-        let firstMoved = max(firstStale, entries.partitioningIndex { $0.startByte > end - delta })
         for index in firstMoved..<entries.count {
             entries[index].startByte += delta
             entries[index].endByte += delta
         }
 
         let stale = entries[firstStale..<firstMoved]
-        let fresh = Self.entriesTouching(startByte: start, endByte: end, in: engine)
         let changesLookup = !stale.elementsEqual(fresh) {
             $0.label == $1.label && $0.definition == $1.definition
         }
@@ -76,9 +90,9 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         }
     }
 
-    private static func entriesTouching(startByte: Int, endByte: Int, in engine: DualGrammarEngine) -> [Entry] {
-        guard let lower = UTF8ByteOffset(exact: max(0, startByte - 1)),
-              let upper = UTF8ByteOffset(exact: endByte + 1),
+    private static func entries(overlapping bytes: Range<Int>, in engine: DualGrammarEngine) -> [Entry] {
+        guard let lower = UTF8ByteOffset(exact: bytes.lowerBound),
+              let upper = UTF8ByteOffset(exact: bytes.upperBound),
               let window = UTF8ByteRange(lowerBound: lower, upperBound: upper)
         else {
             return []
