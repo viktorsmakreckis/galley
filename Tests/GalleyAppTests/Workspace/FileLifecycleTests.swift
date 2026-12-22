@@ -238,7 +238,8 @@ final class FileLifecycleTests: XCTestCase {
         desk.press("s")
         try await waitUntil { desk.controller.activeFileURL != nil }
         XCTAssertEqual(desk.openFiles, ["a.md", "elsewhere.md"])
-        XCTAssertEqual(desk.controller.workspaceRootURL, nil)
+        XCTAssertNil(desk.controller.workspaceRootURL)
+        XCTAssertEqual(desk.controller.activeWorkspace?.scratchDirty, false)
     }
 
     func testSaveAsKeepsTrackingAFileAnotherWorkspaceShows() async throws {
