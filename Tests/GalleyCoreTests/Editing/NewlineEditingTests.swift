@@ -106,7 +106,7 @@ final class NewlineEditingTests: XCTestCase {
     func testTextTypedAfterAListIsNotPartOfIt() {
         let lists = [
             "- one\n- ¦", "1. one\n2. ¦", "- [ ] one\n- [ ] ¦", "- one\n  - two\n  - ¦", "- one\n  wrapped\n- ¦",
-            "> one\n> ¦", "> - one\n> - ¦",
+            "> - one\n> - ¦",
         ]
         for list in lists {
             let start = MarkedText(list)

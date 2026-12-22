@@ -4,7 +4,8 @@ extension MarkdownEditAssistant {
     /// - A list item or quote carries on: `N.` counts up, a task starts unchecked, and text after the
     ///   caret moves to the new item. When the selection reaches into a task below, that keeps its checkbox.
     /// - An empty item or quote line loses its marker. A list inside a quote leaves the quote in place.
-    ///   A blank line stays above the caret, because text right below an item or quote is part of it.
+    ///   When it ends the list or quote right above, a blank line stays in between, because text right
+    ///   below an item or quote is part of it.
     /// - With the caret in or before the marker, the whole line moves down.
     /// - Literal text (code, HTML, frontmatter) never continues a list. Inside a quote it keeps the `>`,
     ///   since without it the block would end.
