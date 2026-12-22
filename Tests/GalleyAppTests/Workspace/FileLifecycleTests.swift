@@ -4,133 +4,7 @@ import XCTest
 @testable import GalleyCore
 
 @MainActor
-final class FileLifecycleTests: XCTestCase {
-    @MainActor
-    private final class Desk {
-        let base: URL
-        let root: URL
-        let controller: MainWindowController
-        let coordinator: GalleyInputCoordinator
-        var questions: [UnsavedChangesQuestion] = []
-        var suggestions: [SaveLocationSuggestion] = []
-        var errors: [any Error] = []
-        var replies: [Bool] = []
-        var answers: [UnsavedChangesChoice] = [.cancel]
-        var saveTo: URL?
-        var whileAsking: (() -> Void)?
-
-        var editor: GalleyEditorController { controller.editorController }
-        var text: String { editor.textView.galleyTextStorage.string }
-        var openFiles: [String] {
-            controller.workspaces.map { $0.activeFileURL?.lastPathComponent ?? "untitled" }
-        }
-
-        init(files: [String: String] = [:], warmCapacity: Int = 6, watches: Bool = false) throws {
-            _ = NSApplication.shared
-            base = FileManager.default.temporaryDirectory
-                .appendingPathComponent("galley-lifecycle-\(UUID().uuidString)", isDirectory: true)
-            root = base.appendingPathComponent("notes", isDirectory: true)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            for (path, text) in files {
-                let url = base.appendingPathComponent(path)
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(text.utf8).write(to: url)
-            }
-            controller = MainWindowController(
-                contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 760),
-                autoWatchFiles: watches,
-                sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
-                warmCapacity: warmCapacity
-            )
-            coordinator = GalleyInputCoordinator(builtMainMenu: MainMenuBuilder.build(registry: .default))
-            coordinator.attach(to: controller, installEventMonitor: false)
-            controller.onError = { [unowned self] in errors.append($0) }
-            controller.askAboutUnsavedChanges = { [unowned self] _, question, completion in
-                questions.append(question)
-                whileAsking?()
-                completion(answers.count > 1 ? answers.removeFirst() : answers[0])
-            }
-            controller.askWhereToSave = { [unowned self] _, suggestion, completion in
-                suggestions.append(suggestion)
-                completion(saveTo)
-            }
-        }
-
-        func url(_ path: String) -> URL {
-            base.appendingPathComponent(path).standardizedFileURL
-        }
-
-        func contents(_ path: String) throws -> String {
-            try String(contentsOf: url(path), encoding: .utf8)
-        }
-
-        func type(_ text: String) {
-            editor.setSelection(NSRange(location: 0, length: 0))
-            editor.textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-            editor.textView.breakUndoCoalescing()
-        }
-
-        func compose(_ text: String) {
-            editor.textView.setMarkedText(
-                text,
-                selectedRange: NSRange(location: (text as NSString).length, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: 0)
-            )
-        }
-
-        func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) {
-            let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: controller.window!.windowNumber, context: nil,
-                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0
-            )!
-            XCTAssertTrue(coordinator.dispatchKeyEvent(event), "nothing took \(key)")
-        }
-
-        func quit() -> NSApplication.TerminateReply {
-            controller.prepareToQuit { [unowned self] in replies.append($0) }
-        }
-
-        func close() {
-            coordinator.detach()
-            controller.shutdownWorkspaces()
-            controller.close()
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
-            try? FileManager.default.removeItem(at: base)
-        }
-    }
-
-    private func makeDesk(
-        _ files: [String: String] = [:],
-        warmCapacity: Int = 6,
-        watches: Bool = false
-    ) throws -> Desk {
-        let desk = try Desk(files: files, warmCapacity: warmCapacity, watches: watches)
-        addTeardownBlock { @MainActor in desk.close() }
-        return desk
-    }
-
-    private func waitUntil(
-        _ what: String = "",
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<500 where !condition() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(condition(), what, line: line)
-    }
-
-    private func letTheSaveStart() async {
-        await Task.yield()
-    }
-
-    private func giveWrongFollowUpsTime() async throws {
-        try await Task.sleep(for: .milliseconds(100))
-    }
-
-    private let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
-
+final class FileLifecycleTests: FileLifecycleTestCase {
     func testNewFileRemembersTheOpenFolder() throws {
         let desk = try makeDesk(notes)
         desk.press("n")
@@ -485,6 +359,35 @@ final class FileLifecycleTests: XCTestCase {
         }
     }
 
+    func testSavingOntoAFolderSaysWhatIsInTheWay() async throws {
+        let desk = try makeDesk()
+        try FileManager.default.createDirectory(at: desk.url("notes/dir.md"), withIntermediateDirectories: true)
+        desk.press("n")
+        desk.type("note")
+        desk.saveTo = desk.url("notes/dir.md")
+        desk.press("s")
+        try await waitUntil { !desk.errors.isEmpty }
+        XCTAssertEqual(
+            (desk.errors.first as? SaveFailure)?.recoverySuggestion,
+            "There is already a folder with that name. Your text is still in Galley."
+        )
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+
+        desk.saveTo = desk.url("notes/new.md")
+        desk.press("s")
+        try await waitUntil { !desk.controller.isDocumentDirty }
+        try FileManager.default.removeItem(at: desk.url("notes/new.md"))
+        try FileManager.default.createDirectory(at: desk.url("notes/new.md"), withIntermediateDirectories: true)
+        desk.type("late ")
+        desk.press("s")
+        try await waitUntil { desk.errors.count == 2 }
+        XCTAssertEqual(
+            (desk.errors.last as? SaveFailure)?.recoverySuggestion,
+            "The item with that name isn’t a file. Your text is still in Galley."
+        )
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
     func testTextTheEncodingCannotHoldIsNotLost() async throws {
         let desk = try makeDesk()
         try Data([0x63, 0x61, 0x66, 0xE9]).write(to: desk.url("notes/latin.md"))
@@ -633,7 +536,7 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.quit(), .terminateLater)
         XCTAssertTrue(texts(in: window.attachedSheet).contains { $0.contains("1 other document has unsaved changes") })
         try click("Save…", in: window.attachedSheet)
-        try await waitUntil { texts(in: window.attachedSheet).contains { $0.contains("“a.md”") } }
+        try await waitUntil { self.texts(in: window.attachedSheet).contains { $0.contains("“a.md”") } }
         XCTAssertNil(sheetUnderPanel)
         XCTAssertEqual(try desk.contents("notes/new.md"), "note")
         try click("Don’t Save", in: window.attachedSheet)
@@ -641,19 +544,75 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertNil(window.attachedSheet)
     }
 
-    private func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
-        func found(under view: NSView) -> [View] {
-            (view as? View).map { [$0] } ?? view.subviews.flatMap(found)
+    func testOnlyDontSaveDiscards() throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        let window = desk.controller.window!
+        window.orderBack(nil)
+        desk.controller.askAboutUnsavedChanges = SavePrompts.showUnsavedChangesSheet
+
+        for response in [NSApplication.ModalResponse.abort, .stop, .cancel, .OK, .init(rawValue: 1_003)] {
+            desk.press("w")
+            window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: response)
+            XCTAssertEqual(desk.openFiles, ["a.md"], "\(response)")
         }
-        return sheet?.contentView.map(found) ?? []
+
+        let otherSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+        window.beginSheet(otherSheet)
+        desk.press("w")
+        XCTAssertEqual(desk.quit(), .terminateCancel, "there is no room for the question")
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+        XCTAssertEqual(desk.text, "edit # A\n")
+        window.endSheet(otherSheet)
+        otherSheet.orderOut(nil)
+
+        desk.press("w")
+        try click("Don’t Save", in: window.attachedSheet)
+        XCTAssertTrue(desk.controller.workspaces.isEmpty)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
     }
 
-    private func texts(in sheet: NSWindow?) -> [String] {
-        views(NSTextField.self, in: sheet).map(\.stringValue)
+    func testCancellingTheRealSavePanelSavesNothing() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        let window = desk.controller.window!
+        window.orderBack(nil)
+        var answers: [URL?] = []
+        SavePrompts.showSavePanel(
+            in: desk.controller,
+            suggestion: SaveLocationSuggestion(folder: desk.root, fileName: "copy.md")
+        ) { answers.append($0) }
+        let panel = try XCTUnwrap(window.attachedSheet as? NSSavePanel)
+        XCTAssertEqual(panel.url?.lastPathComponent, "copy.md", "the panel has a location even when it is cancelled")
+        window.endSheet(panel, returnCode: .cancel)
+        try await waitUntil { !answers.isEmpty }
+        XCTAssertEqual(answers, [nil])
+        XCTAssertNil(window.attachedSheet)
     }
 
-    private func click(_ title: String, in sheet: NSWindow?) throws {
-        try XCTUnwrap(views(NSButton.self, in: sheet).first { $0.title == title }, "no \(title) button").performClick(nil)
+    func testAnAnswerOnlyConcernsTheDocumentItWasAskedAbout() throws {
+        for isClosing in [false, true] {
+            let desk = try makeDesk(notes.merging(["other.md": "# Other\n"]) { $1 })
+            _ = try desk.controller.openStandaloneFile(at: desk.url("other.md"))
+            _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+            desk.type("edit ")
+            var answer: ((UnsavedChangesChoice) -> Void)?
+            desk.controller.askAboutUnsavedChanges = { _, _, completion in answer = completion }
+            if isClosing {
+                desk.press("w")
+            } else {
+                try desk.controller.openFile(atRelativePath: "b.md")
+            }
+            try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+            answer?(.discard)
+            XCTAssertEqual(desk.openFiles, isClosing ? ["other.md"] : ["other.md", "a.md"])
+            XCTAssertEqual(desk.text, "# Other\n")
+            if !isClosing {
+                try desk.controller.selectWorkspace(atZeroBasedIndex: 1)
+                XCTAssertEqual(desk.text, "edit # A\n", "the file isn't replaced behind the user's back")
+            }
+        }
     }
 
     func testCancellingAQuitLeavesEveryDocument() async throws {

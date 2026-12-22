@@ -49,6 +49,10 @@ struct SaveFailure: LocalizedError, Equatable {
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),
              CoordinatedDocumentIOError.posixError(_, let code, _):
             return .other(String(cString: strerror(code)))
+        case CoordinatedDocumentIOError.invalidFileURL(let url) where url.hasDirectoryPath:
+            return .other("There is already a folder with that name")
+        case CoordinatedDocumentIOError.notRegularFile:
+            return .other("The item with that name isn’t a file")
         case CoordinatedDocumentIOError.fileNotFound:
             return .other(String(cString: strerror(ENOENT)))
         case CoordinatedDocumentIOError.coordinationFailed(_, let message):
