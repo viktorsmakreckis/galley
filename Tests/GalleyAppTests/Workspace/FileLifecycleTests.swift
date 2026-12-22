@@ -723,6 +723,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         desk.press("S", [.command, .shift])
         try desk.controller.openFile(atRelativePath: "b.md")
         XCTAssertEqual(desk.quit(), .terminateCancel)
+        XCTAssertEqual(desk.ignoredCommands, 6, "none of them does nothing without a sign")
         try await giveWrongFollowUpsTime()
         XCTAssertEqual(desk.questions.count, 1)
         XCTAssertTrue(desk.suggestions.isEmpty)

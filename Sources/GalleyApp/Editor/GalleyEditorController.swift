@@ -487,11 +487,17 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         dismissConflictDiffSheet()
         setConflictBannerState(.hidden)
 
-        if editRevision == capturedEditRevision {
+        // Typing and undoing it during the save changes nothing in the end. The comparison is by UTF-16
+        // code unit, because `==` takes two spellings of "é" for the same text.
+        let holdsWhatWasSaved = editRevision == capturedEditRevision
+            || (textView.galleyTextStorage.string as NSString).isEqual(to: textToSave)
+        if holdsWhatWasSaved {
+            textView.breakUndoCoalescing()
             let cleanState: BufferSyncState = .clean(
                 inode: result.identity.inode,
                 sha256: result.identity.sha256
             )
+            documentIO.markBufferRevertedToBase(url: fileURL)
             bufferSyncState = cleanState
             undoCleanTracker.resetToClean()
             updateWindowDirtyAppearance()

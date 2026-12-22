@@ -1281,6 +1281,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     @objc public func newFile(_ sender: Any?) {
         guard !fileLifecycle.isAsking else {
+            fileLifecycle.signalIgnoredCommand()
             return
         }
         panelCoordinator.dismissActivePanel(restoreFocus: false)

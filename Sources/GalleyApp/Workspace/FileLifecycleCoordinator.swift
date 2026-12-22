@@ -30,6 +30,9 @@ final class FileLifecycleCoordinator {
     private var wait: SaveWait?
     private var hasSaveFailedSinceAsking = false
 
+    /// Tells the user that a command was ignored because a question has to be answered first.
+    var signalIgnoredCommand: () -> Void = { NSSound.beep() }
+
     init(controller: MainWindowController) {
         self.controller = controller
     }
@@ -43,7 +46,9 @@ final class FileLifecycleCoordinator {
             saveAs(session)
             return
         }
-        guard !isAsking else {
+        // While something only waits for earlier saves, this one joins them.
+        guard !isAsking || wait != nil else {
+            signalIgnoredCommand()
             return
         }
         write(document)
@@ -67,6 +72,7 @@ final class FileLifecycleCoordinator {
     /// unfinished work, and never when the user cancels, stops waiting or a save fails.
     func settleUnsavedWork(in session: WorkspaceSession, then proceed: @escaping () -> Void) {
         guard !isAsking else {
+            signalIgnoredCommand()
             return
         }
         guard session.hasUnfinishedWork else {
@@ -95,6 +101,7 @@ final class FileLifecycleCoordinator {
             return .terminateNow
         }
         guard !isAsking else {
+            signalIgnoredCommand()
             return .terminateCancel
         }
         guard controller.workspaces.contains(where: \.hasUnfinishedWork) else {
@@ -123,6 +130,7 @@ final class FileLifecycleCoordinator {
 
     private func perform(_ work: (_ finish: @escaping () -> Void) -> Void) {
         guard !isAsking else {
+            signalIgnoredCommand()
             return
         }
         isAsking = true

@@ -55,6 +55,83 @@ final class SlowSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.editor.currentFileURL, desk.url("notes/b.md"))
     }
 
+    func testTypingAndUndoingDuringASaveLeavesNothingToAskAbout() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        try desk.controller.openFile(atRelativePath: "b.md")
+        desk.type("TEMP ")
+        desk.editor.textView.undoManager?.undo()
+        XCTAssertEqual(desk.text, "# A\n")
+        disk.letGo()
+        try await waitUntil { !desk.controller.fileLifecycle.isAsking }
+        XCTAssertTrue(desk.questions.isEmpty)
+        XCTAssertEqual(desk.openFiles, ["b.md"])
+    }
+
+    func testOnlyTheSameCharactersCountAsSaved() async throws {
+        for (typed, isUnsaved) in [("\u{E9}", false), ("e\u{301}", true)] {
+            for isWritten in [false, true] {
+                let desk = try makeDesk(["a.md": "\u{E9}"])
+                _ = try desk.controller.openStandaloneFile(at: desk.url("a.md"))
+                let oldFile = try fileNumber(desk.url("a.md"))
+                let disk = try await startSlowSave(desk, of: "a.md")
+                if isWritten {
+                    disk.letGo()
+                    try blockTheMainThread { try self.fileNumber(desk.url("a.md")) != oldFile }
+                }
+                desk.editor.textView.insertText(typed, replacementRange: NSRange(location: 0, length: 1))
+                XCTAssertTrue(desk.controller.isDocumentDirty)
+                disk.letGo()
+                try await waitUntil { !desk.controller.activeWorkspace!.isBeingSaved }
+                XCTAssertEqual(desk.controller.isDocumentDirty, isUnsaved)
+                let state = desk.controller.workspaceCoordinator.documentIO.syncState(for: desk.url("a.md"))
+                XCTAssertEqual(state, desk.editor.bufferSyncState)
+            }
+        }
+    }
+
+    func testUndoAfterSuchASaveKnowsWhatIsSaved() async throws {
+        let desk = try makeDesk(["a.md": "saved text"])
+        _ = try desk.controller.openStandaloneFile(at: desk.url("a.md"))
+        let textView = desk.editor.textView
+        let disk = try await startSlowSave(desk, of: "a.md")
+        desk.editor.setSelection(NSRange(location: 10, length: 0))
+        textView.insertText("s", replacementRange: NSRange(location: NSNotFound, length: 0))
+        textView.deleteBackward(nil)
+        disk.letGo()
+        try await waitUntil { !desk.controller.activeWorkspace!.isBeingSaved }
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        textView.deleteBackward(nil)
+        XCTAssertEqual(desk.text, "saved tex")
+
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        while undoManager.canUndo {
+            undoManager.undo()
+            XCTAssertTrue(desk.controller.isDocumentDirty || desk.text == "saved text", desk.text)
+        }
+        while undoManager.canRedo {
+            undoManager.redo()
+            XCTAssertTrue(desk.controller.isDocumentDirty || desk.text == "saved text", desk.text)
+        }
+        XCTAssertEqual(desk.text, "saved tex")
+    }
+
+    func testSavingWhileAnotherFileWaitsToOpenSavesTheText() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        try desk.controller.openFile(atRelativePath: "b.md")
+        desk.type("late ")
+        desk.press("s")
+        disk.letGo()
+        try await waitUntil { !desk.controller.fileLifecycle.isAsking }
+        XCTAssertTrue(desk.questions.isEmpty)
+        XCTAssertEqual(desk.ignoredCommands, 0)
+        XCTAssertEqual(desk.openFiles, ["b.md"])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "late # A\n")
+    }
+
     func testAQueuedCopyNeverTakesOverTheNextDocument() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
@@ -400,11 +477,18 @@ final class SlowSaveTests: FileLifecycleTestCase {
     }
 
     /// Afterwards the save has ended, but nothing on the main thread has heard of it yet.
-    private func blockTheMainThread(untilExists fileURL: URL) {
-        for _ in 0..<1_000 where !FileManager.default.fileExists(atPath: fileURL.path) {
+    private func blockTheMainThread(until isWritten: () throws -> Bool) rethrows {
+        for _ in 0..<1_000 {
+            if try isWritten() {
+                break
+            }
             Thread.sleep(forTimeInterval: 0.005)
         }
         Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    private func fileNumber(_ fileURL: URL) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: fileURL.path)[.systemFileNumber] as? Int
     }
 
     func testStopAndTheEndOfTheSaveAtOnceGiveOneAnswer() async throws {
@@ -419,7 +503,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
             let stop = try XCTUnwrap(views(NSButton.self, in: window.attachedSheet).first { $0.title == "Stop Waiting" })
             disk.letGo()
             if isStopFirst {
-                blockTheMainThread(untilExists: desk.url("copy.md"))
+                blockTheMainThread { FileManager.default.fileExists(atPath: desk.url("copy.md").path) }
                 XCTAssertTrue(desk.replies.isEmpty)
             } else {
                 try await waitUntil { !desk.replies.isEmpty }

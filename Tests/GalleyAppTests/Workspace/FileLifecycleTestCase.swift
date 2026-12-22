@@ -15,6 +15,7 @@ class FileLifecycleTestCase: XCTestCase {
         var suggestions: [SaveLocationSuggestion] = []
         var errors: [any Error] = []
         var replies: [Bool] = []
+        var ignoredCommands = 0
         var answers: [UnsavedChangesChoice] = [.cancel]
         var saveTo: URL?
         var whileAsking: (() -> Void)?
@@ -50,6 +51,7 @@ class FileLifecycleTestCase: XCTestCase {
             coordinator = GalleyInputCoordinator(builtMainMenu: MainMenuBuilder.build(registry: .default))
             coordinator.attach(to: controller, installEventMonitor: false)
             controller.onError = { [weak self] in self?.errors.append($0) }
+            controller.fileLifecycle.signalIgnoredCommand = { [weak self] in self?.ignoredCommands += 1 }
             controller.askAboutUnsavedChanges = { [weak self] _, question, completion in
                 guard let self else { return }
                 questions.append(question)
