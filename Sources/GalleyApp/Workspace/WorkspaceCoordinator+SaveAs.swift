@@ -54,8 +54,7 @@ extension WorkspaceCoordinator {
             }
             let standalone = WorkspaceSession(
                 kind: .standaloneFile(fileURL: fileURL),
-                residency: .warm(stack),
-                chromeMode: session.chromeMode
+                residency: .warm(stack)
             )
             workspaces.insert(standalone, at: index + 1)
             session.residency = .pendingRestore(reopeningState(of: session, stack: stack, rootURL: rootURL))
@@ -74,12 +73,12 @@ extension WorkspaceCoordinator {
         workspaces.remove(at: index)
         session.watcherBox.stopAndShutdown()
         folderWorkspace.residency = .warm(stack)
-        folderWorkspace.chromeMode = session.chromeMode
         handOver(stack, from: session, to: folderWorkspace)
         return folderWorkspace
     }
 
     private func handOver(_ stack: WarmWorkspaceStack, from session: WorkspaceSession, to owner: WorkspaceSession) {
+        stack.editorController.setChromeMode(owner.chromeMode)
         warmCache.remove(session.id)
         warmCache.insert(stack, for: owner.id)
         if activeWorkspaceId == session.id {

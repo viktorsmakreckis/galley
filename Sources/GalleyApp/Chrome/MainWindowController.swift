@@ -1286,7 +1286,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         let previous = activeWorkspace
-        let session = openScratchDocument(text: "")
+        let session = openScratchDocument(text: "", chromeMode: .monospaceWriter)
         session.untitledSaveFolder = previous?.workspaceRootURL ?? previous?.untitledSaveFolder
         closeIfEmptyUntitled(previous)
     }

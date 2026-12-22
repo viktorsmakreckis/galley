@@ -52,7 +52,7 @@ final class FileLifecycleCoordinator {
         guard !isAsking else {
             return
         }
-        guard session.isDirty || runningSave != nil else {
+        guard session.isDirty else {
             proceed()
             return
         }
@@ -253,7 +253,10 @@ final class FileLifecycleCoordinator {
                 throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .openInAnotherWorkspace)
             }
             try await editor.saveDocument(as: fileURL)
-            controller.documentWasSaved(session, to: fileURL, findsItsPlace: findsItsPlace)
+            // When the editor loaded another version or file during the write, it stays with that one.
+            if editor.currentFileURL == fileURL {
+                controller.documentWasSaved(session, to: fileURL, findsItsPlace: findsItsPlace)
+            }
         }
     }
 

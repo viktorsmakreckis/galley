@@ -147,6 +147,7 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.openFiles, ["a.md"], "the empty untitled document made way")
         desk.press("n")
         XCTAssertEqual(desk.openFiles, ["a.md", "untitled"])
+        XCTAssertEqual(desk.controller.layoutState.mode, .monospaceWriter, "no sidebar that says “No folder open”")
         XCTAssertEqual(desk.text, "")
         XCTAssertFalse(desk.controller.isDocumentDirty)
         desk.press("s")
@@ -189,6 +190,8 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
         XCTAssertFalse(desk.controller.isDocumentDirty)
         XCTAssertEqual(desk.controller.window?.title, "new.md")
+        XCTAssertEqual(desk.controller.layoutState.mode, .technicalIDE)
+        XCTAssertEqual(desk.editor.documentState.chromeMode, .technicalIDE)
         XCTAssertEqual(desk.controller.activeRelativePath, "new.md")
         XCTAssertEqual(desk.controller.worktreeSnapshot?.relativePaths, ["a.md", "b.md", "new.md"])
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md", "new.md"])
@@ -221,6 +224,34 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(desk.controller.activeWorkspace?.kind, .standaloneFile(fileURL: desk.url("notes/new.md")))
         try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
         XCTAssertEqual(desk.text, "edit # A\n")
+    }
+
+    func testANoteSavedOutsideItsFolderLeavesTheFolderAlone() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.press("n")
+        desk.type("note")
+        desk.saveTo = desk.url("elsewhere.md")
+        desk.press("s")
+        try await waitUntil { desk.controller.activeFileURL != nil }
+        XCTAssertEqual(desk.openFiles, ["a.md", "elsewhere.md"])
+        XCTAssertEqual(desk.controller.workspaceRootURL, nil)
+    }
+
+    func testSaveAsKeepsTrackingAFileAnotherWorkspaceShows() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.saveTo = desk.url("notes/c.md")
+        desk.press("S", [.command, .shift])
+        try await waitUntil { desk.openFiles == ["a.md", "c.md"] }
+        XCTAssertNotNil(desk.controller.workspaceCoordinator.documentIO.syncState(for: desk.url("notes/a.md")))
+        try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+        desk.type("edit ")
+        desk.press("s")
+        try await waitUntil { !desk.controller.isDocumentDirty }
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        XCTAssertEqual(try desk.contents("notes/c.md"), "# A\n")
     }
 
     func testSaveAsKeepsTheBytesAndLeavesTheOldFileAlone() async throws {
@@ -271,6 +302,7 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(try desk.contents("elsewhere.md"), "edit # A\n")
         XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
         XCTAssertNil(desk.controller.workspaceRootURL)
+        XCTAssertEqual(desk.controller.layoutState.mode, .monospaceWriter)
         XCTAssertEqual(
             try desk.controller.saveSession().workspaces.map { $0.activeFile.map { ($0.path as NSString).lastPathComponent } },
             ["a.md", "elsewhere.md"]
@@ -489,10 +521,27 @@ final class FileLifecycleTests: XCTestCase {
             await letTheSaveStart()
             desk.type("late ")
             try await waitUntil { desk.questions.count == 2 }
-            XCTAssertEqual(desk.questions[1].fileName, isUntitled ? "new.md" : "a.md")
+            XCTAssertEqual(desk.questions.last?.fileName, isUntitled ? "new.md" : "a.md")
             XCTAssertEqual(desk.controller.workspaces.count, 1)
             XCTAssertEqual(desk.text, isUntitled ? "late edit " : "late edit # A\n")
         }
+    }
+
+    func testAQuestionIsNeverAskedOverAnotherDocument() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        desk.answers = [.save]
+        desk.press("w")
+        await letTheSaveStart()
+        desk.type("late ")
+        try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+        try await waitUntil { try! desk.contents("notes/a.md") == "edit # A\n" }
+        try await settle()
+        XCTAssertEqual(desk.questions.count, 1)
+        XCTAssertEqual(desk.openFiles, ["b.md", "a.md"])
+        XCTAssertEqual(desk.controller.workspaces.map(\.isDirty), [false, true])
     }
 
     func testCompositionIsNeitherSavedNorLeftBehind() async throws {
@@ -592,7 +641,11 @@ final class FileLifecycleTests: XCTestCase {
         desk.questions = []
         desk.answers = [.cancel]
         XCTAssertEqual(desk.quit(), .terminateCancel)
-        XCTAssertEqual(desk.questions.first?.documentsAfterThis, 2, "an earlier Don’t Save doesn't count for the next quit")
+        XCTAssertEqual(
+            desk.questions,
+            [UnsavedChangesQuestion(fileName: nil, documentsAfterThis: 2)],
+            "it starts with the document on screen, and an earlier Don’t Save doesn't count"
+        )
     }
 
     func testAFailedSaveStopsTheQuit() async throws {
@@ -630,6 +683,17 @@ final class FileLifecycleTests: XCTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
     }
 
+    func testQuittingWaitsForACopyThatIsBeingWritten() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.saveTo = desk.url("c.md")
+        desk.press("S", [.command, .shift])
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        try await waitUntil { !desk.replies.isEmpty }
+        XCTAssertEqual(try desk.contents("c.md"), "# A\n")
+    }
+
     func testCommandsWaitWhileAQuestionIsOpen() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
@@ -640,16 +704,33 @@ final class FileLifecycleTests: XCTestCase {
             answer = completion
         }
         desk.press("w")
-        desk.press("w")
-        desk.press("n")
+        for key in ["w", "n", "s"] {
+            desk.press(key)
+        }
         desk.press("S", [.command, .shift])
         try desk.controller.openFile(atRelativePath: "b.md")
         XCTAssertEqual(desk.quit(), .terminateCancel)
+        try await settle()
         XCTAssertEqual(desk.questions.count, 1)
         XCTAssertTrue(desk.suggestions.isEmpty)
         XCTAssertEqual(desk.openFiles, ["a.md"])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
         answer?(.discard)
         XCTAssertTrue(desk.controller.workspaces.isEmpty)
+    }
+
+    func testADocumentStaysWhileItsSavePanelIsOpen() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        var choose: ((URL?) -> Void)?
+        desk.controller.askWhereToSave = { _, _, completion in choose = completion }
+        desk.press("S", [.command, .shift])
+        desk.press("w")
+        try desk.controller.openFile(atRelativePath: "b.md")
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+        choose?(desk.url("notes/c.md"))
+        try await waitUntil { desk.openFiles == ["c.md"] }
+        XCTAssertEqual(try desk.contents("notes/c.md"), "# A\n")
     }
 
     func testTheCloseButtonQuits() throws {
@@ -733,6 +814,42 @@ final class FileLifecycleTests: XCTestCase {
         desk.press("s")
         try await waitUntil { desk.text == "theirs\n" }
         XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+        XCTAssertTrue(desk.errors.isEmpty)
+    }
+
+    func testAnotherFileOpenedDuringSaveAsStaysOpen() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.saveTo = desk.url("notes/c.md")
+        desk.press("S", [.command, .shift])
+        await letTheSaveStart()
+        try desk.controller.openFile(atRelativePath: "b.md")
+        try await waitUntil { FileManager.default.fileExists(atPath: desk.url("notes/c.md").path) }
+        try await settle()
+        XCTAssertEqual(try desk.contents("notes/c.md"), "# A\n")
+        XCTAssertEqual(desk.openFiles, ["b.md"])
+        XCTAssertEqual(desk.editor.currentFileURL, desk.url("notes/b.md"))
+        XCTAssertEqual(desk.text, "# B\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testAVersionReloadedDuringASaveIsNotOverwritten() async throws {
+        let desk = try makeDesk(notes)
+        let file = desk.url("notes/a.md")
+        _ = try desk.controller.openStandaloneFile(at: file)
+        try Data("theirs\n".utf8).write(to: file)
+        let theirs = try await desk.controller.workspaceCoordinator.documentIO.load(url: file, track: false)
+        desk.press("s")
+        await letTheSaveStart()
+        desk.editor.handleWatcherEvent(.documentReloaded(
+            url: file,
+            outcome: .autoReloaded(theirs),
+            state: .clean(inode: theirs.identity.inode, sha256: theirs.identity.sha256)
+        ))
+        try await settle()
+        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
         XCTAssertTrue(desk.errors.isEmpty)
     }
 

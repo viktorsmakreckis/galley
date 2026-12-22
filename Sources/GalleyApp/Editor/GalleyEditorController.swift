@@ -427,21 +427,24 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
+        let capturedDiskSHA256 = bufferSyncState?.knownDiskSHA256
         let canonicalPath = CanonicalFilePath(url: fileURL)
 
         if capturedFileURL.map(CanonicalFilePath.init(url:)) == canonicalPath,
-           let newerVersion = try await versionWrittenByAnotherApp(at: fileURL)
+           let newerVersion = try await versionWrittenByAnotherApp(at: fileURL, since: capturedDiskSHA256)
         {
-            guard documentLoadGeneration == capturedLoadGeneration else {
-                throw GalleyEditorIOError.changedOnDisk(fileName: fileURL.lastPathComponent)
-            }
-            handleWatcherEvent(
-                .documentReloaded(
-                    url: fileURL,
-                    outcome: .autoReloaded(newerVersion),
-                    state: .clean(inode: newerVersion.identity.inode, sha256: newerVersion.identity.sha256)
+            // The watcher may have been faster, and then the editor knows this version already.
+            if documentLoadGeneration == capturedLoadGeneration,
+               bufferSyncState?.knownDiskSHA256 != newerVersion.identity.sha256
+            {
+                handleWatcherEvent(
+                    .documentReloaded(
+                        url: fileURL,
+                        outcome: .autoReloaded(newerVersion),
+                        state: .clean(inode: newerVersion.identity.inode, sha256: newerVersion.identity.sha256)
+                    )
                 )
-            )
+            }
             guard bufferSyncState?.hasConflict != true else {
                 throw GalleyEditorIOError.changedOnDisk(fileName: fileURL.lastPathComponent)
             }
@@ -492,16 +495,16 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return result
     }
 
-    /// The file on disk when it isn't the version this text started from, or the one the conflict
-    /// banner shows. A file that is gone has nothing to lose, so it counts as unchanged.
-    private func versionWrittenByAnotherApp(at fileURL: URL) async throws -> DocumentSnapshot? {
+    /// The file on disk when it isn't the version with `knownSHA256`. A file that is gone has nothing
+    /// to lose, so it counts as unchanged.
+    private func versionWrittenByAnotherApp(at fileURL: URL, since knownSHA256: Data?) async throws -> DocumentSnapshot? {
         let onDisk: DocumentSnapshot
         do {
             onDisk = try await documentIO.load(url: fileURL, track: false)
         } catch CoordinatedDocumentIOError.fileNotFound {
             return nil
         }
-        return onDisk.identity.sha256 == bufferSyncState?.knownDiskSHA256 ? nil : onDisk
+        return onDisk.identity.sha256 == knownSHA256 ? nil : onDisk
     }
 
     @objc public func saveDocumentAction(_ sender: Any?) {
