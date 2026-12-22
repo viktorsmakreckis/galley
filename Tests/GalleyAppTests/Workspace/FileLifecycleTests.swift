@@ -557,6 +557,9 @@ final class FileLifecycleTests: FileLifecycleTestCase {
             window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: response)
             XCTAssertEqual(desk.openFiles, ["a.md"], "\(response)")
         }
+        desk.press("w")
+        try click("Cancel", in: window.attachedSheet)
+        XCTAssertEqual(desk.openFiles, ["a.md"])
 
         let otherSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
         window.beginSheet(otherSheet)
