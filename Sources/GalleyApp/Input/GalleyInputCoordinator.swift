@@ -23,6 +23,10 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
     @objc public func openQuickSwitcher(_ sender: Any?) {}
     @objc public func openCommandPalette(_ sender: Any?) {}
     @objc public func followLink(_ sender: Any?) {}
+    @objc public func findInDocument(_ sender: Any?) {}
+    @objc public func findAndReplaceInDocument(_ sender: Any?) {}
+    @objc public func findNextMatch(_ sender: Any?) {}
+    @objc public func findPreviousMatch(_ sender: Any?) {}
     @objc public func newFile(_ sender: Any?) {}
     @objc public func saveDocument(_ sender: Any?) {}
     @objc public func saveDocumentAs(_ sender: Any?) {}
@@ -340,6 +344,34 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             return
         }
         windowController?.saveDocumentAs(sender)
+    }
+
+    @objc public func findInDocument(_ sender: Any?) {
+        guard validateCommand(.findInDocument) else {
+            return
+        }
+        windowController?.editorController.find.open()
+    }
+
+    @objc public func findAndReplaceInDocument(_ sender: Any?) {
+        guard validateCommand(.findAndReplaceInDocument) else {
+            return
+        }
+        windowController?.editorController.find.open(showingReplace: true)
+    }
+
+    @objc public func findNextMatch(_ sender: Any?) {
+        guard validateCommand(.findNextMatch) else {
+            return
+        }
+        windowController?.editorController.find.step(.forward)
+    }
+
+    @objc public func findPreviousMatch(_ sender: Any?) {
+        guard validateCommand(.findPreviousMatch) else {
+            return
+        }
+        windowController?.editorController.find.step(.backward)
     }
 
     @objc public func toggleOutline(_ sender: Any?) {

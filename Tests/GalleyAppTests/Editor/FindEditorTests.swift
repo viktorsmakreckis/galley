@@ -1,0 +1,472 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+extension EditorHarness {
+    var find: FindController { controller.find }
+    var bar: FindBarView { controller.find.bar }
+    var count: String { bar.statusLabel.stringValue }
+    var selection: NSRange { textView.selectedRange() }
+    var selectedText: String { (text as NSString).substring(with: selection) }
+    var fieldEditor: NSTextView? { window.firstResponder as? NSTextView }
+    var highlighted: [String] { highlights.ranges.map { (text as NSString).substring(with: $0.nsRange) } }
+    var highlights: MatchHighlights { controller.layoutManagerDelegate.matchHighlights }
+
+    /// Types into the field that has focus, one character at a time like a keyboard does.
+    func typeInField(_ text: String) {
+        for character in text {
+            fieldEditor!.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            finishEvent()
+        }
+        layout()
+    }
+
+    func openFind(_ query: String, replacement: String? = nil, _ options: DocumentSearchOptions = []) {
+        find.open(showingReplace: replacement != nil)
+        if options.contains(.caseSensitive) { bar.caseButton.performClick(nil) }
+        if options.contains(.wholeWord) { bar.wholeWordButton.performClick(nil) }
+        if options.contains(.regularExpression) { bar.regularExpressionButton.performClick(nil) }
+        window.makeFirstResponder(bar.queryField)
+        typeInField(query)
+        if let replacement {
+            window.makeFirstResponder(bar.replacementField)
+            typeInField(replacement)
+        }
+        waitForSearch()
+    }
+
+    func waitForSearch() {
+        let deadline = Date(timeIntervalSinceNow: 20)
+        repeat {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        } while !find.isUpToDate && Date() < deadline
+        layout()
+    }
+
+    func waitForScrolling() {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        layout()
+    }
+
+    /// Whether any part of the selected match is drawn on screen with a width, so the user can see it.
+    var currentMatchIsVisible: Bool {
+        let frames = controller.selectionFrames(for: selection)
+        return frames.contains { $0.width > 1 && textView.visibleRect.contains($0) }
+    }
+}
+
+@MainActor
+final class FindEditorTests: XCTestCase {
+    private let numbered = (1...2_000).map { "Line \($0) has a word in it." }.joined(separator: "\n") + "\n"
+
+    // MARK: Opening
+
+    func testCommandFFillsTheFieldFromAOneLineSelection() {
+        let editor = EditorHarness("alpha beta\nalpha gamma\nalpha delta\n")
+        editor.select(NSRange(location: 11, length: 5))
+        editor.find.open()
+        XCTAssertEqual(editor.bar.query, "alpha")
+        XCTAssertEqual(editor.count, "2 of 3")
+        XCTAssertEqual(editor.fieldEditor?.selectedRange(), NSRange(location: 0, length: 5))
+
+        editor.press(.escape)
+        editor.select(NSRange(location: 0, length: 16))
+        editor.find.open()
+        XCTAssertEqual(editor.bar.query, "alpha", "a selection of two lines keeps the last query")
+    }
+
+    func testCommandFAgainSelectsTheQuery() {
+        let editor = EditorHarness("one two three\n")
+        editor.openFind("two")
+        editor.fieldEditor?.setSelectedRange(NSRange(location: 3, length: 0))
+        editor.find.open()
+        XCTAssertEqual(editor.fieldEditor?.selectedRange(), NSRange(location: 0, length: 3))
+        XCTAssertEqual(editor.bar.query, "two")
+    }
+
+    func testASelectionIsEscapedWhenPatternsAreOn() {
+        let editor = EditorHarness("cost (net) 1.5\ncost xnetx 1x5\n")
+        editor.openFind("cost", .regularExpression)
+        editor.press(.escape)
+        editor.select(editor.range("(net) 1.5"))
+        editor.find.open()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.bar.query, #"\(net\) 1\.5"#)
+        XCTAssertEqual(editor.count, "1 of 1")
+    }
+
+    func testTheFirstMatchShownIsTheOneNearestTheCaret() {
+        let editor = EditorHarness("word a\nword b\nword c\nword d\n")
+        editor.select(NSRange(location: 9, length: 0))
+        editor.openFind("word")
+        XCTAssertEqual(editor.count, "3 of 4")
+        XCTAssertEqual(editor.selection.location, 14)
+    }
+
+    func testTypingMoreKeepsSearchingFromTheCaret() {
+        let editor = EditorHarness("start\nca\ncat\ncar\ncart\n")
+        editor.select(NSRange(location: 2, length: 0))
+        editor.openFind("ca")
+        XCTAssertEqual(editor.selection.location, 6)
+        editor.typeInField("r")
+        XCTAssertEqual(editor.selection, editor.range("car"))
+        XCTAssertEqual(editor.count, "1 of 2")
+    }
+
+    // MARK: Stepping
+
+    func testReturnStepsBothWaysAndWraps() {
+        let editor = EditorHarness("word a\nword b\nword c\n")
+        editor.openFind("word")
+        var counts = [editor.count]
+        for key in [EditorHarness.Key.enter, .enter, .enter, .shiftEnter, .shiftEnter] {
+            editor.press(key)
+            counts.append(editor.count)
+        }
+        XCTAssertEqual(counts, ["1 of 3", "2 of 3", "3 of 3", "1 of 3", "3 of 3", "2 of 3"])
+        XCTAssertEqual(editor.text, "word a\nword b\nword c\n")
+        XCTAssertTrue(editor.fieldEditor?.isDescendant(of: editor.bar.queryField) == true, "the field keeps the focus")
+    }
+
+    func testSteppingFromTheEditorStartsAtTheCaret() {
+        let editor = EditorHarness("word a\nword b\nword c\nword d\n")
+        editor.openFind("word")
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 16, length: 0))
+        XCTAssertEqual(editor.count, "4 matches")
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.count, "4 of 4")
+        editor.select(NSRange(location: 16, length: 0))
+        editor.find.step(.backward)
+        XCTAssertEqual(editor.count, "2 of 4", "the caret is inside the third match")
+        XCTAssertTrue(editor.window.firstResponder === editor.textView, "stepping leaves the focus alone")
+    }
+
+    func testSteppingWorksAfterTheBarIsClosedAndOpensItWithoutAQuery() {
+        let editor = EditorHarness("word a\nword b\n")
+        editor.find.step(.forward)
+        XCTAssertTrue(editor.find.isOpen)
+        editor.typeInField("word")
+        editor.press(.escape)
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 0))
+        for location in [0, 7] {
+            editor.find.step(.forward)
+            XCTAssertFalse(editor.find.isOpen)
+            XCTAssertEqual(editor.selection, NSRange(location: location, length: 4))
+        }
+        XCTAssertTrue(editor.highlights.ranges.isEmpty)
+    }
+
+    func testEmptyMatchesAreCountedAndSteppedOneByOne() {
+        let editor = EditorHarness("a\n\nb\n")
+        editor.openFind("^", .regularExpression)
+        XCTAssertEqual(editor.count, "1 of 3")
+        editor.press(.enter)
+        XCTAssertEqual(editor.selection, NSRange(location: 2, length: 0))
+        editor.press(.enter)
+        XCTAssertEqual(editor.selection, NSRange(location: 3, length: 0))
+        editor.press(.enter)
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 0))
+    }
+
+    func testSteppingRevealsMatchesInHiddenText() {
+        let table = "| Name | Link |\n| --- | --- |\n| cell | [site](https://hidden.example) |\n"
+        let editor = EditorHarness("Intro\n\nSome **bold** text and [a link](https://hidden.example/path).\n\n\(table)\nEnd\n")
+        editor.openFind("hidden.example")
+        XCTAssertEqual(editor.count, "1 of 2")
+        XCTAssertTrue(editor.currentMatchIsVisible, "in a link's address")
+        editor.press(.enter)
+        editor.waitForScrolling()
+        XCTAssertEqual(editor.count, "2 of 2")
+        XCTAssertTrue(editor.currentMatchIsVisible, "in a link's address in a table")
+
+        editor.bar.query = ""
+        editor.window.makeFirstResponder(editor.bar.queryField)
+        editor.typeInField("**")
+        XCTAssertEqual(editor.count, "1 of 2")
+        XCTAssertTrue(editor.currentMatchIsVisible, "a bold marker")
+    }
+
+    func testAMatchFarAwayIsScrolledToTheMiddle() {
+        for (query, options) in [("Line 1500 ", DocumentSearchOptions()), ("(?=1500 )", .regularExpression)] {
+            let editor = EditorHarness(numbered)
+            editor.openFind(query, options)
+            editor.waitForScrolling()
+            XCTAssertEqual(editor.count, "1 of 1")
+            let line = editor.frame(at: editor.selection.location)
+            let visible = editor.textView.visibleRect
+            XCTAssertEqual(line.midY, visible.midY, accuracy: 1, query)
+        }
+    }
+
+    // MARK: Closing
+
+    func testEscapeReturnsToTheExactPlace() {
+        let editor = EditorHarness(numbered)
+        editor.select(NSRange(location: 40, length: 3))
+        let scrollY = editor.scrollY
+        editor.find.open()
+        editor.fieldEditor?.selectAll(nil)
+        editor.typeInField("Line 1500 ")
+        editor.waitForScrolling()
+        XCTAssertNotEqual(editor.selection, NSRange(location: 40, length: 3))
+        editor.press(.escape)
+        XCTAssertFalse(editor.find.isOpen)
+        XCTAssertEqual(editor.selection, NSRange(location: 40, length: 3))
+        XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01)
+        XCTAssertTrue(editor.window.firstResponder === editor.textView)
+        XCTAssertTrue(editor.highlights.ranges.isEmpty)
+    }
+
+    func testEscapeAfterSteppingStaysOnTheMatch() {
+        let editor = EditorHarness("word a\nword b\nword c\n")
+        editor.openFind("word", replacement: "x")
+        editor.window.makeFirstResponder(editor.bar.queryField)
+        editor.press(.enter)
+        editor.window.makeFirstResponder(editor.bar.replacementField)
+        editor.press(.escape)
+        XCTAssertEqual(editor.selection, NSRange(location: 7, length: 4))
+        XCTAssertTrue(editor.window.firstResponder === editor.textView)
+    }
+
+    func testOpeningAndClosingLeavesTheTextWhereItIs() {
+        let editor = EditorHarness(numbered)
+        func screenY(_ offset: Int) -> CGFloat {
+            editor.textView.convert(editor.frame(at: offset), to: nil).minY
+        }
+        editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 3_000))
+        editor.layout()
+        let offset = editor.range("Line 130 ").location
+        let before = screenY(offset)
+        editor.find.open()
+        XCTAssertEqual(screenY(offset), before, accuracy: 0.01)
+        editor.find.open(showingReplace: true)
+        XCTAssertEqual(screenY(offset), before, accuracy: 0.01)
+        editor.press(.escape)
+        XCTAssertEqual(screenY(offset), before, accuracy: 0.01)
+
+        editor.controller.scrollView.contentView.scroll(to: .zero)
+        let top = screenY(0)
+        editor.find.open()
+        XCTAssertEqual(top - screenY(0), editor.bar.frame.height, accuracy: 0.01, "at the top the text makes room")
+        editor.press(.escape)
+        XCTAssertEqual(screenY(0), top, accuracy: 0.01)
+    }
+
+    // MARK: Fields
+
+    func testReturnAndTabInTheFieldsStayInTheFields() {
+        let editor = EditorHarness("- item\n- item\n")
+        editor.openFind("item", replacement: "x")
+        editor.window.makeFirstResponder(editor.bar.queryField)
+        editor.press(.tab)
+        XCTAssertTrue(editor.fieldEditor?.isDescendant(of: editor.bar.replacementField) == true)
+        editor.press(.backtab)
+        XCTAssertTrue(editor.fieldEditor?.isDescendant(of: editor.bar.queryField) == true)
+        editor.press(.enter)
+        XCTAssertEqual(editor.text, "- item\n- item\n")
+        XCTAssertEqual(editor.bar.query, "item")
+    }
+
+    func testComposingInTheFieldSearchesOnlyWhenCommitted() {
+        let editor = EditorHarness("東京と京都\n東京\n")
+        editor.find.open()
+        let field = editor.fieldEditor!
+        let anywhere = NSRange(location: NSNotFound, length: 0)
+        field.setMarkedText("とうきょう", selectedRange: NSRange(location: 5, length: 0), replacementRange: anywhere)
+        XCTAssertEqual(editor.count, "")
+        editor.find.open()
+        XCTAssertTrue(field.hasMarkedText(), "Cmd+F does not end the composition")
+        field.insertText("東京", replacementRange: anywhere)
+        XCTAssertEqual(editor.bar.query, "東京")
+        XCTAssertEqual(editor.count, "1 of 2")
+    }
+
+    func testUndoInTheFieldUndoesTheTypingThere() {
+        let editor = EditorHarness("word\n")
+        editor.type("typed ")
+        editor.openFind("word")
+        editor.bar.undo(nil)
+        editor.finishEvent()
+        XCTAssertNotEqual(editor.bar.query, "word")
+        XCTAssertEqual(editor.text, "typed word\n")
+    }
+
+    // MARK: Editing while the bar is open
+
+    func testTypingInTheDocumentMovesTheHighlightsAndRecounts() {
+        let editor = EditorHarness("word a\nword b\nword c\n")
+        editor.openFind("word")
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 7, length: 0))
+        editor.textView.insertText("ab", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.highlighted, ["word", "word", "word"], "at once, before the next search")
+        editor.waitForSearch()
+        XCTAssertEqual(editor.count, "3 matches")
+
+        editor.textView.insertText(" word", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.count, "3 of 4", "stepping never uses matches from before an edit")
+        XCTAssertEqual(editor.selectedText, "word")
+    }
+
+    func testAnEditStopsTheSearchForAPattern() {
+        let editor = EditorHarness(numbered)
+        editor.openFind("Line 7 ", .regularExpression)
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 0, length: 0))
+        editor.textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.find.step(.forward)
+        editor.textView.insertText("y", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.waitForSearch()
+        XCTAssertEqual(editor.selection, NSRange(location: 2, length: 0), "the step asked for before the edit is dropped")
+        XCTAssertEqual(editor.highlighted, ["Line 7 "])
+    }
+
+    // MARK: Replacing
+
+    func testReplaceGoesOneByOneWithAnUndoStepEach() {
+        let editor = EditorHarness("one cat\ntwo cat\nthree cat\n")
+        editor.openFind("cat", replacement: "dog")
+        editor.press(.enter)
+        XCTAssertEqual(editor.text, "one dog\ntwo cat\nthree cat\n")
+        XCTAssertEqual(editor.count, "1 of 2")
+        editor.press(.enter)
+        XCTAssertEqual(editor.text, "one dog\ntwo dog\nthree cat\n")
+        editor.undo()
+        XCTAssertEqual(editor.text, "one dog\ntwo cat\nthree cat\n")
+        XCTAssertEqual(editor.selection, NSRange(location: 12, length: 3))
+        editor.undo()
+        XCTAssertEqual(editor.text, "one cat\ntwo cat\nthree cat\n")
+    }
+
+    func testReplaceAllIsOneUndoStepFromTheBarOrTheEditor() {
+        let original = "cat one\ncat two\n\n| cat | b |\n| --- | --- |\n| c | cat |\n"
+        let editor = EditorHarness(original)
+        editor.openFind("cat", replacement: "horse")
+        editor.bar.replaceAllButton.performClick(nil)
+        editor.finishEvent()
+        editor.layout()
+        let replaced = original.replacingOccurrences(of: "cat", with: "horse")
+        XCTAssertEqual(editor.text, replaced)
+        XCTAssertEqual(editor.count, "4 replaced")
+        XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
+
+        editor.bar.undo(nil)
+        editor.finishEvent()
+        XCTAssertEqual(editor.text, original)
+        editor.redo()
+        XCTAssertEqual(editor.text, replaced)
+        editor.undo()
+        XCTAssertEqual(editor.text, original)
+    }
+
+    func testReplaceAllKeepsTheCaretInItsText() {
+        let editor = EditorHarness("cat cat here cat\n")
+        editor.openFind("cat", replacement: "horse")
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 10, length: 0))
+        editor.bar.replaceAllButton.performClick(nil)
+        XCTAssertEqual(editor.marked, "horse horse he¦re horse\n")
+    }
+
+    func testReplacingEmptyMatchesMovesOn() {
+        let editor = EditorHarness("a\nb\n")
+        editor.openFind("$", replacement: ";", .regularExpression)
+        editor.press(.enter)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.text, "a;\nb\n")
+        editor.press(.enter)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.text, "a;\nb;\n")
+    }
+
+    func testNothingIsReplacedDuringAComposition() {
+        let editor = EditorHarness("cat cat\n")
+        editor.openFind("cat", replacement: "dog")
+        editor.compose("か")
+        let text = editor.text
+        editor.find.findBarReplace(editor.bar)
+        editor.find.findBarReplaceAll(editor.bar)
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.text, text)
+        XCTAssertTrue(editor.textView.hasMarkedText())
+    }
+
+    func testANewlineInAReplacementIsSavedWithTheFilesLineEnding() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString).md")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        try Data("one, two\r\nthree, four\r\n".utf8).write(to: url)
+        let editor = EditorHarness("")
+        try editor.controller.loadFile(at: url)
+        editor.find.open(showingReplace: true)
+        editor.bar.regularExpressionButton.performClick(nil)
+        editor.typeInField(", ")
+        editor.bar.replacementField.stringValue = #"\n"#
+        while !editor.find.isUpToDate {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        editor.bar.replaceAllButton.performClick(nil)
+        XCTAssertEqual(editor.text, "one\ntwo\nthree\nfour\n")
+        _ = try await editor.controller.saveDocument()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "one\r\ntwo\r\nthree\r\nfour\r\n")
+        editor.controller.stopWatching()
+    }
+
+    // MARK: Status
+
+    func testTheReadoutSaysWhatWentWrong() {
+        let editor = EditorHarness("word\n")
+        editor.openFind("zebra")
+        XCTAssertEqual(editor.count, "No matches")
+        XCTAssertFalse(editor.bar.nextButton.isEnabled)
+        editor.bar.query = "("
+        editor.bar.regularExpressionButton.performClick(nil)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.count, "Invalid pattern")
+        XCTAssertTrue(editor.highlights.ranges.isEmpty)
+        editor.bar.query = ""
+        editor.find.findBarQueryDidChange(editor.bar)
+        XCTAssertEqual(editor.count, "")
+    }
+
+    // MARK: Other documents
+
+    func testAnotherFileKeepsTheQueryAndDropsTheOldMatches() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("a.md")
+        let second = folder.appendingPathComponent("b.md")
+        try Data("word word word\n".utf8).write(to: first)
+        try Data("other\n\none word\n".utf8).write(to: second)
+
+        let editor = EditorHarness("")
+        try editor.controller.loadFile(at: first)
+        editor.openFind("word")
+        XCTAssertEqual(editor.count, "1 of 3")
+        try editor.controller.loadFile(at: second)
+        XCTAssertTrue(editor.find.isOpen)
+        XCTAssertEqual(editor.bar.query, "word")
+        XCTAssertEqual(editor.count, "1 match")
+        XCTAssertEqual(editor.highlights.ranges.map(\.nsRange), [NSRange(location: 11, length: 4)])
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 0), "the new file is not scrolled")
+        editor.window.makeFirstResponder(editor.bar.queryField)
+        editor.press(.escape)
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 0), "Esc has no place in the old file to return to")
+        editor.controller.stopWatching()
+    }
+
+    // MARK: Drawing
+
+    func testHighlightsLeaveRenderingAttributesEmpty() {
+        let editor = EditorHarness("# word\n\nword `word` **word**\n\n| word | b |\n| --- | --- |\n| word | c |\n\n```\nword\n```\n")
+        editor.openFind("word")
+        for _ in 0..<7 {
+            XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
+            editor.press(.enter)
+        }
+        XCTAssertEqual(editor.controller.diagnosticsSnapshot().willSwitchToNSLayoutManagerCount, 0)
+    }
+}

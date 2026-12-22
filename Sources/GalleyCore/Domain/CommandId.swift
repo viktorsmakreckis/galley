@@ -2,6 +2,10 @@ public enum CommandId: String, Sendable, Equatable, Hashable, Codable, CaseItera
     case openQuickSwitcher
     case openCommandPalette
     case followLink
+    case findInDocument
+    case findAndReplaceInDocument
+    case findNextMatch
+    case findPreviousMatch
     case newFile
     case saveDocument
     case saveDocumentAs

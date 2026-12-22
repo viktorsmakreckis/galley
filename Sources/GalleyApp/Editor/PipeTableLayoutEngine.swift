@@ -494,6 +494,76 @@ public enum PipeTableLayoutEngine {
         drawInactiveDataRow(row, cardRect: cardRect, in: context, theme: theme)
     }
 
+    /// Boxes around the glyphs that show the source text `source`. Text the table hides has none.
+    static func boxes(
+        ofSource source: Range<Int>,
+        in row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> [CGRect] {
+        guard row.kind != .delimiter else {
+            return []
+        }
+        let padX = theme.tableCellHorizontalPadding
+        let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+        var boxes: [CGRect] = []
+        var colX = cardRect.minX
+        for (cell, colWidth) in zip(row.cells, row.columnWidths) {
+            defer { colX += colWidth }
+            let offsets = cell.proseToSourceUTF16Offsets
+            let lower = offsets.firstIndex(ordered: { $0 >= source.lowerBound })
+            let upper = offsets.firstIndex(ordered: { $0 >= source.upperBound })
+            guard cell.displayAttributedString.length > 0,
+                  lower < upper || (source.isEmpty && lower < offsets.count && offsets[lower] == source.lowerBound)
+            else {
+                continue
+            }
+            let textRect = CGRect(
+                x: colX + padX,
+                y: cardRect.minY + padY,
+                width: max(1, colWidth - 2 * padX),
+                height: max(1, cardRect.height - 2 * padY)
+            )
+            let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
+            for (line, origin) in zip(lines, origins) {
+                let lineRange = CTLineGetStringRange(line)
+                let start = max(lower, lineRange.location)
+                let end = min(upper, lineRange.location + lineRange.length)
+                guard start < end || (source.isEmpty && start == end) else {
+                    continue
+                }
+                let minX = CTLineGetOffsetForStringIndex(line, start, nil)
+                let maxX = CTLineGetOffsetForStringIndex(line, end, nil)
+                boxes.append(
+                    MatchHighlightStyle.box(
+                        minX: textRect.minX + origin.x + min(minX, maxX),
+                        maxX: textRect.minX + origin.x + max(minX, maxX),
+                        baseline: textRect.minY + frameHeight - origin.y,
+                        font: row.kind == .header ? theme.tableHeaderFont : theme.tableBodyFont
+                    ).intersection(CGRect(x: colX, y: cardRect.minY, width: colWidth, height: cardRect.height))
+                )
+            }
+        }
+        return boxes
+    }
+
+    /// The lines of a cell and their baseline origins, measured from the bottom left of a box `height` high
+    /// whose top left is that of `textRect`.
+    private static func layOutText(
+        _ text: NSAttributedString,
+        of cell: PipeTableCellRenderModel,
+        in textRect: CGRect
+    ) -> (lines: [CTLine], origins: [CGPoint], height: CGFloat) {
+        let height = max(textRect.height, cell.textHeight + 4)
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: textRect.width, height: height), transform: nil)
+        let framesetter = CTFramesetterCreateWithAttributedString(text)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
+        let lines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        return (lines, origins, height)
+    }
+
     static func hitTest(
         in row: PipeTableRowRenderModel,
         cardRect: CGRect,
@@ -537,21 +607,10 @@ public enum PipeTableLayoutEngine {
             width: max(1, colWidth - 2 * padX),
             height: max(1, cardRect.height - 2 * padY)
         )
-        let frameHeight = max(textRect.height, cell.textHeight + 4)
-
-        let framesetter = CTFramesetterCreateWithAttributedString(cell.displayAttributedString)
-        let framePath = CGPath(
-            rect: CGRect(origin: .zero, size: CGSize(width: textRect.width, height: frameHeight)),
-            transform: nil
-        )
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), framePath, nil)
-        let lines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
+        let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
         guard !lines.isEmpty else {
             return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
-
-        var origins = [CGPoint](repeating: .zero, count: lines.count)
-        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
 
         let ctX = point.x - textRect.minX
         let ctY = (textRect.minY + frameHeight) - point.y
@@ -776,20 +835,10 @@ public enum PipeTableLayoutEngine {
         }
 
         let resolvedAttributed = resolveForegroundColorsForCurrentAppearance(cell.displayAttributedString)
-        let frameHeight = max(textRect.height, cell.textHeight + 4)
-        let framesetter = CTFramesetterCreateWithAttributedString(resolvedAttributed)
-        let framePath = CGPath(
-            rect: CGRect(origin: .zero, size: CGSize(width: textRect.width, height: frameHeight)),
-            transform: nil
-        )
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), framePath, nil)
-        let lines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
+        let (lines, origins, frameHeight) = layOutText(resolvedAttributed, of: cell, in: textRect)
         guard !lines.isEmpty else {
             return
         }
-
-        var origins = [CGPoint](repeating: .zero, count: lines.count)
-        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
 
         context.saveGState()
         context.clip(to: cellRect.insetBy(dx: 1, dy: 0.5))

@@ -291,6 +291,12 @@ public struct CommandRegistry: Sendable, Equatable {
             requiresUnmarkedIME: true
         )
 
+        let finding = CommandEnablementRule(
+            allowedFocusContexts: workspaceContexts,
+            requiresActiveDocument: true,
+            requiresUnmarkedIME: true
+        )
+
         return [
             makeDescriptor(
                 id: .openQuickSwitcher,
@@ -321,6 +327,34 @@ public struct CommandRegistry: Sendable, Equatable {
                     requiresActiveDocument: true,
                     requiresUnmarkedIME: true
                 )
+            ),
+            makeDescriptor(
+                id: .findInDocument,
+                title: "Find…",
+                category: .navigation,
+                defaultChord: makeChord("f", [.command]),
+                enablementRule: finding
+            ),
+            makeDescriptor(
+                id: .findAndReplaceInDocument,
+                title: "Find and Replace…",
+                category: .navigation,
+                defaultChord: makeChord("f", [.command, .option]),
+                enablementRule: finding
+            ),
+            makeDescriptor(
+                id: .findNextMatch,
+                title: "Find Next",
+                category: .navigation,
+                defaultChord: makeChord("g", [.command]),
+                enablementRule: finding
+            ),
+            makeDescriptor(
+                id: .findPreviousMatch,
+                title: "Find Previous",
+                category: .navigation,
+                defaultChord: makeChord("g", [.command, .shift]),
+                enablementRule: finding
             ),
             makeDescriptor(
                 id: .newFile,

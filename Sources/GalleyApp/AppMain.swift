@@ -1010,9 +1010,13 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         let editingCommands: Set<CommandId> = [
             .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
         ]
+        let findCommands: Set<CommandId> = [
+            .findInDocument, .findAndReplaceInDocument, .findNextMatch, .findPreviousMatch
+        ]
         var markedCmdGuardsOK = enabledBeforeMark
             && imeBackedTextView.hasMarkedText()
             && !editingCommands.contains(where: { coordinator.validateCommandViaResponderChain($0) })
+            && !findCommands.contains(where: { coordinator.validateCommandViaResponderChain($0) })
             && !coordinator.validateCommandViaResponderChain(.copyMarkdown)
             && !coordinator.validateCommandViaResponderChain(.copyRenderedRichText)
             && !coordinator.validateCommandViaResponderChain(.copyPathAndHeadingReference)
@@ -1245,6 +1249,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 }
                 if editingCommands.contains(commandId) {
                     expected = expectedContext == .editor
+                }
+                if findCommands.contains(commandId) {
+                    expected = expectedContext == .editor || expectedContext == .outline
                 }
                 if inMenu == expected, inPalette == nil || inPalette == expected {
                     parityMatches += 1
