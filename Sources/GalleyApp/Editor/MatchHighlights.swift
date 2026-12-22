@@ -46,8 +46,9 @@ extension Array {
 }
 
 enum MatchHighlightStyle {
-    /// In Dark it is hardly lighter than the page, so that links and code on it stay readable.
+    /// In Dark it is hardly lighter than the page, so that links and code on it stay readable. The border makes it visible.
     private static let match = ChromePalette.adaptiveColor(light: 0xFFEFA8, dark: 0x401C00)
+    private static let darkMatchBorder = ChromePalette.hexColor(0x9A6B20)
     private static let currentMatch = ChromePalette.adaptiveColor(light: 0xFFC53D, dark: 0xF2B642)
     private static let currentMatchBorder = ChromePalette.adaptiveColor(light: 0xC27C00, dark: 0xFFD98A)
     private static let currentMatchText = ChromePalette.adaptiveColor(light: 0x111418, dark: 0x111418)
@@ -74,7 +75,24 @@ enum MatchHighlightStyle {
         context.setFillColor(match.cgColor)
         context.addPath(outline(of: boxes))
         context.fillPath()
+        if isDark {
+            // Leaves text alone where it is lighter than the border.
+            context.setBlendMode(.lighten)
+            context.setStrokeColor(darkMatchBorder.cgColor)
+            context.setLineWidth(1)
+            context.addPath(outline(of: boxes, cornerRadius: 1.5) { onWholePixels($0, in: context).insetBy(dx: 0.5, dy: 0.5) })
+            context.strokePath()
+        }
         context.restoreGState()
+    }
+
+    /// Between pixels, a thin line would be drawn wider and fainter.
+    private static func onWholePixels(_ box: CGRect, in context: CGContext) -> CGRect {
+        let pixels = context.convertToDeviceSpace(box)
+        let (minX, minY) = (pixels.minX.rounded(), pixels.minY.rounded())
+        return context.convertToUserSpace(
+            CGRect(x: minX, y: minY, width: pixels.maxX.rounded() - minX, height: pixels.maxY.rounded() - minY)
+        )
     }
 
     /// Covers what is already drawn. `drawText` draws the text again, in the one color that suits the fill.
@@ -94,11 +112,13 @@ enum MatchHighlightStyle {
         context.restoreGState()
     }
 
-    private static func outline(of boxes: [CGRect]) -> CGPath {
+    private static func outline(
+        of boxes: [CGRect], cornerRadius: CGFloat = 2, placing place: (CGRect) -> CGRect = { $0 }
+    ) -> CGPath {
         let outline = CGMutablePath()
         for box in boxes {
-            let box = box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box
-            outline.addPath(CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            let box = place(box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box)
+            outline.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
         }
         return outline
     }
