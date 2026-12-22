@@ -242,8 +242,6 @@ final class FormattingEditingTests: XCTestCase {
         }
     }
 
-    // MARK: - Links
-
     private func assertLink(
         _ input: String,
         pasteboard: String? = nil,

@@ -25,7 +25,6 @@ public enum ListShiftResult: Sendable, Equatable {
     case notAList
 }
 
-/// A small replacement inside a larger text. A plan is built from one or more of these.
 struct TextSplice: Equatable {
     let range: Range<Int>
     let text: [UInt16]

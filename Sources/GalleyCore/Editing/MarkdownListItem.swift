@@ -37,7 +37,6 @@ struct MarkdownListItem {
     }
 }
 
-/// How one nested item in a list is indented relative to its parent.
 enum ListIndentStyle: Equatable {
     /// Lined up with the parent's text: two spaces under `- `, three under `1. `.
     case aligned
@@ -55,7 +54,6 @@ enum ListIndentStyle: Equatable {
     }
 }
 
-/// The change Tab or Shift+Tab makes to the leading whitespace of every line it moves.
 enum ListIndentShift {
     case add([UInt16])
     case remove(columns: Int)

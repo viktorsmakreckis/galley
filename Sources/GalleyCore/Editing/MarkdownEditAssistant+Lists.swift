@@ -5,8 +5,8 @@ extension MarkdownEditAssistant {
     /// - Indenting follows the list's own style (aligned, a fixed number of spaces, or tabs) and always
     ///   goes far enough to nest under the item above. That is two spaces under `- ` and three under `1. `.
     /// - Outdenting lines the first item up with its parent.
-    /// - Moved numbered items continue the numbering of the list they land in, or start at 1, and the
-    ///   items after them close the gap. A list numbered `1. 1. 1.` stays that way.
+    /// - Moved numbered items continue the numbering of the list they land in. One that leaves its list to
+    ///   start another becomes 1. The items after them close the gap. A list numbered `1. 1. 1.` stays that way.
     public func shiftListItems(_ direction: ListShiftDirection, selection: UTF16Range) -> ListShiftResult {
         let selection = source.snapped(selection)
         let lines = source.lines(in: selection)
@@ -77,7 +77,6 @@ extension MarkdownEditAssistant {
         return splices + renumberingSplices(above: above, moved: selected, shift: shift)
     }
 
-    /// Whether `line` is indented far enough to belong to `item`.
     private func isText(_ line: SourceLine, of item: MarkdownListItem) -> Bool {
         guard let indent = textIndent(of: line, quoteDepth: item.quoteDepth), indent.upperBound < line.units.count else {
             return false
@@ -143,8 +142,6 @@ extension MarkdownEditAssistant {
         return item.line.units[item.indent].contains(.tab) ? .tabs : .aligned
     }
 
-    // MARK: - Numbering
-
     private func renumberingSplices(
         above: [MarkdownListItem],
         moved: [MarkdownListItem],
@@ -204,8 +201,6 @@ extension MarkdownEditAssistant {
         }
         return splices
     }
-
-    // MARK: - Reading a list
 
     enum ListSearchDirection {
         case up

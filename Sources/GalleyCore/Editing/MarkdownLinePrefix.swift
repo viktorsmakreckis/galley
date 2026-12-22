@@ -21,7 +21,6 @@ extension UInt16 {
     }
 }
 
-/// The quote markers, list markers and checkbox at the start of one line.
 struct MarkdownLinePrefix {
     enum Marker: Equatable {
         case quote
@@ -167,7 +166,6 @@ struct MarkdownLinePrefix {
         return containers[..<lastItem].lastIndex { $0.marker.isQuote }.map { $0 + 1 } ?? 0
     }
 
-    /// Whether the text after the markers opens a fenced code block.
     var opensFence: Bool {
         guard let fence = units[contentStart...].first, fence == .backtick || fence == .tilde else {
             return false

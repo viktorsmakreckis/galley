@@ -224,8 +224,6 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.marked, "a ‹`wor›`d b\n")
     }
 
-    // MARK: - Files
-
     func testSavedFilesKeepTheirLineEndings() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-editing-\(UUID().uuidString)", isDirectory: true)
@@ -288,8 +286,6 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, "- one\n")
         XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
     }
-
-    // MARK: - Scrolling
 
     private static let scrolledActions: [Action] = [.key(.enter), .key(.tab), .key(.backtab)] + commands.map(Action.command)
 
@@ -394,8 +390,6 @@ final class MarkdownEditingEditorTests: XCTestCase {
             }
         }
     }
-
-    // MARK: - Concealment
 
     func testANewItemKeepsItsPlaceOnceTyped() {
         let starts = [

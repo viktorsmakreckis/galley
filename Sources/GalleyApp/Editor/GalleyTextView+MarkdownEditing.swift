@@ -1,8 +1,6 @@
 import AppKit
 import GalleyCore
 
-/// Enter, Tab and the Format menu. `MarkdownEditAssistant` works out each edit, and the editor controller
-/// applies it as one undo step.
 extension GalleyTextView {
     var editAssistant: MarkdownEditAssistant {
         MarkdownEditAssistant(engine: documentState.engine)

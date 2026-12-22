@@ -24,8 +24,6 @@ extension MarkdownEditAssistant {
         return plan(additions, selection: selection).map(spacingBareTildes)
     }
 
-    // MARK: - Strikethrough on an empty line
-
     /// `~~~~` at the start of a line would turn the rest of the document into a code block, so the empty
     /// pair holds a selected space there, which the first typed letter replaces.
     private func spacingBareTildes(_ plan: MarkdownEditPlan) -> MarkdownEditPlan {
@@ -98,7 +96,7 @@ extension MarkdownEditAssistant {
 
         let range = target.lowerBound + placed.base..<target.upperBound + placed.base
         let selectedText = Array(run.units[target])
-        if let destination = Self.linkDestination(String(decoding: selectedText, as: UTF16.self)) {
+        if let destination = Self.webDestination(String(decoding: selectedText, as: UTF16.self)) {
             let caret = range.lowerBound + 1
             return MarkdownEditPlan(replacing: range, with: Self.link("", to: destination), selecting: caret..<caret)
         }
@@ -106,7 +104,7 @@ extension MarkdownEditAssistant {
         let label = run.unbalancedBrackets(in: target)
             .map { TextSplice.insert([UInt16(ascii: "\\")], at: $0, pushesSelection: true) }
             .applied(to: selectedText, base: target.lowerBound)
-        let destination = pasteboardText.flatMap(Self.linkDestination)
+        let destination = pasteboardText.flatMap(Self.webDestination)
         let link = Self.link(String(decoding: label, as: UTF16.self), to: destination ?? "")
         let caret: Int
         if target.isEmpty {
@@ -123,8 +121,7 @@ extension MarkdownEditAssistant {
         Array("[\(label)](\(destination))".utf16)
     }
 
-    /// `text` as a link destination, or `nil` when it is not a single web URL.
-    private static func linkDestination(_ text: String) -> String? {
+    private static func webDestination(_ text: String) -> String? {
         let url = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowercased = url.lowercased()
         guard let scheme = ["https://", "http://"].first(where: lowercased.hasPrefix),
@@ -139,8 +136,6 @@ extension MarkdownEditAssistant {
         }
         return depth == 0 ? url : "<\(url)>"
     }
-
-    // MARK: - Inline runs
 
     private struct PlacedRun {
         let run: MarkdownInlineRun
@@ -214,7 +209,6 @@ private extension MarkdownLinePrefix {
         itemIndex == nil && quoteDepth <= previous.quoteDepth
     }
 
-    /// Whether the text is `~~` on either side of `range`.
     func startsWithTildes(around range: Range<Int>) -> Bool {
         let tildes: [UInt16] = [.tilde, .tilde]
         return range.lowerBound - 2 == Self.skipBlanks(in: units, from: contentStart)

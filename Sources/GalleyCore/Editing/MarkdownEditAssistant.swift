@@ -1,14 +1,8 @@
 /// Works out Markdown-aware edits for Enter, Tab and the formatting commands. It only reads.
 ///
-/// It reads from the live `DualGrammarEngine`, which the editor already keeps in step with every
-/// keystroke, instead of from the text view's string:
-/// - The gap buffer and offset bridge give the lines around the selection without copying the document.
-/// - The block tree says whether a line sits in fenced code or frontmatter. Finding that in the text
-///   would mean scanning back to the top of the file on every Enter.
-/// - List and quote markers are read from the line's text, because the tree holds an error node
-///   instead of a list item for an empty marker at the end of a file.
-/// - Bold, italic, code and links come from an inline parse of just the paragraph being changed, with
-///   the same grammar the editor renders with, so "already bold" means what the user sees.
+/// Blocks and inline styles come from the live `DualGrammarEngine`, so "already bold" means what the user
+/// sees. List and quote markers are read from the line's text, because the tree holds an error node instead
+/// of a list item for an empty marker at the end of a file.
 public struct MarkdownEditAssistant {
     let source: MarkdownSource
 

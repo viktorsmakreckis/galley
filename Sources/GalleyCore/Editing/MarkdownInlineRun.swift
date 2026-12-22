@@ -1,6 +1,5 @@
 import Foundation
 
-/// One paragraph, heading or table cell, with the inline spans the editor renders in it.
 struct MarkdownInlineRun {
     let units: [UInt16]
     let spans: [InlineSpan]
@@ -11,8 +10,6 @@ struct MarkdownInlineRun {
         self.parser = parser
         spans = parser.spans(in: units)
     }
-
-    // MARK: - Toggling a style
 
     /// Splices that remove `style` from `selection`, or `nil` when no selected text has it.
     func removal(of style: MarkdownInlineStyle, from selection: Range<Int>) -> [TextSplice]? {
@@ -216,8 +213,6 @@ struct MarkdownInlineRun {
         return runs
     }
 
-    // MARK: - Choosing what to wrap
-
     /// The part of `selection` that delimiters go around: no outer whitespace, no half-selected delimiters,
     /// and whole spans where the selection ends in the middle of one. `nil` when nothing is left.
     func core(of selection: Range<Int>, for style: MarkdownInlineStyle?) -> Range<Int>? {
@@ -276,8 +271,6 @@ struct MarkdownInlineRun {
         let before = units[..<offset].last { !$0.isBlank && $0 != UInt16(ascii: ">") }
         return before?.isLineBreak ?? false
     }
-
-    // MARK: - Links
 
     /// Whether a link around `target` would sit inside another link, or contain one.
     func wouldNestLinks(_ target: Range<Int>) -> Bool {

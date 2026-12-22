@@ -68,8 +68,6 @@ struct MarkdownSource {
         return lower..<max(lower, characterRange(at: selection.upperBound.rawValue).upperBound)
     }
 
-    // MARK: - Blocks
-
     /// Quote depth of the fenced code, indented code, HTML or frontmatter block that `line` belongs to,
     /// or `nil` when its text is ordinary Markdown.
     func literalBlockQuoteDepth(on line: SourceLine) -> Int? {
@@ -166,8 +164,6 @@ struct MarkdownSource {
         }
         return depth
     }
-
-    // MARK: - Lines and offsets
 
     private func line(containingByte offset: Int) -> SourceLine {
         let count = engine.buffer.byteCount
