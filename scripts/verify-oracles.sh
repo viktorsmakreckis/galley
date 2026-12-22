@@ -690,7 +690,7 @@ with open(clauses_path, "r", encoding="utf-8") as f:
             clause["status"] = "FAIL" if "FAIL" in results else "PASS" if "PASS" in results else "skipped_headless_ci"
         v11_clauses.append(clause)
 v11_failures = [c for c in v11_clauses if c["status"] == "FAIL"]
-v11_pass = not v11_failures
+v11_pass = not v11_failures and steps["v11_tests"]["exit_code"] == 0
 
 screenshots = {k: check_png(p) for k, p in shot_paths.items()}
 screenshots_ok = (
