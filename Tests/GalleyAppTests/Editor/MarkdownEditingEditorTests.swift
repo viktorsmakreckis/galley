@@ -674,19 +674,69 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.frame(at: 2).height, asItem)
     }
 
+    private static let filler = String(repeating: "text\n\n", count: 1_000)
+
     func testTheCaretCanJumpFromOneEmptyItemToAnother() {
-        let editor = makeEditor("- one\n  - ¦\n\ntext\n\n- two\n  - \n")
-        let one = editor.range("one").location
-        let two = editor.range("two").location
-        let (asItem, asHeading) = (editor.frame(at: one).height, editor.frame(at: two).height)
-        XCTAssertGreaterThan(asHeading, asItem)
-        editor.select(NSRange(location: editor.text.utf16.count - 1, length: 0))
-        XCTAssertEqual(editor.frame(at: one).height, asHeading)
-        XCTAssertEqual(editor.frame(at: two).height, asItem)
+        for filler in ["", Self.filler] {
+            let editor = makeEditor("- one\n  - ¦\n\n" + filler + "- two\n  - \n\nend")
+            let (one, two) = (editor.range("one").location, editor.range("two").location)
+            let first = editor.textView.selectedRange()
+            let second = NSRange(location: NSMaxRange(editor.range("two\n  - ")), length: 0)
+            let (asItem, asHeading) = (editor.frame(at: one).height, editor.frame(at: two).height)
+            XCTAssertGreaterThan(asHeading, asItem)
+            for _ in 0..<2 {
+                editor.select(second)
+                XCTAssertEqual(editor.frame(at: one).height, asHeading)
+                XCTAssertEqual(editor.frame(at: two).height, asItem)
+                editor.select(first)
+                XCTAssertEqual(editor.frame(at: one).height, asItem)
+                XCTAssertEqual(editor.frame(at: two).height, asHeading)
+            }
+        }
+    }
+
+    func testAnItemLeftAfterScrollingAwayTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
+        let asItem = editor.frame(at: 2).height
+        let end = NSRange(location: editor.text.utf16.count, length: 0)
+        editor.textView.scrollRangeToVisible(end)
+        editor.layout()
+        editor.layout()
+        XCTAssertGreaterThan(editor.controller.documentState.viewportLineRange.lowerBound.rawValue, 1)
+        editor.select(end)
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAnItemLeftByAFarEditTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
+        let asItem = editor.frame(at: 2).height
+        editor.textView.insertText("!", replacementRange: NSRange(location: editor.text.utf16.count, length: 0))
+        editor.finishEvent()
+        editor.layout()
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
+    }
+
+    func testAnItemLeftByUndoFarAwayTurnsIntoAHeading() {
+        let editor = makeEditor("- two\n  - \n\n" + Self.filler + "end¦")
+        let asHeading = editor.frame(at: 2).height
+        editor.type("!")
+        editor.select(NSRange(location: NSMaxRange(editor.range("- two\n  - ")), length: 0))
+        XCTAssertLessThan(editor.frame(at: 2).height, asHeading)
+        editor.undo()
+        XCTAssertEqual(editor.frame(at: 2).height, asHeading)
+    }
+
+    func testALongParagraphAboveTheItemChangesAsAWhole() {
+        let editor = makeEditor("- two\n" + String(repeating: "  more\n", count: 150) + "  - ¦\n\nend")
+        let asItem = editor.frame(at: 2).height
+        editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+        let last = (editor.text as NSString).range(of: "more", options: .backwards).location
+        XCTAssertGreaterThan(editor.frame(at: last).height, asItem)
+        XCTAssertGreaterThan(editor.frame(at: 2).height, asItem)
     }
 
     func testAnItemFarFromTheCaretTurnsIntoAHeadingAndBack() {
-        let editor = makeEditor("- two\n  - ¦\n\n" + String(repeating: "text\n\n", count: 1_000) + "end")
+        let editor = makeEditor("- two\n  - ¦\n\n" + Self.filler + "end")
         let asItem = editor.frame(at: 2).height
         let caret = editor.textView.selectedRange()
         editor.select(NSRange(location: editor.text.utf16.count, length: 0))
