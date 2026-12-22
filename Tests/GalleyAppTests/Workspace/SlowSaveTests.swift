@@ -147,19 +147,31 @@ final class SlowSaveTests: FileLifecycleTestCase {
     }
 
     func testTextWithAFileIsCleanOnlyWhenItIsKnownToMatch() throws {
-        let desk = try makeDesk(notes)
-        let stack = WarmWorkspaceStack(
-            editorController: GalleyEditorController(frame: NSRect(x: 0, y: 0, width: 640, height: 420)),
-            lineNumberGutterView: LineNumberGutterView(frame: .zero, editorController: desk.editor)
-        )
-        let session = WorkspaceSession(
-            kind: .standaloneFile(fileURL: desk.url("notes/a.md")),
-            residency: .warm(stack),
-            activeFileURL: desk.url("notes/a.md")
-        )
-        XCTAssertTrue(session.isDirty)
-        try stack.editorController.loadFile(at: desk.url("notes/a.md"))
+        let desk = try makeDesk(notes, warmCapacity: 1)
+        let session = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         XCTAssertFalse(session.isDirty)
+        desk.editor.loadDocument(text: "from nowhere", stabilize: true)
+        XCTAssertTrue(session.isDirty)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        XCTAssertFalse(session.isWarm)
+        XCTAssertTrue(session.isDirty)
+    }
+
+    func testANoteStaysApartFromAFolderThatIsBeingSaved() async throws {
+        let desk = try makeDesk(notes.merging(["other.md": "# Other\n"]) { $1 })
+        _ = try desk.controller.openStandaloneFile(at: desk.url("other.md"))
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.press("n")
+        desk.type("note")
+        desk.saveTo = desk.url("notes/new.md")
+        let disk = try await startSlowSave(desk, of: "notes/new.md")
+        desk.press("2")
+        saveCopy(desk, to: "notes/copy.md")
+        desk.press("1")
+        disk.letGo()
+        try await waitUntil { desk.openFiles == ["other.md", "copy.md", "new.md"] }
+        XCTAssertEqual(try desk.contents("notes/copy.md"), "# A\n")
+        XCTAssertEqual(try desk.contents("notes/new.md"), "note")
     }
 
     func testSavingAgainDuringTheFirstSaveOfANoteDoesNotAskAgain() async throws {
