@@ -386,4 +386,102 @@ final class WorkspacePerfTests: XCTestCase {
         XCTAssertEqual(totalTK1Switches, 0)
         XCTAssertEqual(totalUnsupportedAttrs, 0)
     }
+
+    /// Each cycle makes a note, saves it into the open folder, saves it again outside the folder,
+    /// closes it, and goes back to the folder.
+    func testNewFileSaveAsCloseCyclesDoNotGrowOpenFilesOrMemory() async throws {
+        let isBenchmark = EditorBenchRunner.isBenchmarkModeEnabled
+        let warmupCycles = 10
+        let measuredCycles = isBenchmark ? 200 : 20
+
+        _ = NSApplication.shared
+        let base = try makeTempDirectory(prefix: "galley-note-cycles")
+        let folder = base.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("# Home\n".utf8).write(to: folder.appendingPathComponent("README.md"))
+        let controller = MainWindowController(
+            autoWatchFiles: true,
+            sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json"))
+        )
+        defer {
+            controller.shutdownWorkspaces()
+            controller.close()
+        }
+        var saveTo: URL?
+        var errorCount = 0
+        controller.askWhereToSave = { _, _, completion in completion(saveTo) }
+        controller.askAboutUnsavedChanges = { _, _, completion in
+            errorCount += 1
+            completion(.cancel)
+        }
+        controller.onError = { _ in errorCount += 1 }
+        try controller.openWorkspace(at: folder)
+
+        func save(to url: URL) async throws {
+            saveTo = url
+            controller.saveDocumentAs(nil)
+            while controller.activeFileURL?.lastPathComponent != url.lastPathComponent, errorCount == 0 {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        func runCycle(_ index: Int) async throws {
+            controller.newFile(nil)
+            controller.editorController.textView.insertText(
+                "# Note \(index)\n",
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            try await save(to: folder.appendingPathComponent("note-\(index % 5).md"))
+            let copy = base.appendingPathComponent("copy-\(index % 5).md")
+            try await save(to: copy)
+            controller.closeWorkspace(nil)
+            let written = try String(contentsOf: copy, encoding: .utf8)
+            if controller.workspaces.count != 1 || written != "# Note \(index)\n" {
+                errorCount += 1
+            }
+        }
+
+        for index in 0..<warmupCycles {
+            try await runCycle(index)
+        }
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        try await Task.sleep(for: .milliseconds(200))
+        let baseline = ProcessResourceSnapshot.capture()
+
+        var samplesMs: [Double] = []
+        for index in 0..<measuredCycles {
+            let start = ContinuousClock.now
+            try await runCycle(index)
+            samplesMs.append(EditorBenchRunner.milliseconds(from: start.duration(to: ContinuousClock.now)))
+        }
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        try await Task.sleep(for: .milliseconds(200))
+        let final = ProcessResourceSnapshot.capture()
+
+        let summary = EditorBenchRunner.summarize(
+            name: "Workspace.new_file_save_as_close.cycle",
+            warmupCount: warmupCycles,
+            samplesMilliseconds: samplesMs,
+            errorCount: errorCount,
+            workItemCount: measuredCycles,
+            checksum: UInt64(controller.workspaces.count)
+        )
+        let driftMiB = final.physFootprintMiB - baseline.physFootprintMiB
+        print(summary.formattedSummary)
+        print(
+            String(
+                format: "Note cycles | cycles=%d footprint baseline=%.2fMiB final=%.2fMiB drift=%+.2fMiB (gate<=15.0MiB) | openFDs baseline=%d final=%d (gate<=0 growth)",
+                measuredCycles,
+                baseline.physFootprintMiB,
+                final.physFootprintMiB,
+                driftMiB,
+                baseline.openFileDescriptorCount,
+                final.openFileDescriptorCount
+            )
+        )
+        XCTAssertEqual(errorCount, 0)
+        XCTAssertLessThanOrEqual(final.openFileDescriptorCount, baseline.openFileDescriptorCount)
+        if isBenchmark {
+            XCTAssertLessThanOrEqual(driftMiB, 15.0)
+        }
+    }
 }
