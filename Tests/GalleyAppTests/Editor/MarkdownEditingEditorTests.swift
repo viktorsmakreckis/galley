@@ -263,6 +263,43 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    func testATaskRightBelowABlockIsATask() throws {
+        let containers = [("", ""), ("", "> "), ("- a\n", "  "), ("1. a\n", "   "), ("> - a\n", ">   "), ("- a\n  - b\n", "    ")]
+        let blocks = [
+            ["```", "code", "```"], ["~~~", "code", "~~~"], ["```", "code", "```", ""],
+            ["", "    code"], ["    code"], ["", "    code", ""],
+            ["<div>x</div>", ""], ["<!-- x -->"]
+        ]
+        let editor = makeEditor("¦")
+        var clicks = 0
+        for (head, prefix) in containers {
+            for block in blocks {
+                for indent in ["", " "] {
+                    let above = head + block.map { prefix + $0 + "\n" }.joined() + prefix + indent
+                    let text = above + "- [ ] task\nlast\n"
+                    editor.marked = "¦" + text
+                    // Right below a fence in a quote or item the editor draws the plain `- [ ]`.
+                    if let checkbox = editor.checkboxCenter(onLineOf: "task") {
+                        clicks += 1
+                        editor.click(checkbox)
+                        XCTAssertEqual(editor.text, above + "- [x] task\nlast\n", "click")
+                    }
+
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.run(.toggleTaskCheckbox)
+                    XCTAssertEqual(editor.marked, above + "- [x] task¦\nlast\n")
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.press(.enter)
+                    XCTAssertEqual(editor.marked, above + "- [ ] task\n\(prefix)\(indent)- [ ] ¦\nlast\n")
+                    editor.marked = above + "- [ ] task¦\nlast\n"
+                    editor.press(.tab)
+                    XCTAssertFalse(editor.text.contains("\t"), text)
+                }
+            }
+        }
+        XCTAssertGreaterThan(clicks, 70)
+    }
+
     func testInsertLinkReadsThePasteboardOnlyWhenItRuns() throws {
         final class Provider: NSObject, NSPasteboardItemDataProvider {
             nonisolated(unsafe) var reads = 0

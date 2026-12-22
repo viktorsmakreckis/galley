@@ -78,7 +78,6 @@ struct MarkdownSource {
         let probe = isAtDocumentEnd
             ? line.byteRange.lowerBound - 1..<line.byteRange.lowerBound
             : line.byteRange
-        let isBlank = line.isBlank
 
         var depth: Int?
         forEachBlock(in: probe) { node in
@@ -88,12 +87,38 @@ struct MarkdownSource {
             guard isFence || isFrontmatter || isCodeOrHTML else {
                 return depth == nil
             }
-            if isAtDocumentEnd ? isFence && !Self.isClosedFence(node) : !(isBlank && isCodeOrHTML) {
-                depth = Self.quoteDepth(of: node)
+            let quoteDepth = Self.quoteDepth(of: node)
+            let isInside = isAtDocumentEnd
+                ? isFence && !Self.endsAbove(line, node)
+                : !Self.endsAbove(line, node) && !(isCodeOrHTML && isTrailingBlank(line, of: node, quoteDepth: quoteDepth))
+            if isInside {
+                depth = quoteDepth
             }
             return false
         }
         return depth
+    }
+
+    /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
+    private static func endsAbove(_ line: SourceLine, _ block: TSNode) -> Bool {
+        let fences = SyntaxNode.namedChildren(of: block).filter { SyntaxNode.isType($0, "fenced_code_block_delimiter") }
+        if fences.count > 1 {
+            return ts_node_end_byte(fences[1]) <= line.byteRange.lowerBound
+        }
+        return ts_node_start_byte(block) < line.byteRange.lowerBound && ts_node_end_byte(block) < line.byteRange.upperBound
+    }
+
+    /// Whether `line` is blank and nothing but blank lines follow in `block`. Those are not code or HTML.
+    private func isTrailingBlank(_ line: SourceLine, of block: TSNode, quoteDepth: Int) -> Bool {
+        var next: SourceLine? = line
+        while let line = next, !Self.endsAbove(line, block), line.byteRange.lowerBound < ts_node_end_byte(block) {
+            let quotes = MarkdownLinePrefix(line.units).containers.prefix(quoteDepth).prefix { $0.marker.isQuote }
+            guard line.units[(quotes.last?.end ?? 0)...].allSatisfy(\.isBlank) else {
+                return false
+            }
+            next = self.line(after: line)
+        }
+        return true
     }
 
     /// The runs of inline Markdown (paragraph text, heading text, table cells) that touch `range`.
@@ -126,6 +151,9 @@ struct MarkdownSource {
             guard SyntaxNode.isType(node, "paragraph") else {
                 return placement == nil
             }
+            guard !Self.endsAbove(line, node) else {
+                return false
+            }
             var ancestor = ts_node_parent(node)
             while !ts_node_is_null(ancestor), !SyntaxNode.isType(ancestor, "list_item") {
                 ancestor = ts_node_parent(ancestor)
@@ -147,10 +175,6 @@ struct MarkdownSource {
         engine.withBlockTree { tree in
             SyntaxNode.forEachDescendant(of: tree.rootNode(), in: range, body)
         }
-    }
-
-    private static func isClosedFence(_ fence: TSNode) -> Bool {
-        SyntaxNode.namedChildren(of: fence).count { SyntaxNode.isType($0, "fenced_code_block_delimiter") } > 1
     }
 
     private static func quoteDepth(of node: TSNode) -> Int {
