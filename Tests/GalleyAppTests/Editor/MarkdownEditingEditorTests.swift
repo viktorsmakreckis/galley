@@ -33,7 +33,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
         (.key(.enter), "- one¦\n", "- one\n- ¦\n"),
         (.key(.enter), "9. one ¦two\n", "9. one \n10. ¦two\n"),
         (.key(.enter), "- [x] one¦", "- [x] one\n- [ ] ¦"),
-        (.key(.enter), "> one\n> ¦\n", "> one\n¦\n"),
+        (.key(.enter), "> one\n> ¦\n", "> one\n\n¦\n"),
         (.key(.enter), "- one\n- ¦", "- one\n\n¦"),
         (.key(.enter), "- one ‹two› 👩‍👩‍👧\n", "- one \n- ¦👩‍👩‍👧\n"),
         (.key(.tab), "- one\n- tw¦o\n", "- one\n  - tw¦o\n"),
