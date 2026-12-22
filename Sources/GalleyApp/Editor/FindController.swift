@@ -26,14 +26,16 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private static let refreshDelay: TimeInterval = 0.1
-    private static let searchingNoticeDelay: Duration = .milliseconds(200)
+    private static let searchingNoticeDelay: TimeInterval = 0.2
 
     private unowned let editor: GalleyEditorController
     private let scrollView: GalleyEditorScrollView
     private var results = Results.outdated
+    private var searchedRevision: UInt64 = 0
     private var followUp = FollowUp.none
     private var searchTask: Task<Void, Never>?
-    private var refreshTimer: Timer?
+    /// Searches again after an edit, or says that a search is taking long.
+    private var timer: Timer?
     private var previewOrigin: (selection: NSRange, position: GalleyEditorController.ReadingPosition?)?
     private var isMovingSelection = false
 
@@ -147,11 +149,15 @@ public final class FindController: FindBarViewDelegate {
             delta: delta,
             visible: visibleText
         )
-        refreshTimer = .scheduledTimer(withTimeInterval: Self.refreshDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.search(then: .none)
-            }
+        after(Self.refreshDelay) { find in
+            find.search(then: .none)
         }
+    }
+
+    /// The text goes away while `documentState` stays, so nothing may be found or replaced until
+    /// `documentWasReplaced` says that it is back.
+    func documentWillUnload() {
+        invalidateResults()
     }
 
     func documentWasReplaced() {
@@ -175,9 +181,23 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func invalidateResults() {
-        searchTask?.cancel()
-        refreshTimer?.invalidate()
+        cancelSearch()
         results = .outdated
+    }
+
+    private func cancelSearch() {
+        searchTask?.cancel()
+        timer?.invalidate()
+    }
+
+    private func after(_ delay: TimeInterval, _ action: @escaping @MainActor (FindController) -> Void) {
+        timer = .scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self {
+                    action(self)
+                }
+            }
+        }
     }
 
     // MARK: Searching
@@ -194,9 +214,9 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func search(then action: FollowUp) {
-        searchTask?.cancel()
-        refreshTimer?.invalidate()
+        cancelSearch()
         followUp = action
+        searchedRevision = editor.editRevision
         let query = bar.query
         let options = bar.options
         let buffer = editor.documentState.engine.buffer
@@ -205,16 +225,12 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         results = .searching
+        after(Self.searchingNoticeDelay) { find in
+            find.highlight([])
+            find.showResults()
+        }
         searchTask = Task { [weak self] in
-            let notice = Task { [weak self] in
-                try? await Task.sleep(for: Self.searchingNoticeDelay)
-                if !Task.isCancelled {
-                    self?.highlight([])
-                    self?.showResults()
-                }
-            }
             let result = await Self.searchInBackground(query, options: options, in: buffer)
-            notice.cancel()
             if !Task.isCancelled {
                 self?.finishSearch(result)
             }
@@ -230,6 +246,7 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func finishSearch(_ result: DocumentSearchResult) {
+        timer?.invalidate()
         switch result {
         case .success(let matches):
             results = .found(matches)
@@ -331,8 +348,12 @@ public final class FindController: FindBarViewDelegate {
 
     // MARK: Replacing
 
+    private var isComposing: Bool {
+        textView.hasMarkedText() || bar.hasMarkedText
+    }
+
     private func replaceNow() {
-        guard !textView.hasMarkedText() else {
+        guard !isComposing else {
             return
         }
         guard let index = currentIndex else {
@@ -344,19 +365,24 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         let end = edit.range.lowerBound.rawValue + edit.replacement.utf16.count
-        apply(edit, actionName: "Replace", selection: NSRange(location: end, length: 0))
+        guard apply(edit, actionName: "Replace", selection: NSRange(location: end, length: 0)) else {
+            return
+        }
         search(then: .select(atOrAfter: match.range.isEmpty ? end + 1 : end))
     }
 
     private func replaceAllNow() {
         let matches = matches
-        guard !textView.hasMarkedText(), let edit = edit(replacing: matches) else {
+        guard !isComposing, let edit = edit(replacing: matches) else {
             return
         }
         let selection = textView.selectedRange()
         let end = offsetAfterReplacingAll(NSMaxRange(selection))
         let start = currentIndex == nil ? offsetAfterReplacingAll(selection.location) : end
-        apply(edit, actionName: "Replace All", selection: NSRange(location: start, length: max(0, end - start)))
+        let newSelection = NSRange(location: start, length: max(0, end - start))
+        guard apply(edit, actionName: "Replace All", selection: newSelection) else {
+            return
+        }
         search(then: .report(replaced: matches.count))
     }
 
@@ -378,12 +404,17 @@ public final class FindController: FindBarViewDelegate {
         return max(offset, edit.range.upperBound.rawValue) + growth
     }
 
-    private func apply(_ edit: DocumentSearchEdit, actionName: String, selection: NSRange) {
-        previewOrigin = nil
+    private func apply(_ edit: DocumentSearchEdit, actionName: String, selection: NSRange) -> Bool {
         isMovingSelection = true
-        editor.applySearchEdit(edit, actionName: actionName, selection: selection)
-        isMovingSelection = false
+        defer { isMovingSelection = false }
+        guard editor.applySearchEdit(
+            edit, computedFor: searchedRevision, actionName: actionName, selection: selection
+        ) else {
+            return false
+        }
+        previewOrigin = nil
         bar.forgetTypingUndo()
+        return true
     }
 
     // MARK: Showing the results
@@ -439,11 +470,15 @@ public final class FindController: FindBarViewDelegate {
     }
 
     func findBarReplace(_ bar: FindBarView) {
-        run(.replace)
+        if !isComposing {
+            run(.replace)
+        }
     }
 
     func findBarReplaceAll(_ bar: FindBarView) {
-        run(.replaceAll)
+        if !isComposing {
+            run(.replaceAll)
+        }
     }
 
     func findBarToggleReplaceRow(_ bar: FindBarView) {

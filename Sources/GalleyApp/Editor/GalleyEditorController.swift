@@ -143,7 +143,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     )
 
     private var undoCleanTracker = UndoCleanTracker()
-    private var editRevision: UInt64 = 0
+    private(set) var editRevision: UInt64 = 0
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
 
@@ -1307,7 +1307,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
     }
 
-    func applySearchEdit(_ edit: DocumentSearchEdit, actionName: String, selection: NSRange) {
+    /// Returns `false` and changes nothing when the text is not the one the edit was computed for. The lengths
+    /// differ while the document is unloaded, because the storage is empty then.
+    func applySearchEdit(
+        _ edit: DocumentSearchEdit,
+        computedFor revision: UInt64,
+        actionName: String,
+        selection: NSRange
+    ) -> Bool {
+        guard revision == editRevision,
+              textView.galleyTextStorage.length == documentState.engine.bridge.utf16CodeUnitCount
+        else {
+            return false
+        }
         perform(
             UndoableEdit(
                 range: edit.range.nsRange,
@@ -1316,6 +1328,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 actionName: actionName
             )
         )
+        return true
     }
 
     private struct UndoableEdit {

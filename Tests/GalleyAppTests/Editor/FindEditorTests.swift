@@ -48,6 +48,27 @@ extension EditorHarness {
         layout()
     }
 
+    /// Starts a search for `cat` that is slow in `slowText`.
+    func startSlowSearch(replacement: String) {
+        find.open(showingReplace: true)
+        bar.regularExpressionButton.state = .on
+        bar.replacementField.stringValue = replacement
+        bar.query = "(a+)+$|cat"
+        find.findBarQueryDidChange(bar)
+        XCTAssertFalse(find.isUpToDate)
+    }
+
+    func waitUntilASlowSearchWouldHaveEnded() {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 2))
+        layout()
+    }
+
+    static let slowText = slowText(22)
+    /// Every further letter doubles the time.
+    static func slowText(_ letters: Int) -> String {
+        "x\n" + String(repeating: "a", count: letters) + "b\ncat cat\n"
+    }
+
     var currentMatchIsVisible: Bool {
         let frames = controller.selectionFrames(for: selection)
         return frames.contains { $0.width > 1 && textView.visibleRect.contains($0) }
@@ -322,6 +343,45 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, "typed word\n")
     }
 
+    func testClosingShowsTheSelectionAndLeavesNothingRunning() {
+        let editor = EditorHarness("word a\nword b\n")
+        editor.openFind("word")
+        editor.press(.enter)
+        XCTAssertTrue(editor.textView.selectedTextAttributes.isEmpty)
+        editor.press(.escape)
+        XCTAssertEqual(editor.selectedText, "word")
+        XCTAssertFalse(editor.textView.selectedTextAttributes.isEmpty)
+
+        let searching = EditorHarness(EditorHarness.slowText)
+        searching.startSlowSearch(replacement: "dog")
+        searching.find.findBarReplaceAll(searching.bar)
+        searching.find.close()
+        searching.waitUntilASlowSearchWouldHaveEnded()
+        XCTAssertEqual(searching.text, EditorHarness.slowText)
+        XCTAssertFalse(searching.find.isUpToDate, "the search was cancelled")
+    }
+
+    func testEscapeStopsTheScrollingUnderWay() {
+        for start in [CGFloat(0), 3_000] {
+            let editor = EditorHarness(numbered)
+            editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: start))
+            editor.layout()
+            let line = editor.textView.characterIndexForInsertion(at: NSPoint(x: 200, y: start + 300))
+            editor.select(NSRange(location: line, length: 0))
+            func screenY() -> CGFloat {
+                editor.textView.convert(editor.frame(at: line), to: nil).minY
+            }
+            let before = screenY()
+            editor.find.open()
+            editor.typeInField("Line 1500 ")
+            XCTAssertNotEqual(screenY(), before)
+            editor.press(.escape)
+            editor.waitForScrolling()
+            XCTAssertEqual(editor.selection, NSRange(location: line, length: 0))
+            XCTAssertEqual(screenY(), before, accuracy: 0.01, "started at \(start)")
+        }
+    }
+
     // MARK: Editing while the bar is open
 
     func testTypingInTheDocumentMovesTheHighlightsAndRecounts() {
@@ -368,7 +428,35 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.highlighted, ["Line 7 "])
     }
 
+    func testAnEditWithTheBarClosedDropsTheMatches() {
+        let editor = EditorHarness("word a\nword b\n")
+        editor.openFind("word")
+        editor.press(.escape)
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.selection, NSRange(location: 0, length: 4))
+        editor.select(NSRange(location: 0, length: 0))
+        editor.type("a ")
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.selection, NSRange(location: 2, length: 4))
+        editor.find.step(.forward)
+        XCTAssertEqual(editor.selection, NSRange(location: 9, length: 4))
+    }
+
     // MARK: Replacing
+
+    func testEscapeAfterReplacingStaysThere() {
+        let editor = EditorHarness(numbered)
+        editor.openFind("Line 1500 ", replacement: "Row 1500 ")
+        editor.waitForScrolling()
+        func screenY() -> CGFloat {
+            editor.textView.convert(editor.frame(at: editor.range("Line 1499 ").location), to: nil).minY
+        }
+        let before = screenY()
+        editor.press(.enter)
+        editor.press(.escape)
+        XCTAssertEqual(editor.selection, NSRange(location: NSMaxRange(editor.range("Row 1500 ")), length: 0))
+        XCTAssertEqual(screenY(), before, accuracy: 0.01)
+    }
 
     func testReplaceGoesOneByOneWithAnUndoStepEach() {
         let editor = EditorHarness("one cat\ntwo cat\nthree cat\n")
@@ -438,6 +526,67 @@ final class FindEditorTests: XCTestCase {
         editor.press(.enter)
         editor.waitForSearch()
         XCTAssertEqual(editor.text, "a;\nb;\n")
+    }
+
+    func testNothingIsReplacedWhileComposingInAField() {
+        func compose(in editor: EditorHarness, _ field: NSTextField) {
+            editor.window.makeFirstResponder(field)
+            editor.fieldEditor!.setMarkedText(
+                "か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+        }
+        for field in [\FindBarView.queryField, \.replacementField] {
+            let editor = EditorHarness("cat cat\n")
+            editor.openFind("cat", replacement: "dog")
+            compose(in: editor, editor.bar[keyPath: field])
+            editor.bar.replaceButton.performClick(nil)
+            editor.bar.replaceAllButton.performClick(nil)
+            XCTAssertEqual(editor.text, "cat cat\n")
+            XCTAssertTrue(editor.fieldEditor!.hasMarkedText())
+
+            let started = EditorHarness(EditorHarness.slowText)
+            started.startSlowSearch(replacement: "dog")
+            started.find.findBarReplaceAll(started.bar)
+            compose(in: started, started.bar[keyPath: field])
+            started.waitForSearch()
+            XCTAssertEqual(started.text, EditorHarness.slowText, "the composition began while the search ran")
+        }
+
+        let ended = EditorHarness(EditorHarness.slowText)
+        ended.startSlowSearch(replacement: "dog")
+        compose(in: ended, ended.bar.replacementField)
+        ended.find.findBarReplace(ended.bar)
+        ended.find.findBarReplaceAll(ended.bar)
+        ended.fieldEditor!.unmarkText()
+        ended.waitForSearch()
+        XCTAssertEqual(ended.text, EditorHarness.slowText, "the composition ended while the search ran")
+    }
+
+    func testAnEditIsOnlyAppliedToTheTextItWasComputedFor() {
+        let editor = EditorHarness("cat dog\n")
+        let edit = DocumentSearchEdit(range: UTF16Range(nsRange: editor.range("dog"))!, replacement: "bird")
+        let revision = editor.controller.editRevision
+        func apply(for revision: UInt64) -> Bool {
+            editor.controller.applySearchEdit(
+                edit, computedFor: revision, actionName: "Replace", selection: NSRange(location: 0, length: 0)
+            )
+        }
+        editor.select(editor.range("cat"))
+        editor.type("cow")
+        XCTAssertFalse(apply(for: revision))
+        XCTAssertEqual(editor.text, "cow dog\n")
+        XCTAssertTrue(apply(for: editor.controller.editRevision))
+        XCTAssertEqual(editor.text, "cow bird\n")
+
+        let emptied = EditorHarness("cat cat\n")
+        emptied.openFind("cat", replacement: "dog")
+        let storage = emptied.textView.galleyTextStorage
+        storage.delegate = nil
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "")
+        emptied.find.findBarReplaceAll(emptied.bar)
+        emptied.find.findBarReplace(emptied.bar)
+        XCTAssertEqual(emptied.text, "")
+        XCTAssertEqual(emptied.count, "2 matches", "nothing is reported as replaced")
     }
 
     func testNothingIsReplacedDuringAComposition() {
@@ -522,7 +671,93 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.highlighted, ["ab"], "the search that was given up does not report back")
     }
 
+    func testASearchThatWasGivenUpChangesNothingWhileItStillRuns() {
+        let editor = EditorHarness(String(repeating: "a", count: 40_000) + "\n")
+        editor.bar.query = #"(a*)\1\1c"#
+        editor.bar.regularExpressionButton.state = .on
+        editor.find.open()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        editor.bar.query = "a{40000}"
+        editor.find.findBarQueryDidChange(editor.bar)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.highlights.ranges.count, 1)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+        XCTAssertEqual(editor.highlights.ranges.count, 1)
+        XCTAssertEqual(editor.count, "1 of 1")
+    }
+
     // MARK: Other documents
+
+    func testUnloadingAWorkspaceDropsAReplacementThatWaits() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let main = MainWindowController(
+            contentRect: NSRect(x: 0, y: 0, width: 1_000, height: 700), initialMode: .technicalIDE,
+            autoWatchFiles: false, sessionStore: SessionStore(fileURL: folder.appendingPathComponent("session.json"))
+        )
+        defer {
+            main.shutdownWorkspaces()
+            main.window?.orderOut(nil)
+        }
+        main.window?.orderBack(nil)
+        let others = (1..<WarmWorkspaceCache.defaultWarmCapacity).map {
+            main.openScratchDocument(text: "other\n", title: "\($0)", chromeMode: .technicalIDE)
+        }
+        let text = EditorHarness.slowText(24)
+        let first = main.openScratchDocument(text: text, title: "First", chromeMode: .technicalIDE)
+        let editor = main.editorController
+        let find = editor.find
+        find.open(showingReplace: true)
+        find.bar.regularExpressionButton.state = .on
+        find.bar.query = "(a+)+$|cat"
+        find.findBarQueryDidChange(find.bar)
+        find.findBarReplaceAll(find.bar)
+        for other in others {
+            _ = try main.selectWorkspace(id: other.id)
+        }
+        _ = main.openScratchDocument(text: "last\n", title: "Last", chromeMode: .technicalIDE)
+        XCTAssertEqual(editor.textView.galleyTextStorage.length, 0, "the first workspace is unloaded")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        XCTAssertFalse(find.isUpToDate, "and its search is cancelled")
+
+        _ = try main.selectWorkspace(id: first.id)
+        XCTAssertTrue(main.editorController === editor)
+        XCTAssertEqual(editor.textView.galleyTextStorage.string, text)
+        let deadline = Date(timeIntervalSinceNow: 20)
+        while !find.isUpToDate, Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertTrue(find.isOpen)
+        XCTAssertEqual(find.bar.statusLabel.stringValue, "2 matches", "the bar counts again")
+        XCTAssertEqual(editor.textView.galleyTextStorage.string, text)
+    }
+
+    func testAReloadFromDiskSearchesAgainAndDropsAReplacementThatWaits() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString).md")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        try Data(EditorHarness.slowText.utf8).write(to: url)
+        let editor = EditorHarness("")
+        try editor.controller.loadFile(at: url)
+        editor.openFind("cat")
+        XCTAssertEqual(editor.count, "1 of 2")
+        let longer = "cat " + EditorHarness.slowText
+        try Data(longer.utf8).write(to: url)
+        _ = try await editor.controller.reloadFromDisk()
+        XCTAssertEqual(editor.count, "3 matches")
+        XCTAssertEqual(editor.highlighted, ["cat", "cat", "cat"])
+
+        editor.select(NSRange(location: 0, length: 0))
+        editor.startSlowSearch(replacement: "dog")
+        editor.find.findBarReplaceAll(editor.bar)
+        try Data(EditorHarness.slowText.utf8).write(to: url)
+        _ = try await editor.controller.reloadFromDisk()
+        while !editor.find.isUpToDate {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(editor.text, EditorHarness.slowText)
+        XCTAssertEqual(editor.count, "2 matches")
+        editor.controller.stopWatching()
+    }
 
     func testAnotherFileKeepsTheQueryAndDropsTheOldMatches() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString)")

@@ -144,6 +144,7 @@ public final class EmptyEditorShellPool {
     ) {
         autoreleasepool {
             undoController?.unbind()
+            editorController.find.documentWillUnload()
             editorController.dismissConflictDiffSheet()
             editorController.onSyncStateChange = nil
             editorController.onSaveError = nil
@@ -211,6 +212,7 @@ public final class EmptyEditorShellPool {
                 chromeMode: chromeMode,
                 repopulateText: hotText
             )
+            editorController.find.documentWasReplaced()
         }
         recycles += 1
     }
