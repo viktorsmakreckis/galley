@@ -284,11 +284,15 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
 
         if decoration.hangingMarker != nil {
+            // The box around a match in the marker of a code fence reaches below that short line. AppKit may ask
+            // for the bounds before there are matches, so they always leave room for it.
+            let font = decoration.theme.languageBadgeFont
+            let boxMaxY = baselineYForFirstLine(at: .zero, fallbackAscender: font.ascender) - font.descender + 1
             let gutterRect = CGRect(
                 x: columnOffsetX - decoration.theme.leftGutterWidth,
                 y: bounds.minY,
                 width: decoration.theme.leftGutterWidth,
-                height: height
+                height: max(height, boxMaxY - bounds.minY)
             )
             bounds = bounds.union(gutterRect)
         }
