@@ -46,9 +46,11 @@ extension Array {
 }
 
 enum MatchHighlightStyle {
-    private static let match = ChromePalette.adaptiveColor(light: 0xFFEFA8, dark: 0x4A3B0C)
-    private static let currentMatch = ChromePalette.adaptiveColor(light: 0xFFC53D, dark: 0x7A4E00)
-    private static let currentMatchBorder = ChromePalette.adaptiveColor(light: 0xC27C00, dark: 0xF2B642)
+    /// In Dark it is hardly lighter than the page, so that links and code on it stay readable.
+    private static let match = ChromePalette.adaptiveColor(light: 0xFFEFA8, dark: 0x401C00)
+    private static let currentMatch = ChromePalette.adaptiveColor(light: 0xFFC53D, dark: 0xF2B642)
+    private static let currentMatchBorder = ChromePalette.adaptiveColor(light: 0xC27C00, dark: 0xFFD98A)
+    private static let currentMatchText = ChromePalette.adaptiveColor(light: 0x111418, dark: 0x111418)
 
     static let lineBreakWidth: CGFloat = 6
 
@@ -64,27 +66,40 @@ enum MatchHighlightStyle {
         )
     }
 
-    static func draw(_ boxes: [CGRect], isCurrent: Bool, in context: CGContext) {
-        guard !boxes.isEmpty else {
-            return
-        }
+    /// Tints what is already drawn, so the text keeps its colors.
+    static func draw(_ boxes: [CGRect], in context: CGContext) {
         let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         context.saveGState()
-        for box in boxes {
-            let box = box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box
-            let path = CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil)
-            context.setBlendMode(isDark ? .screen : .multiply)
-            context.setFillColor((isCurrent ? currentMatch : match).cgColor)
-            context.addPath(path)
-            context.fillPath()
-            if isCurrent {
-                context.setBlendMode(.normal)
-                context.setStrokeColor(currentMatchBorder.cgColor)
-                context.setLineWidth(1)
-                context.addPath(path)
-                context.strokePath()
-            }
+        context.setBlendMode(isDark ? .screen : .multiply)
+        context.setFillColor(match.cgColor)
+        context.addPath(outline(of: boxes))
+        context.fillPath()
+        context.restoreGState()
+    }
+
+    /// Covers what is already drawn. `drawText` draws the text again, in the one color that suits the fill.
+    static func drawCurrentMatch(_ boxes: [CGRect], in context: CGContext, drawText: (NSColor) -> Void) {
+        let outline = outline(of: boxes)
+        context.saveGState()
+        context.setFillColor(currentMatch.cgColor)
+        context.setStrokeColor(currentMatchBorder.cgColor)
+        context.setLineWidth(1)
+        context.addPath(outline)
+        context.drawPath(using: .fillStroke)
+        if !outline.isEmpty {
+            context.addPath(outline)
+            context.clip()
+            drawText(currentMatchText)
         }
         context.restoreGState()
+    }
+
+    private static func outline(of boxes: [CGRect]) -> CGPath {
+        let outline = CGMutablePath()
+        for box in boxes {
+            let box = box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box
+            outline.addPath(CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil))
+        }
+        return outline
     }
 }

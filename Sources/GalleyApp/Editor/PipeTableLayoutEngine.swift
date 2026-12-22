@@ -503,12 +503,8 @@ public enum PipeTableLayoutEngine {
         guard row.kind != .delimiter else {
             return []
         }
-        let padX = theme.tableCellHorizontalPadding
-        let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
         var boxes: [CGRect] = []
-        var colX = cardRect.minX
-        for (cell, colWidth) in zip(row.cells, row.columnWidths) {
-            defer { colX += colWidth }
+        for (cell, _, textRect) in cells(of: row, cardRect: cardRect, theme: theme) {
             let offsets = cell.proseToSourceUTF16Offsets
             let lower = offsets.partitioningIndex(where: { $0 >= source.lowerBound })
             let upper = offsets.partitioningIndex(where: { $0 >= source.upperBound })
@@ -517,12 +513,6 @@ public enum PipeTableLayoutEngine {
             else {
                 continue
             }
-            let textRect = CGRect(
-                x: colX + padX,
-                y: cardRect.minY + padY,
-                width: max(1, colWidth - 2 * padX),
-                height: max(1, cardRect.height - 2 * padY)
-            )
             let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
             for (line, origin) in zip(lines, origins) {
                 let lineRange = CTLineGetStringRange(line)
@@ -544,6 +534,43 @@ public enum PipeTableLayoutEngine {
             }
         }
         return boxes
+    }
+
+    /// Draws the text without its backgrounds, everything in one color.
+    static func drawText(
+        of row: PipeTableRowRenderModel,
+        color: NSColor,
+        cardRect: CGRect,
+        in context: CGContext,
+        theme: GalleyEditorTheme
+    ) {
+        guard row.kind != .delimiter else {
+            return
+        }
+        for (cell, cellRect, textRect) in cells(of: row, cardRect: cardRect, theme: theme) {
+            drawCellText(cell, color: color, cellRect: cellRect, textRect: textRect, in: context)
+        }
+    }
+
+    private static func cells(
+        of row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> [(cell: PipeTableCellRenderModel, rect: CGRect, textRect: CGRect)] {
+        let padX = theme.tableCellHorizontalPadding
+        let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+        var colX = cardRect.minX
+        return zip(row.cells, row.columnWidths).map { cell, colWidth in
+            defer { colX += colWidth }
+            let rect = CGRect(x: colX, y: cardRect.minY, width: colWidth, height: cardRect.height)
+            let textRect = CGRect(
+                x: rect.minX + padX,
+                y: rect.minY + padY,
+                width: max(1, rect.width - 2 * padX),
+                height: max(1, rect.height - 2 * padY)
+            )
+            return (cell, rect, textRect)
+        }
     }
 
     private static func layOutText(
@@ -749,26 +776,8 @@ public enum PipeTableLayoutEngine {
             context.strokePath()
         }
 
-        let padX = theme.tableCellHorizontalPadding
-        let padY = isHeader ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
-        var colX = cardRect.minX
-        let cellCount = min(row.columnWidths.count, row.cells.count)
-        for index in 0..<cellCount {
-            let colWidth = row.columnWidths[index]
-            let cellRect = CGRect(x: colX, y: cardRect.minY, width: colWidth, height: cardRect.height)
-            let textRect = CGRect(
-                x: cellRect.minX + padX,
-                y: cellRect.minY + padY,
-                width: max(1, cellRect.width - 2 * padX),
-                height: max(1, cellRect.height - 2 * padY)
-            )
-            drawCellText(
-                row.cells[index],
-                cellRect: cellRect,
-                textRect: textRect,
-                in: context
-            )
-            colX += colWidth
+        for (cell, cellRect, textRect) in cells(of: row, cardRect: cardRect, theme: theme) {
+            drawCellText(cell, cellRect: cellRect, textRect: textRect, in: context)
         }
 
         strokeOuterCardBorder(
@@ -823,6 +832,7 @@ public enum PipeTableLayoutEngine {
 
     private static func drawCellText(
         _ cell: PipeTableCellRenderModel,
+        color: NSColor? = nil,
         cellRect: CGRect,
         textRect: CGRect,
         in context: CGContext
@@ -831,7 +841,7 @@ public enum PipeTableLayoutEngine {
             return
         }
 
-        let resolvedAttributed = resolveForegroundColorsForCurrentAppearance(cell.displayAttributedString)
+        let resolvedAttributed = resolveForegroundColorsForCurrentAppearance(cell.displayAttributedString, replacedBy: color)
         let (lines, origins, frameHeight) = layOutText(resolvedAttributed, of: cell, in: textRect)
         guard !lines.isEmpty else {
             return
@@ -871,7 +881,7 @@ public enum PipeTableLayoutEngine {
 
             for run in runs {
                 let attrs = CTRunGetAttributes(run) as NSDictionary
-                if let bgColor = attrs[GalleyTableAttributes.inlineCodeBackground] as? NSColor {
+                if color == nil, let bgColor = attrs[GalleyTableAttributes.inlineCodeBackground] as? NSColor {
                     let runRange = CTRunGetStringRange(run)
                     let xStart = CTLineGetOffsetForStringIndex(line, runRange.location, nil)
                     let xEnd = CTLineGetOffsetForStringIndex(line, runRange.location + runRange.length, nil)
@@ -927,7 +937,7 @@ public enum PipeTableLayoutEngine {
 
                 if let underlineColor {
                     let y = lineOrigin.y - 2.0
-                    context.setStrokeColor(underlineColor.cgColor)
+                    context.setStrokeColor((color ?? underlineColor).cgColor)
                     context.setLineWidth(1.0)
                     context.move(to: CGPoint(x: minX, y: y))
                     context.addLine(to: CGPoint(x: maxX, y: y))
@@ -938,7 +948,7 @@ public enum PipeTableLayoutEngine {
                     let font = attrs[NSAttributedString.Key.font] as? NSFont
                     let xHeight = font?.xHeight ?? 6.5
                     let y = lineOrigin.y + xHeight * 0.48
-                    context.setStrokeColor(strikethroughColor.cgColor)
+                    context.setStrokeColor((color ?? strikethroughColor).cgColor)
                     context.setLineWidth(1.0)
                     context.move(to: CGPoint(x: minX, y: y))
                     context.addLine(to: CGPoint(x: maxX, y: y))
@@ -951,10 +961,14 @@ public enum PipeTableLayoutEngine {
     }
 
     private static func resolveForegroundColorsForCurrentAppearance(
-        _ source: NSAttributedString
+        _ source: NSAttributedString,
+        replacedBy color: NSColor?
     ) -> NSAttributedString {
         let mutable = NSMutableAttributedString(attributedString: source)
         let fullRange = NSRange(location: 0, length: mutable.length)
+        if let color {
+            mutable.addAttribute(.foregroundColor, value: color, range: fullRange)
+        }
         mutable.enumerateAttribute(.foregroundColor, in: fullRange) { value, subrange, _ in
             if let nsColor = value as? NSColor {
                 mutable.addAttribute(

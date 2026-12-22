@@ -396,11 +396,10 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             if row.isActive {
                 super.draw(at: renderingOrigin, in: context)
             }
-            drawMatchHighlights(at: renderingOrigin, in: context)
-
             if let marker = decoration.hangingMarker {
                 drawHangingMarker(marker, at: renderingOrigin, in: context)
             }
+            drawMatchHighlights(at: renderingOrigin, in: context)
 
             if let delegate = layoutDelegate {
                 MainActor.assumeIsolated {
@@ -419,14 +418,14 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         super.draw(at: renderingOrigin, in: context)
+
+        if let marker = decoration.hangingMarker {
+            drawHangingMarker(marker, at: renderingOrigin, in: context)
+        }
         drawMatchHighlights(at: renderingOrigin, in: context)
 
         if let ornament = decoration.listOrnament {
             drawListOrnament(ornament, at: renderingOrigin, in: context)
-        }
-
-        if let marker = decoration.hangingMarker {
-            drawHangingMarker(marker, at: renderingOrigin, in: context)
         }
 
         if let delegate = layoutDelegate {
@@ -456,19 +455,72 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                     boxes = [CGRect(x: card.maxX - width, y: card.minY, width: width, height: card.height)]
                 }
             }
-            MatchHighlightStyle.draw(boxes, isCurrent: isCurrent, in: context)
+            if isCurrent {
+                MatchHighlightStyle.drawCurrentMatch(boxes, in: context) { color in
+                    drawText(color: color, at: origin, in: context)
+                }
+            } else {
+                MatchHighlightStyle.draw(boxes, in: context)
+            }
+        }
+    }
+
+    private func drawText(color: NSColor, at origin: CGPoint, in context: CGContext) {
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
+            PipeTableLayoutEngine.drawText(
+                of: row, color: color, cardRect: pipeTableCardRect(for: row, at: origin), in: context, theme: decoration.theme
+            )
+        } else {
+            for line in drawnLines(at: origin, in: context) {
+                drawLine(line, color: color, at: origin, in: context)
+            }
+        }
+        if let marker = decoration.hangingMarker {
+            drawHangingMarker(marker, color: color, at: origin, in: context)
+        }
+    }
+
+    /// Uses Core Text, because TextKit can only draw a line with the colors it was laid out with.
+    private func drawLine(_ line: NSTextLineFragment, color: NSColor, at origin: CGPoint, in context: CGContext) {
+        let text = NSMutableAttributedString(
+            attributedString: line.attributedString.attributedSubstring(from: line.characterRange)
+        )
+        let wholeText = NSRange(location: 0, length: text.length)
+        text.addAttributes([.foregroundColor: color, .underlineColor: color], range: wholeText)
+        text.removeAttribute(.backgroundColor, range: wholeText)
+        // Tab stops are measured from the edge of the page, not from where the line starts.
+        let ctLine = CTTypesetterCreateLineWithOffset(
+            CTTypesetterCreateWithAttributedString(text),
+            CFRange(),
+            layoutFragmentFrame.minX + line.typographicBounds.minX
+        )
+        let baseline = CGPoint(
+            x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y
+        )
+        drawCTLine(ctLine, at: baseline, in: context)
+
+        text.enumerateAttribute(.strikethroughStyle, in: wholeText) { style, range, _ in
+            guard style != nil, let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else {
+                return
+            }
+            let start = CTLineGetOffsetForStringIndex(ctLine, range.location, nil)
+            let end = CTLineGetOffsetForStringIndex(ctLine, NSMaxRange(range), nil)
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: baseline.x + start, y: baseline.y - font.xHeight / 2 - 0.5, width: end - start, height: 1))
+        }
+    }
+
+    private func drawnLines(at origin: CGPoint, in context: CGContext) -> [NSTextLineFragment] {
+        let clip = context.boundingBoxOfClipPath
+        return textLineFragments.filter { line in
+            let minY = origin.y + line.typographicBounds.minY
+            return minY <= clip.maxY && minY + line.typographicBounds.height >= clip.minY
         }
     }
 
     private func drawnText(at origin: CGPoint, in context: CGContext) -> Range<Int>? {
-        var lines = textLineFragments
-        if !isRenderedTableRow {
-            let clip = context.boundingBoxOfClipPath
-            lines = lines.filter { line in
-                let minY = origin.y + line.typographicBounds.minY
-                return minY <= clip.maxY && minY + line.typographicBounds.height >= clip.minY
-            }
-        }
+        let lines = isRenderedTableRow ? textLineFragments : drawnLines(at: origin, in: context)
         guard let first = lines.first, let last = lines.last else {
             return nil
         }
@@ -1018,8 +1070,13 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         context.restoreGState()
     }
 
-    private func drawHangingMarker(_ marker: HangingMarginMarker, at origin: CGPoint, in context: CGContext) {
-        guard let layout = layOutHangingMarker(marker, at: origin) else {
+    private func drawHangingMarker(
+        _ marker: HangingMarginMarker,
+        color: NSColor? = nil,
+        at origin: CGPoint,
+        in context: CGContext
+    ) {
+        guard let layout = layOutHangingMarker(marker, color: color, at: origin) else {
             return
         }
         drawCTLine(layout.line, at: layout.baseline, in: context)
@@ -1027,6 +1084,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
     private func layOutHangingMarker(
         _ marker: HangingMarginMarker,
+        color: NSColor? = nil,
         at origin: CGPoint
     ) -> (line: CTLine, font: NSFont, baseline: CGPoint)? {
         guard !marker.displayText.isEmpty else {
@@ -1034,7 +1092,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
         let theme = decoration.theme
         let columnOriginX = origin.x - layoutFragmentFrame.origin.x
-        let ink = decoration.isActiveLine ? theme.gutterMarkerActiveColor : theme.gutterMarkerColor
+        let ink = color ?? (decoration.isActiveLine ? theme.gutterMarkerActiveColor : theme.gutterMarkerColor)
 
         let preferredFont: NSFont
         switch marker.kind {
