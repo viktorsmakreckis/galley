@@ -245,7 +245,7 @@ public final class EditorDocumentState {
         }
 
         // The caret alone can make a line a list item. Without it, the `-` there may underline a heading.
-        if oldPlan.listItems.count != newPlan.listItems.count {
+        if oldPlan.listItems.map(\.line) != newPlan.listItems.map(\.line) {
             let isBlockSpan = { (span: SemanticSpan) in Self.isBlockStructuralSemanticSpan(span.kind) }
             let changed = Set(oldPlan.semanticSpans.filter(isBlockSpan))
                 .symmetricDifference(newPlan.semanticSpans.filter(isBlockSpan))

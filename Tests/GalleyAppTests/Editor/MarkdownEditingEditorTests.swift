@@ -427,6 +427,26 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.frame(at: 2).height, asItem)
     }
 
+    func testTheCaretCanJumpFromOneEmptyItemToAnother() {
+        let editor = makeEditor("- one\n  - ¦\n\ntext\n\n- two\n  - \n")
+        let one = editor.range("one").location
+        let two = editor.range("two").location
+        let (asItem, asHeading) = (editor.frame(at: one).height, editor.frame(at: two).height)
+        XCTAssertGreaterThan(asHeading, asItem)
+        editor.select(NSRange(location: editor.text.utf16.count - 1, length: 0))
+        XCTAssertEqual(editor.frame(at: one).height, asHeading)
+        XCTAssertEqual(editor.frame(at: two).height, asItem)
+    }
+
+    func testAnEmptyItemAtTheEndOfTheFileKeepsTheListInPlaceWhenTheCaretLeaves() {
+        let editor = makeEditor("intro\n\n- one\n  - two\n  - ¦")
+        let before = editor.frame(at: editor.range("two").location)
+        editor.select(NSRange(location: 0, length: 0))
+        editor.controller.setChromeMode(.monospaceWriter)
+        editor.controller.setChromeMode(.technicalIDE)
+        XCTAssertEqual(editor.frame(at: editor.range("two").location), before)
+    }
+
     func testTheSelectionShowsThroughTheRevealedSpan() {
         let editor = EditorHarness("a plain word")
         editor.select(editor.range("plain"))

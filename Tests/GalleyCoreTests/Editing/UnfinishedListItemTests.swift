@@ -93,6 +93,14 @@ final class UnfinishedListItemTests: XCTestCase {
         XCTAssertEqual(empty.items.dropLast(), typed.items.dropLast())
     }
 
+    func testAnEmptyItemAtTheEndOfTheFileStaysOneWithoutTheCaret() {
+        for text in ["- a\n  - b\n  - ", "- a\n  - ", "- a\n- ", "- a\n  - b\n- c\n  - d\n    - "] {
+            let withCaret = layout(text, caret: text.utf16.count)
+            XCTAssertEqual(layout(text, caret: 0).items, withCaret.items, text.debugDescription)
+            XCTAssertEqual(layout(text, caret: nil).items, withCaret.items, text.debugDescription)
+        }
+    }
+
     func testTheHeadingComesBackWhenTheCaretLeaves() {
         XCTAssertEqual(layout("- a\n  - \n", caret: 8).headings, 0)
         XCTAssertEqual(layout("- a\n  - \n", caret: 3).headings, 1)

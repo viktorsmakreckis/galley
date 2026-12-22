@@ -461,7 +461,7 @@ private struct PlanBuilder {
     private let selection: UTF16Range?
     private let chromeMode: EditorChromeMode
     private let fencedChromeStyle: FencedCodeChromeStyle
-    private let unfinishedItem: UnfinishedListItem?
+    private let unfinishedItems: [UnfinishedListItem]
     private let blockSymbols = BlockSymbols.shared
     private let inlineSymbols = InlineSymbols.shared
 
@@ -488,14 +488,12 @@ private struct PlanBuilder {
         self.selection = selection
         self.chromeMode = chromeMode
         self.fencedChromeStyle = FencedCodeChromeStyle(chromeMode: chromeMode)
-        self.unfinishedItem = selection.flatMap { selection in
-            selection.isEmpty ? UnfinishedListItem(engine: engine, caret: selection.lowerBound) : nil
-        }
+        self.unfinishedItems = UnfinishedListItem.all(in: engine, selection: selection)
     }
 
     mutating func build() -> ConcealmentPlan {
         walkSyntax()
-        emitUnfinishedItem()
+        unfinishedItems.forEach { emitUnfinishedItem($0) }
         return finalize()
     }
 
@@ -818,7 +816,8 @@ private struct PlanBuilder {
         guard let headingLevel = level else {
             return
         }
-        let isHeading = underlineNode.map { Int(ts_node_start_point($0).row) } != unfinishedItem?.line.rawValue
+        let underlineRow = underlineNode.map { Int(ts_node_start_point($0).row) }
+        let isHeading = !unfinishedItems.contains { $0.line.rawValue == underlineRow }
 
         if let paragraph = paragraphNode {
             if isHeading {
@@ -1129,7 +1128,7 @@ private struct PlanBuilder {
         }
 
         let line = DocumentLineIndex(ts_node_start_point(marker).row)
-        let depth = unfinishedItem?.depths[line] ?? listNestingDepth(for: node)
+        let depth = unfinishedItems.lazy.compactMap { $0.depths[line] }.first ?? listNestingDepth(for: node)
 
         let isMarkerRevealed: Bool
         var contentFloorByte = prefixEnd
@@ -1282,8 +1281,8 @@ private struct PlanBuilder {
         )
     }
 
-    private mutating func emitUnfinishedItem() {
-        guard let item = unfinishedItem, !listItems.contains(where: { $0.line == item.line }),
+    private mutating func emitUnfinishedItem(_ item: UnfinishedListItem) {
+        guard !listItems.contains(where: { $0.line == item.line }),
               mapper.intersectsViewport(startByte: item.prefixRange.lowerBound, endByte: item.prefixRange.upperBound),
               let marker = mapper.utf16Range(forByteStart: item.markerRange.lowerBound, end: item.markerRange.upperBound),
               let prefix = mapper.utf16Range(forByteStart: item.prefixRange.lowerBound, end: item.prefixRange.upperBound)

@@ -1,4 +1,4 @@
-/// The list item being started on the caret's line: a marker with no text after it yet.
+/// A list marker with no text after it yet, laid out as the list item it becomes.
 ///
 /// The grammar sees something else there until text follows. In `- a⏎  - ` the second dash underlines a
 /// heading, and a nested `*` or `1.` is more text of the item above. A marker that ends the file is an
@@ -14,18 +14,32 @@ struct UnfinishedListItem {
     /// UTF-8 ranges in the document.
     let markerRange: Range<Int>
     let prefixRange: Range<Int>
-    /// Nesting depth of this item, and of the items above it when the tree has lost theirs.
+    /// Nesting depth of this item and the ones above it, which an error in the tree can lose.
     let depths: [DocumentLineIndex: Int]
 
-    init?(engine: DualGrammarEngine, caret: UTF16CodeUnitOffset) {
-        guard let line = engine.bridge.lineIndex(for: caret),
+    /// The one on the caret's line, and the one that ends the file wherever the caret is.
+    static func all(in engine: DualGrammarEngine, selection: UTF16Range?) -> [UnfinishedListItem] {
+        var items: [UnfinishedListItem] = []
+        if let selection, selection.isEmpty, let item = UnfinishedListItem(engine: engine, at: selection.lowerBound) {
+            items.append(item)
+        }
+        if let end = UTF16CodeUnitOffset(exact: engine.bridge.utf16CodeUnitCount),
+           let item = UnfinishedListItem(engine: engine, at: end), item.line != items.first?.line
+        {
+            items.append(item)
+        }
+        return items
+    }
+
+    private init?(engine: DualGrammarEngine, at offset: UTF16CodeUnitOffset) {
+        guard let line = engine.bridge.lineIndex(for: offset),
               let lineRange = engine.bridge.lineUTF16Range(for: line),
               lineRange.length <= Self.maximumLineLength
         else {
             return nil
         }
         let source = MarkdownSource(engine: engine)
-        let sourceLine = source.line(at: caret.rawValue)
+        let sourceLine = source.line(at: offset.rawValue)
         let prefix = MarkdownLinePrefix(sourceLine.units)
         guard let container = prefix.containers.last, prefix.isContentBlank,
               let item = MarkdownListItem(line: sourceLine, prefix: prefix),
