@@ -101,22 +101,28 @@ final class SaveTargetTests: FileLifecycleTestCase {
     }
 
     func testAnOwnVersionThatAnotherAppBroughtBackIsKept() async throws {
-        let desk = try makeDesk(notes)
-        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
-        desk.type("mine ")
-        desk.press("s")
-        try await waitForSaves(desk)
-        try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
-        desk.press("s")
-        try await waitForSaves(desk)
-        XCTAssertEqual(desk.text, "theirs\n", "nothing was typed, so the newer version is shown")
+        for reloadsBySaving in [true, false] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("mine ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
+            if reloadsBySaving {
+                desk.press("s")
+                try await waitForSaves(desk)
+            } else {
+                _ = try await desk.editor.reloadFromDisk()
+            }
+            XCTAssertEqual(desk.text, "theirs\n", "nothing was typed, so the newer version is shown")
 
-        try Data("mine # A\n".utf8).write(to: desk.url("notes/a.md"))
-        desk.type("new ")
-        desk.press("s")
-        try await waitForSaves(desk)
-        XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
-        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+            try Data("mine # A\n".utf8).write(to: desk.url("notes/a.md"))
+            desk.type("new ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
+            XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        }
     }
 
     func testPressingSaveTwiceKeepsAVersionThatWasNeverShown() async throws {
