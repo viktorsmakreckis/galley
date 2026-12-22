@@ -78,6 +78,17 @@ enum SavePrompts {
             completion(nil)
             return
         }
+        let (panel, nameCompletion) = makeSavePanel(suggestion)
+        panel.beginSheetModal(for: window) { response in
+            withExtendedLifetime(nameCompletion) {
+                panel.orderOut(nil)
+                completion(response == .OK ? panel.url : nil)
+            }
+        }
+    }
+
+    /// The panel doesn't keep its delegate alive.
+    static func makeSavePanel(_ suggestion: SaveLocationSuggestion) -> (NSSavePanel, SaveNameCompletion) {
         let panel = NSSavePanel()
         panel.directoryURL = suggestion.folder
         panel.nameFieldStringValue = suggestion.fileName
@@ -87,12 +98,7 @@ enum SavePrompts {
         panel.allowsOtherFileTypes = true
         let nameCompletion = SaveNameCompletion(suggestedName: suggestion.fileName)
         panel.delegate = nameCompletion
-        panel.beginSheetModal(for: window) { response in
-            withExtendedLifetime(nameCompletion) {
-                panel.orderOut(nil)
-                completion(response == .OK ? panel.url : nil)
-            }
-        }
+        return (panel, nameCompletion)
     }
 
     /// Returns what closes the sheet, or `nil` when there is no room for one.
@@ -153,9 +159,10 @@ final class SaveNameCompletion: NSObject, NSOpenSavePanelDelegate {
     }
 
     func panel(_ sender: Any, userEnteredFilename fileName: String, confirmed: Bool) -> String? {
-        // “Release 1.2” and “Mr. Smith” have no extension.
+        // “Release 1.2”, “Draft 1.2b” and “Mr. Smith” have no extension, “x.7z” has one.
         let typed = (fileName as NSString).pathExtension
         let hasExtension = typed.first?.isLetter == true && !typed.contains(" ")
+            || typed.contains(where: \.isLetter) && UTType(filenameExtension: typed)?.isDeclared == true
         return fileExtension.isEmpty || hasExtension ? fileName : "\(fileName).\(fileExtension)"
     }
 }
