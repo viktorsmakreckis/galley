@@ -85,9 +85,13 @@ enum SavePrompts {
         panel.isExtensionHidden = false
         panel.allowedContentTypes = contentTypes(forSaving: suggestion.fileName)
         panel.allowsOtherFileTypes = true
+        let nameCompletion = SaveNameCompletion(suggestedName: suggestion.fileName)
+        panel.delegate = nameCompletion
         panel.beginSheetModal(for: window) { response in
-            panel.orderOut(nil)
-            completion(response == .OK ? panel.url : nil)
+            withExtendedLifetime(nameCompletion) {
+                panel.orderOut(nil)
+                completion(response == .OK ? panel.url : nil)
+            }
         }
     }
 
@@ -114,8 +118,8 @@ enum SavePrompts {
         return { window.endSheet(alert.window, returnCode: .abort) }
     }
 
-    /// The panel adds the first type's extension to a name without one. A file that has no extension
-    /// itself, such as `LICENSE`, keeps it that way.
+    /// What the panel saves without a question about the extension. For a file that has none, such as
+    /// `LICENSE`, that is everything.
     static func contentTypes(forSaving fileName: String) -> [UTType] {
         let fileExtension = (fileName as NSString).pathExtension
         guard !fileExtension.isEmpty, let type = UTType(filenameExtension: fileExtension) else {
@@ -136,5 +140,22 @@ enum SavePrompts {
             window.deminiaturize(nil)
         }
         return window
+    }
+}
+
+/// Gives a name without an extension the one of the suggested name. The panel promises that itself, but
+/// doesn't do it when the user has deleted the extension.
+final class SaveNameCompletion: NSObject, NSOpenSavePanelDelegate {
+    private let fileExtension: String
+
+    init(suggestedName: String) {
+        fileExtension = (suggestedName as NSString).pathExtension
+    }
+
+    func panel(_ sender: Any, userEnteredFilename fileName: String, confirmed: Bool) -> String? {
+        // “Release 1.2” and “Mr. Smith” have no extension.
+        let typed = (fileName as NSString).pathExtension
+        let hasExtension = typed.first?.isLetter == true && !typed.contains(" ")
+        return fileExtension.isEmpty || hasExtension ? fileName : "\(fileName).\(fileExtension)"
     }
 }
