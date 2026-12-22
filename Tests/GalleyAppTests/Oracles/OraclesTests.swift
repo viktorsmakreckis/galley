@@ -192,6 +192,7 @@ final class OraclesTests: XCTestCase {
             let saved = await oracleWaitUntil(timeout: 5.0) {
                 (try? OracleProcessRunner.inodeNumber(of: receipt.url)) != inodeBeforeSave
                     && !controller.isDocumentDirty
+                    && !ws1.isBeingSaved
             }
             XCTAssertTrue(saved, "\(receipt.fileName): atomic Cmd+S save did not complete")
 
@@ -233,6 +234,7 @@ final class OraclesTests: XCTestCase {
             let saved = await oracleWaitUntil(timeout: 5.0) {
                 !controller.isDocumentDirty
                     && (try? OracleProcessRunner.inodeNumber(of: receipt.url)) != inodeBefore
+                    && !ws1.isBeingSaved
             }
             XCTAssertTrue(saved, "\(receipt.fileName): 1-char edit save did not complete")
 
