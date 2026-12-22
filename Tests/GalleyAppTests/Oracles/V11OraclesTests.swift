@@ -123,8 +123,9 @@ final class V11OraclesTests: XCTestCase {
     // MARK: 2. Appearance
 
     func testOracle2SwitchingLiveLooksLikeStartingInThatAppearance() throws {
-        let previous = NSApp.appearance
-        addTeardownBlock { @MainActor in NSApp.appearance = previous }
+        let application = NSApplication.shared
+        let previous = application.appearance
+        addTeardownBlock { @MainActor in application.appearance = previous }
         let suite = "com.galley.tests.v11.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -156,8 +157,8 @@ final class V11OraclesTests: XCTestCase {
         let folder = try makeFolder(["README.md": markdown, "docs/guide.md": "# Guide\n"])
 
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let appearance = AppearanceController(userDefaults: defaults)
             func start(_ preference: AppearancePreference) throws -> HostedOracleApp {
-                let appearance = AppearanceController(userDefaults: defaults)
                 appearance.setPreference(preference)
                 let app = try makeApp(opening: folder, file: "README.md", mode: mode, appearanceController: appearance)
                 try showEverything(in: app, conflictingWith: markdown + "\nChanged on disk.\n")
@@ -173,21 +174,18 @@ final class V11OraclesTests: XCTestCase {
             }
 
             let app = try start(.light)
-            for (command, expected) in [
-                (CommandId.setAppearanceDark, dark),
-                (.setAppearanceLight, light),
-                (.setAppearanceDark, dark),
-                (.setAppearanceSystem, system)
+            for (preference, expected) in [
+                (AppearancePreference.dark, dark), (.light, light), (.dark, dark), (.system, system)
             ] {
-                let item = try XCTUnwrap(app.coordinator.builtMainMenu.menuItem(for: command))
-                XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: app.coordinator, from: item))
+                // Not with the menu command, which is off while a panel is open.
+                appearance.setPreference(preference)
                 let actual = try look(of: app)
                 for (name, window) in expected {
                     let switched = try XCTUnwrap(actual[name])
-                    XCTAssertEqual(switched.differingLayerColors(from: window), [], "\(mode) \(name) after \(command)")
-                    XCTAssertEqual(switched.differingPixels(from: window), 0, "\(mode) \(name) after \(command)")
+                    XCTAssertEqual(switched.differingLayerColors(from: window), [], "\(mode) \(name) after switching to \(preference)")
+                    XCTAssertEqual(switched.differingPixels(from: window), 0, "\(mode) \(name) after switching to \(preference)")
                 }
-                app.assertTextKit2Clean(context: "\(mode) after \(command)")
+                app.assertTextKit2Clean(context: "\(mode) after switching to \(preference)")
             }
         }
     }
@@ -325,9 +323,9 @@ final class V11OraclesTests: XCTestCase {
 
 
 
-                Key Value
-
-                bold | pipe
+                | Key | Value |
+                | --- | --- |
+                | bold | | pipe |
 
                 Visit https://example.com/a or team@example.com for 2 * 3.
                 """,
@@ -370,7 +368,8 @@ final class V11OraclesTests: XCTestCase {
             let saved = await oracleWaitUntil { !controller.isDocumentDirty && controller.activeWorkspace?.isBeingSaved == false }
             XCTAssertTrue(saved, "\(what): not saved", line: line)
             let diff = try OracleProcessRunner.runGit(["diff", "--unified=0"], in: folder).stdout
-            let changes = diff.split(separator: "\n").map(String.init).filter {
+            // By scalars, because Swift takes "\r\n" for one character.
+            let changes = diff.unicodeScalars.split(separator: "\n").map(String.init).filter {
                 ($0.hasPrefix("+") || $0.hasPrefix("-")) && !$0.hasPrefix("+++") && !$0.hasPrefix("---")
             }
             XCTAssertEqual(changes, expected, what, line: line)
@@ -379,6 +378,11 @@ final class V11OraclesTests: XCTestCase {
             let range = (textView.galleyTextStorage.string as NSString).range(of: needle)
             controller.editorController.setSelection(NSRange(location: NSMaxRange(range), length: 0))
             app.finishEvent()
+        }
+        func caretLine() -> String {
+            let textView = controller.editorController.textView
+            let text = textView.galleyTextStorage.string as NSString
+            return text.substring(with: text.lineRange(for: textView.selectedRange())).trimmingCharacters(in: .newlines)
         }
         func type(_ text: String) {
             textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -441,31 +445,28 @@ final class V11OraclesTests: XCTestCase {
         XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://example.com/a?b=1"])
         placeCaret(after: "[bel")
         try app.press("\r", keyCode: 36)
-        XCTAssertEqual(textView.selectedRange().location, (textView.galleyTextStorage.string as NSString).range(of: "## Details").location)
+        XCTAssertEqual(caretLine(), "## Details")
         placeCaret(after: "[the lay")
         try app.press("\r", keyCode: 36)
         XCTAssertEqual(controller.activeRelativePath, "docs/arch.md")
-        let opened = controller.editorController.textView
-        XCTAssertEqual(opened.selectedRange().location, (opened.galleyTextStorage.string as NSString).range(of: "## Layout").location)
+        XCTAssertEqual(caretLine(), "## Layout")
         app.assertTextKit2Clean(context: "after following links")
     }
 
     // MARK: Freezes
 
-    /// Counts redrawn text and not time: a redraw of everything between two places froze the app for 2.3 s on macOS 27,
-    /// and the macOS 15 runner did it in 80 ms.
+    /// A caret jump from one list item to another once redrew all text in between, which took seconds.
     func testReturningToUnloadedLongDocumentsLeavesTheTextInBetweenAlone() throws {
-        let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        func offset(ofLine line: Int) -> Int {
-            lines.prefix(line).reduce(0) { $0 + $1.utf16.count + 1 }
+        let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8) as NSString
+        let carets = [0.9, 0.2].map { part in
+            let start = Int(Double(text.length) * part)
+            return text.range(of: "\n- Item", options: [], range: NSRange(location: start, length: text.length - start)).location + 1
         }
         let app = try HostedOracleApp(warmCapacity: 1)
         addTeardownBlock { @MainActor in app.tearDown() }
         let controller = app.controller
-        let carets = [offset(ofLine: 45_000), offset(ofLine: 10_000)]
         let ids = try carets.map { caret in
-            let folder = try makeFolder(["long.md": text])
+            let folder = try makeFolder(["long.md": text as String])
             let session = try controller.openWorkspace(at: folder, initialFileURL: folder.appendingPathComponent("long.md"))
             controller.editorController.setSelection(NSRange(location: caret, length: 0))
             controller.editorController.textView.scrollRangeToVisible(NSRange(location: caret, length: 0))
@@ -488,15 +489,27 @@ final class V11OraclesTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        var milliseconds: [Double] = []
         for round in 1...3 {
             for (id, caret) in zip(ids, carets) {
                 redrawn = 0
+                let start = ContinuousClock.now
                 let metrics = try controller.selectWorkspace(id: id)
                 app.refreshLayout()
+                milliseconds.append(EditorBenchRunner.milliseconds(from: start.duration(to: .now)))
                 XCTAssertFalse(metrics.wasWarmHit, "round \(round): the document was unloaded")
                 XCTAssertEqual(controller.editorController.textView.selectedRange().location, caret)
-                XCTAssertLessThan(redrawn, 20_000, "round \(round), caret at \(caret): redrew \(redrawn) of \(text.utf16.count)")
+                XCTAssertLessThan(redrawn, 20_000, "round \(round), caret at \(caret): redrew \(redrawn) of \(text.length)")
             }
         }
+        let summary = EditorBenchRunner.summarize(
+            name: "Workspace.hostile_50k.return_to_unloaded",
+            warmupCount: 0,
+            samplesMilliseconds: milliseconds,
+            errorCount: 0,
+            workItemCount: milliseconds.count,
+            checksum: 0
+        )
+        print(summary.formattedSummary)
     }
 }

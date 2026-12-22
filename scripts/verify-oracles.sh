@@ -653,9 +653,11 @@ SINGLE_ACTION_BENCHMARKS = [
     "QuickSwitcherPanel.updateQuery(80q x 35k)",
     "Workspace.hostile_50k.6_warm.per_switch",
     "Workspace.hostile_50k.10_evictions.rehydration",
+    "Workspace.hostile_50k.return_to_unloaded",
 ]
+v11_benches = parse_bench_lines(steps["v11_tests"]["log"])
 freeze_benches = {
-    name: {**o3_benches, **o5_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
+    name: {**o3_benches, **o5_benches, **v11_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
 }
 freeze_pass = all(value is not None and value <= FREEZE_LIMIT_MS for value in freeze_benches.values())
 
