@@ -284,11 +284,15 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
 
         if decoration.hangingMarker != nil {
+            // The box around a match in the marker of a code fence reaches below that short line. AppKit may ask
+            // for the bounds before there are matches, so they always leave room for it.
+            let font = decoration.theme.languageBadgeFont
+            let boxMaxY = baselineYForFirstLine(at: .zero, fallbackAscender: font.ascender) - font.descender + 1
             let gutterRect = CGRect(
                 x: columnOffsetX - decoration.theme.leftGutterWidth,
                 y: bounds.minY,
                 width: decoration.theme.leftGutterWidth,
-                height: height
+                height: max(height, boxMaxY - bounds.minY)
             )
             bounds = bounds.union(gutterRect)
         }
@@ -338,6 +342,12 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
         case .none:
             break
+        }
+
+        if let layoutDelegate, MainActor.assumeIsolated({ !layoutDelegate.matchHighlights.ranges.isEmpty }) {
+            bounds = bounds.union(
+                CGRect(x: -2, y: 0, width: MatchHighlightStyle.lineBreakWidth + 4, height: layoutFragmentFrame.height)
+            )
         }
 
         switch decoration.listOrnament {
@@ -390,25 +400,10 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             if row.isActive {
                 super.draw(at: renderingOrigin, in: context)
             }
-
             if let marker = decoration.hangingMarker {
-                if row.isActive {
-                    drawHangingMarker(marker, at: renderingOrigin, in: context)
-                } else if row.kind != .delimiter {
-                    let padY = row.kind == .header
-                        ? decoration.theme.tableHeaderVerticalPadding
-                        : decoration.theme.tableCellVerticalPadding
-                    let font = row.kind == .header
-                        ? decoration.theme.tableHeaderFont
-                        : decoration.theme.tableBodyFont
-                    drawHangingMarker(
-                        marker,
-                        at: renderingOrigin,
-                        overrideBaselineY: cardRect.minY + padY + font.ascender,
-                        in: context
-                    )
-                }
+                drawHangingMarker(marker, at: renderingOrigin, in: context)
             }
+            drawMatchHighlights(at: renderingOrigin, in: context)
 
             if let delegate = layoutDelegate {
                 MainActor.assumeIsolated {
@@ -428,12 +423,13 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
         super.draw(at: renderingOrigin, in: context)
 
-        if let ornament = decoration.listOrnament {
-            drawListOrnament(ornament, at: renderingOrigin, in: context)
-        }
-
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
+        }
+        drawMatchHighlights(at: renderingOrigin, in: context)
+
+        if let ornament = decoration.listOrnament {
+            drawListOrnament(ornament, at: renderingOrigin, in: context)
         }
 
         if let delegate = layoutDelegate {
@@ -441,6 +437,195 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 delegate.recordFragmentDraw()
             }
         }
+    }
+
+    private func drawMatchHighlights(at origin: CGPoint, in context: CGContext) {
+        guard let layoutDelegate, let drawn = drawnText(at: origin, in: context) else {
+            return
+        }
+        let highlights = MainActor.assumeIsolated { layoutDelegate.matchHighlights }
+        for index in highlights.indices(touching: drawn) {
+            let match = highlights.ranges[index].lowerBound.rawValue..<highlights.ranges[index].upperBound.rawValue
+            guard match.isEmpty || match.overlaps(drawn) else {
+                continue
+            }
+            let isCurrent = index == highlights.currentIndex
+            var boxes = boxes(ofText: match, at: origin) + boxes(ofHangingMarkerIn: match, at: origin)
+            if boxes.isEmpty, isCurrent, drawn.contains(match.lowerBound) {
+                boxes = self.boxes(ofText: match.lowerBound..<match.lowerBound, at: origin)
+                if boxes.isEmpty, case .pipeTable(let row) = decoration.blockSurface {
+                    let width = MatchHighlightStyle.lineBreakWidth
+                    let card = pipeTableCardRect(for: row, at: origin)
+                    boxes = [CGRect(x: card.maxX - width, y: card.minY, width: width, height: card.height)]
+                }
+            }
+            if isCurrent {
+                MatchHighlightStyle.drawCurrentMatch(boxes, in: context) { color in
+                    drawText(color: color, at: origin, in: context)
+                }
+            } else {
+                MatchHighlightStyle.draw(boxes, in: context)
+            }
+        }
+    }
+
+    private func drawText(color: NSColor, at origin: CGPoint, in context: CGContext) {
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
+            PipeTableLayoutEngine.drawText(
+                of: row, color: color, cardRect: pipeTableCardRect(for: row, at: origin), in: context, theme: decoration.theme
+            )
+        } else {
+            for line in drawnLines(at: origin, in: context) {
+                drawLine(line, color: color, at: origin, in: context)
+            }
+        }
+        if let marker = decoration.hangingMarker {
+            drawHangingMarker(marker, color: color, at: origin, in: context)
+        }
+    }
+
+    /// Uses Core Text, because TextKit can only draw a line with the colors it was laid out with.
+    private func drawLine(_ line: NSTextLineFragment, color: NSColor, at origin: CGPoint, in context: CGContext) {
+        let text = NSMutableAttributedString(
+            attributedString: line.attributedString.attributedSubstring(from: line.characterRange)
+        )
+        let wholeText = NSRange(location: 0, length: text.length)
+        text.addAttributes([.foregroundColor: color, .underlineColor: color], range: wholeText)
+        text.removeAttribute(.backgroundColor, range: wholeText)
+        var struckThrough: [(range: NSRange, xHeight: CGFloat)] = []
+        text.enumerateAttributes(in: wholeText) { attributes, range, _ in
+            if attributes[.strikethroughStyle] != nil, let font = attributes[.font] as? NSFont {
+                struckThrough.append((range, font.xHeight))
+            }
+        }
+        // Core Text draws this line too, but not on every version of macOS.
+        text.removeAttribute(.strikethroughStyle, range: wholeText)
+        // Tab stops are measured from the edge of the page, not from where the line starts.
+        let ctLine = CTTypesetterCreateLineWithOffset(
+            CTTypesetterCreateWithAttributedString(text),
+            CFRange(),
+            layoutFragmentFrame.minX + line.typographicBounds.minX
+        )
+        let baseline = CGPoint(
+            x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y
+        )
+        drawCTLine(ctLine, at: baseline, in: context)
+
+        context.setFillColor(color.cgColor)
+        for (range, xHeight) in struckThrough {
+            let start = CTLineGetOffsetForStringIndex(ctLine, range.location, nil)
+            let end = CTLineGetOffsetForStringIndex(ctLine, NSMaxRange(range), nil)
+            context.fill(CGRect(x: baseline.x + start, y: baseline.y - xHeight / 2 - 0.5, width: end - start, height: 1))
+        }
+    }
+
+    private func drawnLines(at origin: CGPoint, in context: CGContext) -> [NSTextLineFragment] {
+        let clip = context.boundingBoxOfClipPath
+        return textLineFragments.filter { line in
+            let minY = origin.y + line.typographicBounds.minY
+            return minY <= clip.maxY && minY + line.typographicBounds.height >= clip.minY
+        }
+    }
+
+    private func drawnText(at origin: CGPoint, in context: CGContext) -> Range<Int>? {
+        let lines = isRenderedTableRow ? textLineFragments : drawnLines(at: origin, in: context)
+        guard let first = lines.first, let last = lines.last else {
+            return nil
+        }
+        let start = Self.startOffset(of: textElement)
+        return start + first.characterRange.location..<start + NSMaxRange(last.characterRange)
+    }
+
+    private func boxes(ofHangingMarkerIn range: Range<Int>, at origin: CGPoint) -> [CGRect] {
+        guard let marker = decoration.hangingMarker,
+              range.overlaps(
+                marker.prefixRange.lowerBound.rawValue + offsetShift..<marker.prefixRange.upperBound.rawValue + offsetShift
+              ),
+              let (line, font, baseline) = layOutHangingMarker(marker, at: origin)
+        else {
+            return []
+        }
+        let length = marker.displayText.utf16.count
+        var visible = 0..<length
+        if marker.markerRange.length == length {
+            let start = marker.markerRange.lowerBound.rawValue + offsetShift
+            let matched = (range.lowerBound - start..<range.upperBound - start).clamped(to: visible)
+            visible = matched.isEmpty ? visible : matched
+        }
+        return [
+            MatchHighlightStyle.box(
+                minX: baseline.x + CTLineGetOffsetForStringIndex(line, visible.lowerBound, nil),
+                maxX: baseline.x + CTLineGetOffsetForStringIndex(line, visible.upperBound, nil),
+                baseline: baseline.y,
+                font: font
+            )
+        ]
+    }
+
+    func boxes(ofText range: Range<Int>, at origin: CGPoint) -> [CGRect] {
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
+            let decorated = (range.lowerBound - offsetShift)..<(range.upperBound - offsetShift)
+            return PipeTableLayoutEngine.boxes(
+                ofSource: decorated,
+                in: row,
+                cardRect: pipeTableCardRect(for: row, at: origin),
+                theme: decoration.theme
+            )
+        }
+
+        guard let text = (textElement as? NSTextParagraph)?.attributedString,
+              let paragraph = textElement?.elementRange,
+              let layoutManager = textLayoutManager,
+              let content = layoutManager.textContentManager
+        else {
+            return []
+        }
+        let start = Self.startOffset(of: textElement)
+        let lineEnd = text.length - (text.string.hasSuffix("\n") ? 1 : 0)
+        let lower = max(0, range.lowerBound - start)
+        // TextKit would stretch the line break to the edge of the page.
+        let upper = min(lineEnd, range.upperBound - start)
+        let includesLineBreak = lower <= lineEnd && range.upperBound - start > lineEnd
+        guard lower <= upper,
+              let lowerLocation = content.location(paragraph.location, offsetBy: lower),
+              let upperLocation = content.location(paragraph.location, offsetBy: upper),
+              let textRange = NSTextRange(location: lowerLocation, end: upperLocation)
+        else {
+            return []
+        }
+
+        var font: NSFont?
+        let fontRange = lower < upper ? NSRange(lower..<upper) : NSRange(location: 0, length: text.length)
+        text.enumerateAttribute(.font, in: fontRange) { candidate, _, _ in
+            if let candidate = candidate as? NSFont, candidate.pointSize > font?.pointSize ?? 0 {
+                font = candidate
+            }
+        }
+        guard let font else {
+            return []
+        }
+
+        var boxes: [CGRect] = []
+        let toDrawing = CGVector(dx: origin.x - layoutFragmentFrame.minX, dy: origin.y - layoutFragmentFrame.minY)
+        layoutManager.enumerateTextSegments(in: textRange, type: .highlight, options: [.rangeNotRequired]) {
+            _, segment, baseline, _ in
+            if segment.width >= 0.5 || lower == upper {
+                boxes.append(
+                    MatchHighlightStyle.box(
+                        minX: segment.minX + toDrawing.dx,
+                        maxX: segment.maxX + toDrawing.dx,
+                        baseline: segment.minY + baseline + toDrawing.dy,
+                        font: font
+                    )
+                )
+            }
+            return true
+        }
+        if includesLineBreak, !boxes.isEmpty {
+            boxes[boxes.count - 1].size.width += MatchHighlightStyle.lineBreakWidth
+        }
+        return boxes
     }
 
     private func pipeTableCardRect(
@@ -896,16 +1081,27 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
     private func drawHangingMarker(
         _ marker: HangingMarginMarker,
+        color: NSColor? = nil,
         at origin: CGPoint,
-        overrideBaselineY: CGFloat? = nil,
         in context: CGContext
     ) {
-        guard !marker.displayText.isEmpty else {
+        guard let layout = layOutHangingMarker(marker, color: color, at: origin) else {
             return
+        }
+        drawCTLine(layout.line, at: layout.baseline, in: context)
+    }
+
+    private func layOutHangingMarker(
+        _ marker: HangingMarginMarker,
+        color: NSColor? = nil,
+        at origin: CGPoint
+    ) -> (line: CTLine, font: NSFont, baseline: CGPoint)? {
+        guard !marker.displayText.isEmpty else {
+            return nil
         }
         let theme = decoration.theme
         let columnOriginX = origin.x - layoutFragmentFrame.origin.x
-        let ink = decoration.isActiveLine ? theme.gutterMarkerActiveColor : theme.gutterMarkerColor
+        let ink = color ?? (decoration.isActiveLine ? theme.gutterMarkerActiveColor : theme.gutterMarkerColor)
 
         let preferredFont: NSFont
         switch marker.kind {
@@ -941,9 +1137,19 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             markerWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
         }
 
+        let baselineY: CGFloat
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
+            guard row.kind != .delimiter else {
+                return nil
+            }
+            let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+            let font = row.kind == .header ? theme.tableHeaderFont : theme.tableBodyFont
+            baselineY = pipeTableCardRect(for: row, at: origin).minY + padY + font.ascender
+        } else {
+            baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
+        }
         let drawX = columnOriginX - theme.gutterMarkerGap - markerWidth
-        let baselineY = overrideBaselineY ?? baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
-        drawCTLine(ctLine, at: CGPoint(x: drawX, y: baselineY), in: context)
+        return (ctLine, markerFont, CGPoint(x: drawX, y: baselineY))
     }
 
     private func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
@@ -1011,6 +1217,7 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
     private let liveFragments = NSHashTable<GalleyLayoutFragment>.weakObjects()
     public private(set) var drawnFragmentCount: Int = 0
     internal var onDidDrawFragment: (() -> Void)?
+    var matchHighlights = MatchHighlights.none
 
     public init(documentState: EditorDocumentState) {
         self.documentState = documentState

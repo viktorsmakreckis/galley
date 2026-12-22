@@ -154,28 +154,37 @@ final class EditorHarness {
         layout()
     }
 
-    enum Key: String {
-        case enter = "\r"
-        case tab = "\t"
-        case backtab = "\u{19}"
+    enum Key {
+        case enter
+        case shiftEnter
+        case tab
+        case backtab
+        case escape
     }
 
-    /// Sends a real key press through the window, so it reaches the text view by way of its input context.
+    /// Sends a real key press through the window, so it reaches the focused view by way of its input context.
+    /// It goes through the queue first, because that is what sets `NSApp.currentEvent`.
     func press(_ key: Key) {
-        window.sendEvent(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: key == .backtab ? .shift : [],
-                timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: key.rawValue,
-                charactersIgnoringModifiers: key.rawValue,
-                isARepeat: false,
-                keyCode: key == .enter ? 36 : 48
-            )!
-        )
+        let (characters, keyCode): (String, UInt16) = switch key {
+        case .enter, .shiftEnter: ("\r", 36)
+        case .tab: ("\t", 48)
+        case .backtab: ("\u{19}", 48)
+        case .escape: ("\u{1B}", 53)
+        }
+        let event = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: key == .backtab || key == .shiftEnter ? .shift : [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+        NSApp.postEvent(event, atStart: true)
+        window.sendEvent(NSApp.nextEvent(matching: .keyDown, until: nil, inMode: .default, dequeue: true)!)
         finishEvent()
         layout()
     }

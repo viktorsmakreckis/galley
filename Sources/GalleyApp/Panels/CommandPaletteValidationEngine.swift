@@ -622,6 +622,14 @@ public final class CommandPaletteValidationEngine {
             return "Search and run commands"
         case .followLink:
             return "Open the link at the caret"
+        case .findInDocument:
+            return "Search this document"
+        case .findAndReplaceInDocument:
+            return "Search this document and replace matches"
+        case .findNextMatch:
+            return "Select the next match"
+        case .findPreviousMatch:
+            return "Select the previous match"
         case .newFile:
             return "Start an untitled Markdown document"
         case .saveDocument:

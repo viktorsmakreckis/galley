@@ -264,6 +264,10 @@ final class CommandsTests: XCTestCase {
             (.openQuickSwitcher, "Quick Switcher", .navigation, "Cmd+T"),
             (.openCommandPalette, "Command Palette", .navigation, "Cmd+Shift+P"),
             (.followLink, "Follow Link", .navigation, "Cmd+Return"),
+            (.findInDocument, "Find…", .navigation, "Cmd+F"),
+            (.findAndReplaceInDocument, "Find and Replace…", .navigation, "Cmd+Opt+F"),
+            (.findNextMatch, "Find Next", .navigation, "Cmd+G"),
+            (.findPreviousMatch, "Find Previous", .navigation, "Cmd+Shift+G"),
             (.newFile, "New File", .file, "Cmd+N"),
             (.saveDocument, "Save", .file, "Cmd+S"),
             (.saveDocumentAs, "Save As…", .file, "Cmd+Shift+S"),
@@ -408,6 +412,10 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(registry.isEnabled(.copyRenderedRichText, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.copyPathAndHeadingReference, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.followLink, in: activeDocMarkedIME))
+        for command in [CommandId.findInDocument, .findAndReplaceInDocument, .findNextMatch, .findPreviousMatch] {
+            XCTAssertFalse(registry.isEnabled(command, in: activeDocMarkedIME))
+            XCTAssertFalse(registry.isEnabled(command, in: noDocSingleWorkspace))
+        }
         for command in registry.allDescriptors.filter({ $0.category == .editing }).map(\.id) {
             XCTAssertFalse(registry.isEnabled(command, in: activeDocMarkedIME))
             XCTAssertFalse(registry.isEnabled(command, in: noDocSingleWorkspace))

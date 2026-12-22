@@ -111,6 +111,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorScrollView.conflictBannerView
     }
 
+    public private(set) lazy var find = FindController(editor: self, scrollView: editorScrollView)
+    private var scrollTask: Task<Void, Never>?
+
     public private(set) var syncPhase: EditorSyncPhase = .idle
     public private(set) var currentFileURL: URL?
     public private(set) var bufferSyncState: BufferSyncState?
@@ -140,7 +143,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     )
 
     private var undoCleanTracker = UndoCleanTracker()
-    private var editRevision: UInt64 = 0
+    private(set) var editRevision: UInt64 = 0
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
 
@@ -311,6 +314,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         dismissConflictDiffSheet()
         setConflictBannerState(.hidden)
         undoCleanTracker.resetToClean()
+        find.reset()
 
         replaceEditorContents(text: text, metadata: metadata, stabilize: stabilize)
         updateWindowDirtyAppearance()
@@ -648,6 +652,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         syncPhase = .idle
 
         restoreScrollYAfterFullReplacement(savedScrollY)
+        find.documentWasReplaced()
 
         let cleanState: BufferSyncState = .clean(
             inode: snapshot.identity.inode,
@@ -787,9 +792,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         syncPhase = .idle
 
+        scrollTask?.cancel()
+        scrollTask = nil
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         layoutVisibleViewport()
+        find.documentWasReplaced()
     }
 
     private func startWatchingInBackground(rootURL: URL, fileURL: URL) {
@@ -1192,25 +1200,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let t0 = ContinuousClock.now
         let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
         textView.insertionPointColor = theme.insertionPointColor
-        textView.selectedTextAttributes = [
-            .backgroundColor: theme.selectionBackgroundColor
-        ]
+        textView.applySelectionColor()
         let t1 = ContinuousClock.now
         timings.applyThemeMs = ms(t0.duration(to: t1))
 
-        Self.markSubviewsNeedsDisplay(in: textView)
-        textView.setNeedsDisplay(textView.visibleRect)
+        textView.redrawVisibleText()
         let t2 = ContinuousClock.now
         timings.markDisplayMs = ms(t1.duration(to: t2))
 
         lastAppearanceRefreshTimings = timings
-    }
-
-    private static func markSubviewsNeedsDisplay(in view: NSView) {
-        for subview in view.subviews {
-            subview.needsDisplay = true
-            markSubviewsNeedsDisplay(in: subview)
-        }
     }
 
     public func setChromeMode(_ mode: EditorChromeMode) {
@@ -1309,6 +1307,30 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
     }
 
+    /// Returns `false` and changes nothing when the text is not the one the edit was computed for. The lengths
+    /// differ while the document is unloaded, because the storage is empty then.
+    func applySearchEdit(
+        _ edit: DocumentSearchEdit,
+        computedFor revision: UInt64,
+        actionName: String,
+        selection: NSRange
+    ) -> Bool {
+        guard revision == editRevision,
+              textView.galleyTextStorage.length == documentState.engine.bridge.utf16CodeUnitCount
+        else {
+            return false
+        }
+        perform(
+            UndoableEdit(
+                range: edit.range.nsRange,
+                text: edit.replacement,
+                selection: (before: textView.selectedRange(), after: selection),
+                actionName: actionName
+            )
+        )
+        return true
+    }
+
     private struct UndoableEdit {
         let range: NSRange
         let text: String
@@ -1367,6 +1389,130 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         // A line that was just edited has its old height until it is laid out.
         layoutVisibleViewport()
         textView.scrollRangeToVisible(range)
+    }
+
+    /// A paragraph and how far below the top edge of the scroll view it starts. A scroll offset would not find
+    /// the same text again, because TextKit corrects its estimate of the height above while it lays text out.
+    struct ReadingPosition {
+        fileprivate let paragraph: Int
+        fileprivate let y: CGFloat
+    }
+
+    var readingPosition: ReadingPosition? {
+        let storage = textView.galleyContentStorage
+        let clipView = scrollView.contentView
+        let top = CGPoint(x: 0, y: max(0, clipView.bounds.minY - textView.textContainerOrigin.y))
+        guard clipView.bounds.minY > 0,
+              let fragment = textView.galleyTextLayoutManager.textLayoutFragment(for: top)
+        else {
+            return nil
+        }
+        return ReadingPosition(
+            paragraph: storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location),
+            y: screenY(of: fragment)
+        )
+    }
+
+    func restore(_ position: ReadingPosition?) {
+        scrollTask?.cancel()
+        scrollTask = nil
+        guard let position else {
+            restoreScrollY(0)
+            return
+        }
+        for _ in 0..<3 {
+            guard let paragraph = makeTextRange(for: NSRange(location: position.paragraph, length: 1)) else {
+                return
+            }
+            textView.galleyTextLayoutManager.ensureLayout(for: paragraph)
+            guard let fragment = textView.galleyTextLayoutManager.textLayoutFragment(for: paragraph.location),
+                  abs(screenY(of: fragment) - position.y) > 0.01
+            else {
+                return
+            }
+            let clipView = scrollView.contentView
+            let maxScrollY = max(0, textView.frame.height - clipView.bounds.height)
+            restoreScrollY(min(max(0, clipView.bounds.minY + screenY(of: fragment) - position.y), maxScrollY))
+            layoutVisibleViewport()
+        }
+    }
+
+    private func screenY(of fragment: NSTextLayoutFragment) -> CGFloat {
+        let clipView = scrollView.contentView
+        return fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y - clipView.bounds.minY + clipView.frame.minY
+    }
+
+    func keepingTextInPlace(_ change: () -> Void) {
+        keepingText(at: readingPosition, change)
+    }
+
+    func keepingText(at position: ReadingPosition?, _ change: () -> Void) {
+        change()
+        scrollView.tile()
+        restore(position)
+    }
+
+    func reveal(_ range: NSRange) {
+        let isOnTheWay = scrollTask != nil
+        scrollTask?.cancel()
+        scrollTask = nil
+        let clipView = scrollView.contentView
+        let height = clipView.bounds.height
+        let comfortable = clipView.bounds.insetBy(dx: 0, dy: min(8, height / 4))
+        guard let line = selectionFrames(for: range).first,
+              isOnTheWay || line.minY < comfortable.minY || line.maxY > comfortable.maxY
+        else {
+            return
+        }
+
+        for _ in 0..<3 {
+            guard let target = scrollY(centering: range), abs(target - clipView.bounds.minY) > height / 2 else {
+                break
+            }
+            restoreScrollY(target + (target > clipView.bounds.minY ? -1 : 1) * height / 3)
+            layoutVisibleViewport()
+        }
+        guard let target = scrollY(centering: range) else {
+            return
+        }
+        guard scrollView.window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            center(range)
+            return
+        }
+        let duration: Duration = .milliseconds(180)
+        let distance = clipView.bounds.minY - target
+        let start = ContinuousClock.now
+        scrollTask = Task { [weak self] in
+            // The target is looked up again for every step, because the text can move while TextKit lays it out.
+            while !Task.isCancelled, let self {
+                let remaining = 1 - start.duration(to: .now) / duration
+                guard remaining > 0, let target = scrollY(centering: range) else {
+                    center(range)
+                    scrollTask = nil
+                    return
+                }
+                restoreScrollY(target + distance * pow(remaining, 3))
+                layoutVisibleViewport()
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
+    }
+
+    private func center(_ range: NSRange) {
+        for _ in 0..<3 {
+            guard let target = scrollY(centering: range), abs(target - scrollView.contentView.bounds.minY) > 0.5 else {
+                return
+            }
+            restoreScrollY(target)
+            layoutVisibleViewport()
+        }
+    }
+
+    private func scrollY(centering range: NSRange) -> CGFloat? {
+        let height = scrollView.contentView.bounds.height
+        return selectionFrames(for: range).first.map {
+            min(max(0, $0.midY - height / 2), max(0, textView.frame.height - height))
+        }
     }
 
     public func layoutVisibleViewport() {
@@ -1620,6 +1766,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
 
+        find.textDidChange(in: oldNSRange, delta: delta)
         shiftPendingDirtyRanges(past: oldNSRange, delta: delta, newTotalLength: textStorage.length)
 
         let backing = textStorage.string as NSString
@@ -1848,6 +1995,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func applySelectionConcealmentUpdate(_ clampedRange: NSRange) {
+        find.selectionDidChange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
         let utf16Selection = UTF16Range(nsRange: clampedRange)
         let dirtyRanges = documentState.updateSelection(utf16Selection)

@@ -267,14 +267,36 @@ final class EditorPerfTests: XCTestCase {
             return Int(ceil(controller.scrollView.contentSize.height / lineHeight))
         }
 
+        func highlightCommonLetter() {
+            controller.find.open()
+            controller.find.bar.query = "e"
+            controller.find.findBarQueryDidChange(controller.find.bar)
+            window.makeFirstResponder(controller.textView)
+            scrollToLine25000AndWarmViewport()
+            let count = controller.layoutManagerDelegate.matchHighlights.ranges.count
+            XCTAssertGreaterThan(count, 200_000)
+            print("Find bar open on \(count) matches")
+        }
+
         func tearDown() {
             window.contentView = nil
             window.orderOut(nil)
             window.close()
+            // Core Animation frees the layers of a closed window about half a second later, which would show up as one
+            // slow frame in the next test.
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
         }
     }
 
     func testHostile50kLine25000TypingPerformance() throws {
+        try measureTyping()
+    }
+
+    func testHostile50kLine25000TypingWithMatchHighlightsPerformance() throws {
+        try measureTyping(withMatchHighlights: true)
+    }
+
+    private func measureTyping(withMatchHighlights: Bool = false) throws {
         try XCTSkipUnless(
             EditorBenchRunner.isBenchmarkModeEnabled,
             "Set GALLEY_BENCH=1 to run Release TextKit 2 editor performance benchmarks"
@@ -282,6 +304,9 @@ final class EditorPerfTests: XCTestCase {
 
         let hosted = try HostedBenchEditor(chromeMode: .monospaceWriter)
         defer { hosted.tearDown() }
+        if withMatchHighlights {
+            hosted.highlightCommonLetter()
+        }
 
         let controller = hosted.controller
         let textView = controller.textView
@@ -554,6 +579,14 @@ final class EditorPerfTests: XCTestCase {
     }
 
     func testHostile50kViewportFragmentScopingAndScrollHitchPerformance() throws {
+        try measureScrolling()
+    }
+
+    func testHostile50kScrollWithMatchHighlightsPerformance() throws {
+        try measureScrolling(withMatchHighlights: true)
+    }
+
+    private func measureScrolling(withMatchHighlights: Bool = false) throws {
         try XCTSkipUnless(
             EditorBenchRunner.isBenchmarkModeEnabled,
             "Set GALLEY_BENCH=1 to run Release TextKit 2 editor performance benchmarks"
@@ -561,6 +594,9 @@ final class EditorPerfTests: XCTestCase {
 
         let hosted = try HostedBenchEditor(chromeMode: .monospaceWriter)
         defer { hosted.tearDown() }
+        if withMatchHighlights {
+            hosted.highlightCommonLetter()
+        }
 
         let controller = hosted.controller
         let window = hosted.window
@@ -693,5 +729,68 @@ final class EditorPerfTests: XCTestCase {
         XCTAssertEqual(controller.textView.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(controller.textView.unsupportedAttributeAddedCount, 0)
         XCTAssertTrue(controller.textView.hasEmptyRenderingAttributes())
+    }
+
+    func testHostile50kReplaceAllPerformance() throws {
+        try XCTSkipUnless(
+            EditorBenchRunner.isBenchmarkModeEnabled,
+            "Set GALLEY_BENCH=1 to run Release TextKit 2 editor performance benchmarks"
+        )
+        let hosted = try HostedBenchEditor(chromeMode: .monospaceWriter)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        let find = controller.find
+        find.open(showingReplace: true)
+
+        for (query, replacement) in [("with", "without"), ("e", "E")] {
+            find.bar.query = query
+            find.bar.replacementField.stringValue = replacement
+            find.bar.caseButton.state = .on
+            func refresh() {
+                find.findBarQueryDidChange(find.bar)
+                hosted.window.displayIfNeeded()
+                CATransaction.flush()
+            }
+            refresh()
+            let original = controller.textView.galleyTextStorage.string
+            let count = controller.layoutManagerDelegate.matchHighlights.ranges.count
+            func run(_ name: String, prepare: () -> Void, _ body: @escaping () -> Void) {
+                var samples: [Double] = []
+                for trial in 0..<6 {
+                    prepare()
+                    let start = ContinuousClock.now
+                    body()
+                    controller.layoutVisibleViewport()
+                    hosted.window.displayIfNeeded()
+                    CATransaction.flush()
+                    if trial > 0 {
+                        samples.append(EditorBenchRunner.milliseconds(from: start.duration(to: .now)))
+                    }
+                }
+                print(
+                    EditorBenchRunner.summarize(
+                        name: "Find.\(name).\(count)_matches",
+                        warmupCount: 1,
+                        samplesMilliseconds: samples,
+                        errorCount: 0,
+                        workItemCount: samples.count,
+                        checksum: 0
+                    ).formattedSummary
+                )
+            }
+            let undoManager = try XCTUnwrap(controller.undoManager(for: controller.textView))
+            func undoIfReplaced() {
+                if undoManager.canUndo {
+                    undoManager.undo()
+                }
+                refresh()
+            }
+            run("refresh", prepare: {}, refresh)
+            run("replaceAll", prepare: undoIfReplaced) { find.findBarReplaceAll(find.bar) }
+            XCTAssertNotEqual(controller.textView.galleyTextStorage.string, original)
+            undoIfReplaced()
+            run("undoReplaceAll", prepare: { find.findBarReplaceAll(find.bar) }) { undoManager.undo() }
+            XCTAssertEqual(controller.textView.galleyTextStorage.string, original)
+        }
     }
 }

@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
+    public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
 
@@ -21,47 +22,48 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         fatalError("init(coder:) is not supported")
     }
 
+    public var showsDocumentFindBar: Bool {
+        documentFindBar?.isHidden == false
+    }
+
+    func installFindBar(_ bar: FindBarView) {
+        documentFindBar = bar
+        bar.isHidden = true
+        addSubview(bar)
+    }
+
     public override func tile() {
         super.tile()
-        guard !conflictBannerView.isHidden else {
+        var top: CGFloat = 0
+        func place(_ view: NSView, height: CGFloat) {
+            let height = min(height, bounds.height - top)
+            view.frame = NSRect(
+                x: bounds.minX,
+                y: isFlipped ? bounds.minY + top : bounds.maxY - top - height,
+                width: bounds.width,
+                height: height
+            )
+            top += height
+        }
+        if let documentFindBar, showsDocumentFindBar {
+            let sharedMargin = conflictBannerView.isHidden ? 0 : FindBarView.outerInset
+            place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
+        }
+        if !conflictBannerView.isHidden {
+            place(conflictBannerView, height: ConflictBannerView.preferredHeight)
+        }
+        guard top > 0 else {
             return
         }
 
-        let bannerHeight = min(ConflictBannerView.preferredHeight, bounds.height)
-        var clipFrame = contentView.frame
-
-        if isFlipped {
-            conflictBannerView.frame = NSRect(
-                x: bounds.minX,
-                y: bounds.minY,
-                width: bounds.width,
-                height: bannerHeight
-            )
-            clipFrame.origin.y += bannerHeight
-            clipFrame.size.height = max(0, clipFrame.size.height - bannerHeight)
-            contentView.frame = clipFrame
-
-            if let scroller = verticalScroller, !scroller.isHidden {
-                var scrollerFrame = scroller.frame
-                scrollerFrame.origin.y += bannerHeight
-                scrollerFrame.size.height = max(0, scrollerFrame.size.height - bannerHeight)
-                scroller.frame = scrollerFrame
-            }
-        } else {
-            conflictBannerView.frame = NSRect(
-                x: bounds.minX,
-                y: bounds.maxY - bannerHeight,
-                width: bounds.width,
-                height: bannerHeight
-            )
-            clipFrame.size.height = max(0, clipFrame.size.height - bannerHeight)
-            contentView.frame = clipFrame
-
-            if let scroller = verticalScroller, !scroller.isHidden {
-                var scrollerFrame = scroller.frame
-                scrollerFrame.size.height = max(0, scrollerFrame.size.height - bannerHeight)
-                scroller.frame = scrollerFrame
-            }
+        // AppKit can tile again while it moves these views, so moving them down by `top` could move them twice.
+        let minY = isFlipped ? bounds.minY + top : bounds.minY
+        let maxY = isFlipped ? bounds.maxY : bounds.maxY - top
+        for view in [contentView, verticalScroller].compactMap({ $0 }) where !view.isHidden {
+            var frame = view.frame
+            frame.size.height = max(0, min(frame.maxY, maxY) - max(frame.minY, minY))
+            frame.origin.y = max(frame.minY, minY)
+            view.frame = frame
         }
     }
 
@@ -103,25 +105,24 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         return false
     }
 
+    private var visibleBars: [NSView] {
+        [documentFindBar, conflictBannerView].compactMap { $0 }.filter { !$0.isHidden }
+    }
+
     public override func accessibilityChildren() -> [Any]? {
-        var children = super.accessibilityChildren() ?? []
-        if !conflictBannerView.isHidden {
-            children.insert(conflictBannerView, at: 0)
-        }
-        return children
+        let children = super.accessibilityChildren() ?? []
+        return visibleBars + children
     }
 
     public nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
         nonisolated(unsafe) var bannerHit: Any?
         MainActor.assumeIsolated {
-            guard !conflictBannerView.isHidden, let window else {
+            guard let window else {
                 return
             }
             let windowPoint = window.convertPoint(fromScreen: point)
             let localPoint = convert(windowPoint, from: nil)
-            if conflictBannerView.frame.contains(localPoint) {
-                bannerHit = conflictBannerView.accessibilityHitTest(point)
-            }
+            bannerHit = visibleBars.first { $0.frame.contains(localPoint) }?.accessibilityHitTest(point)
         }
         return bannerHit ?? super.accessibilityHitTest(point)
     }

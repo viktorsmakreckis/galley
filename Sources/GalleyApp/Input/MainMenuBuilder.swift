@@ -182,6 +182,16 @@ public enum MainMenuBuilder {
             editMenu.addItem(selectAllItem)
             editMenu.addItem(.separator())
 
+            let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+            let findMenu = NSMenu(title: "Find")
+            findMenu.autoenablesItems = true
+            findMenu.addItem(makeCommandItem(.findInDocument))
+            findMenu.addItem(makeCommandItem(.findAndReplaceInDocument))
+            findMenu.addItem(makeCommandItem(.findNextMatch))
+            findMenu.addItem(makeCommandItem(.findPreviousMatch))
+            findItem.submenu = findMenu
+            editMenu.addItem(findItem)
+
             let formatItem = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
             let formatMenu = NSMenu(title: "Format")
             formatMenu.autoenablesItems = true

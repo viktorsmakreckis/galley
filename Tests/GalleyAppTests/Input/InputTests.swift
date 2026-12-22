@@ -15,6 +15,10 @@ private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
     @objc func openQuickSwitcher(_ sender: Any?) { invokedSelectors.append("openQuickSwitcher:") }
     @objc func openCommandPalette(_ sender: Any?) { invokedSelectors.append("openCommandPalette:") }
     @objc func followLink(_ sender: Any?) { invokedSelectors.append("followLink:") }
+    @objc func findInDocument(_ sender: Any?) { invokedSelectors.append("findInDocument:") }
+    @objc func findAndReplaceInDocument(_ sender: Any?) { invokedSelectors.append("findAndReplaceInDocument:") }
+    @objc func findNextMatch(_ sender: Any?) { invokedSelectors.append("findNextMatch:") }
+    @objc func findPreviousMatch(_ sender: Any?) { invokedSelectors.append("findPreviousMatch:") }
     @objc func saveDocument(_ sender: Any?) { invokedSelectors.append("saveDocument:") }
     @objc func copyMarkdown(_ sender: Any?) { invokedSelectors.append("copyMarkdown:") }
     @objc func copyRenderedRichText(_ sender: Any?) { invokedSelectors.append("copyRenderedRichText:") }
@@ -414,6 +418,10 @@ final class InputTests: XCTestCase {
         )
 
         let editMenu = try XCTUnwrap(built.mainMenu.items.first(where: { $0.submenu?.title == "Edit" })?.submenu)
+        let findMenu = try XCTUnwrap(editMenu.items.first(where: { $0.title == "Find" })?.submenu)
+        XCTAssertEqual(
+            findMenu.items.map(\.title), ["Find…", "Find and Replace…", "Find Next", "Find Previous"]
+        )
         let formatMenu = try XCTUnwrap(editMenu.items.first(where: { $0.title == "Format" })?.submenu)
         XCTAssertEqual(
             formatMenu.items.map(\.title),
@@ -530,6 +538,10 @@ final class InputTests: XCTestCase {
             (.openFolder, "O", "O", [.command, .shift], 31),
             (.closeWorkspace, "w", "w", [.command], 13),
             (.followLink, "\r", "\r", [.command], 36),
+            (.findInDocument, "f", "f", [.command], 3),
+            (.findAndReplaceInDocument, "ƒ", "f", [.command, .option], 3),
+            (.findNextMatch, "g", "g", [.command], 5),
+            (.findPreviousMatch, "G", "G", [.command, .shift], 5),
             (.toggleBold, "b", "b", [.command], 11),
             (.toggleItalic, "i", "i", [.command], 34),
             (.toggleStrikethrough, "X", "X", [.command, .shift], 7),
@@ -1008,6 +1020,175 @@ final class InputTests: XCTestCase {
             XCTAssertTrue(gate.responds(to: action), "\(command)")
             XCTAssertFalse(gate.validateUserInterfaceItem(NSMenuItem(title: "", action: action, keyEquivalent: "")), "\(command)")
         }
+    }
+
+    private static let findCommands: [CommandId] = [
+        .findInDocument, .findAndReplaceInDocument, .findNextMatch, .findPreviousMatch
+    ]
+
+    func testFindCommandsAreEnabledWhereverADocumentIsOnScreen() throws {
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        func assertEnabled(_ expected: Bool, _ state: String) {
+            for command in Self.findCommands {
+                XCTAssertEqual(coordinator.validateCommandViaResponderChain(command), expected, "\(command) \(state)")
+            }
+        }
+
+        assertEnabled(false, "without a document")
+        _ = controller.openScratchDocument(text: "word\n", title: "Word", chromeMode: .technicalIDE)
+        let editor = controller.editorController
+        window.makeFirstResponder(editor.textView)
+        assertEnabled(true, "in the editor")
+
+        editor.textView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        assertEnabled(false, "during composition")
+        coordinator.findInDocument(nil)
+        coordinator.findAndReplaceInDocument(nil)
+        coordinator.findNextMatch(nil)
+        coordinator.findPreviousMatch(nil)
+        XCTAssertFalse(editor.find.isOpen)
+        XCTAssertTrue(editor.textView.hasMarkedText())
+        editor.textView.unmarkText()
+
+        coordinator.findInDocument(nil)
+        XCTAssertFalse(window.firstResponder === editor.textView)
+        assertEnabled(true, "in the find field")
+        for command in Self.editingCommands {
+            XCTAssertFalse(coordinator.validateCommandViaResponderChain(command), "\(command) in the find field")
+        }
+
+        window.makeFirstResponder(controller.worktreeSidebarView.outlineView)
+        assertEnabled(true, "in the sidebar")
+        coordinator.focusContextOverride = .palette
+        assertEnabled(false, "behind a panel")
+    }
+
+    func testFindChordsWorkInTheEditorAndTheFieldAndYieldToTheUsersKeymap() throws {
+        func run(
+            _ registry: CommandRegistry,
+            _ body: (GalleyEditorController, NSWindow, (String, NSEvent.ModifierFlags) throws -> Void) throws -> Void
+        ) throws {
+            let (controller, coordinator) = try makeWindowAndCoordinator(
+                builtMenu: MainMenuBuilder.build(registry: registry),
+                initialMode: .technicalIDE
+            )
+            _ = controller.openScratchDocument(text: "word a\nword b\nword c\n", title: "Word", chromeMode: .technicalIDE)
+            let window = try XCTUnwrap(controller.window)
+            window.makeFirstResponder(controller.editorController.textView)
+            controller.editorController.setSelection(NSRange(location: 0, length: 4))
+            try body(controller.editorController, window) { characters, modifiers in
+                let event = try self.makeKeyEvent(
+                    characters: characters, modifiers: modifiers, windowNumber: window.windowNumber
+                )
+                XCTAssertTrue(coordinator.dispatchKeyEvent(event))
+            }
+        }
+
+        try run(.default) { editor, window, press in
+            let find = editor.find
+            try press("f", [.command])
+            XCTAssertTrue(find.isOpen)
+            XCTAssertFalse(find.bar.showsReplaceRow)
+            XCTAssertEqual(find.bar.query, "word")
+
+            for (chord, modifiers, location) in [
+                ("g", NSEvent.ModifierFlags.command, 7), ("G", [.command, .shift], 0), ("G", [.command, .shift], 14)
+            ] {
+                try press(chord, modifiers)
+                XCTAssertEqual(editor.textView.selectedRange().location, location, "from the field")
+            }
+            window.makeFirstResponder(editor.textView)
+            try press("g", [.command])
+            XCTAssertEqual(editor.textView.selectedRange().location, 0, "from the editor")
+            XCTAssertTrue(window.firstResponder === editor.textView)
+
+            try press("f", [.command, .option])
+            XCTAssertTrue(find.bar.showsReplaceRow)
+            find.close()
+            XCTAssertFalse(find.isOpen)
+            try press("g", [.command])
+            XCTAssertFalse(find.isOpen, "stepping does not need the bar")
+            XCTAssertEqual(editor.textView.selectedRange().location, 7)
+        }
+
+        let moved = try KeyChord.parse("Cmd+Opt+J").get()
+        try run(CommandRegistry.default.applying(overrides: [.findInDocument: moved]).registry) { editor, _, press in
+            try press("f", [.command])
+            XCTAssertFalse(editor.find.isOpen)
+            try press("j", [.command, .option])
+            XCTAssertTrue(editor.find.isOpen)
+        }
+    }
+
+    func testMenuCommandsInTheFindFieldActOnTheField() throws {
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        _ = controller.openScratchDocument(text: "word\n", title: "Word", chromeMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        let editor = controller.editorController
+        window.makeFirstResponder(editor.textView)
+        editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        RunLoop.current.run(until: Date())
+        coordinator.findInDocument(nil)
+
+        let bar = editor.find.bar
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertTrue(field.isDescendant(of: bar.queryField))
+        field.insertText("wor", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.current.run(until: Date())
+
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.copyMarkdown), "nothing is selected in the field")
+        field.selectAll(nil)
+        XCTAssertTrue(coordinator.validateCommandViaResponderChain(.copyMarkdown))
+
+        XCTAssertTrue(field.tryToPerform(NSSelectorFromString("undo:"), with: nil))
+        XCTAssertEqual(bar.query, "")
+        XCTAssertEqual(editor.textView.galleyTextStorage.string, "xword\n", "typing in the field goes first")
+        XCTAssertTrue(field.tryToPerform(NSSelectorFromString("undo:"), with: nil))
+        XCTAssertEqual(editor.textView.galleyTextStorage.string, "word\n")
+        XCTAssertTrue(field.tryToPerform(NSSelectorFromString("redo:"), with: nil))
+        XCTAssertEqual(bar.query, "wor")
+    }
+
+    func testEachWorkspaceKeepsItsOwnFindBar() throws {
+        let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+        let window = try XCTUnwrap(controller.window)
+        func search(for query: String) {
+            window.makeFirstResponder(controller.editorController.textView)
+            coordinator.findInDocument(nil)
+            (window.firstResponder as? NSTextView)?.insertText(query, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+
+        _ = controller.openScratchDocument(text: "one one\n", title: "First", chromeMode: .technicalIDE)
+        let first = controller.editorController
+        search(for: "one")
+        XCTAssertEqual(first.find.bar.status, .matches(current: 1, total: 2))
+
+        _ = controller.openScratchDocument(text: "one two\n", title: "Second", chromeMode: .technicalIDE)
+        let second = controller.editorController
+        XCTAssertFalse(first === second)
+        XCTAssertFalse(second.find.isOpen, "a new workspace starts without a bar")
+        XCTAssertTrue(second.layoutManagerDelegate.matchHighlights.ranges.isEmpty)
+        search(for: "two")
+        XCTAssertEqual(second.find.bar.status, .matches(current: 1, total: 1))
+
+        coordinator.selectWorkspace1(nil)
+        XCTAssertTrue(controller.editorController === first)
+        XCTAssertTrue(first.find.isOpen)
+        XCTAssertEqual(first.find.bar.query, "one")
+        XCTAssertEqual(first.layoutManagerDelegate.matchHighlights.ranges.count, 2)
+
+        coordinator.closeWorkspace(nil)
+        coordinator.closeWorkspace(nil)
+        _ = controller.openScratchDocument(text: "one\n", title: "Third", chromeMode: .technicalIDE)
+        let third = controller.editorController
+        XCTAssertFalse(third.find.isOpen, "nothing is left of a closed workspace")
+        XCTAssertEqual(third.find.bar.query, "")
+        XCTAssertTrue(third.layoutManagerDelegate.matchHighlights.ranges.isEmpty)
     }
 
     func testAllThreePasteboardWritersAndWorkspaceContextSwitching() throws {

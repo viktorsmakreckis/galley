@@ -29,6 +29,7 @@ public final class LineNumberGutterView: NSView {
 
         super.init(frame: frame)
 
+        clipsToBounds = true
         setAccessibilityElement(false)
         setAccessibilityIdentifier("galley.chrome.lineNumberGutter")
     }

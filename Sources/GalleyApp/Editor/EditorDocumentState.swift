@@ -334,11 +334,10 @@ public final class EditorDocumentState {
             )
         }
 
-        let viewportUTF8 = currentViewportUTF8Range(paddingBytes: replacement.utf8.count + 256)
         guard let editResult = engine.applyEdit(
             utf16Range: safeOldRange,
             replacement: replacement,
-            viewport: viewportUTF8
+            viewport: currentViewportUTF8Range()
         ) else {
             return []
         }
@@ -991,7 +990,7 @@ public final class EditorDocumentState {
         return UTF16Range(lowerBound: low, upperBound: high)
     }
 
-    private func currentViewportUTF8Range(paddingBytes: Int) -> UTF8ByteRange {
+    private func currentViewportUTF8Range() -> UTF8ByteRange {
         guard !engine.buffer.isEmpty else {
             return .zero
         }
@@ -1003,8 +1002,7 @@ public final class EditorDocumentState {
         else {
             return .zero
         }
-        let paddedEnd = UTF8ByteOffset(exact: highRange.upperBound.rawValue + max(0, paddingBytes)) ?? highRange.upperBound
-        return UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: paddedEnd) ?? lowRange
+        return UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: highRange.upperBound) ?? lowRange
     }
 
     private func hasHangingMarker(on line: DocumentLineIndex, in plan: ConcealmentPlan) -> Bool {

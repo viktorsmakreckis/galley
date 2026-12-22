@@ -416,9 +416,12 @@ internal final class ChromeRootView: NSView {
         let maxHeight = FloatingOutlinePopoverView.maxAllowedHeight(forViewportHeight: bounds.height)
         let height = floatingOutlinePopoverView.preferredHeight(maxHeight: maxHeight)
         let x = max(16, bounds.width - FloatingOutlinePopoverView.rightInset - width)
+        let scrollView = editorStageView.editorScrollView
+        let belowBars = convert(scrollView.contentView.frame, from: scrollView).minY
+        let lowest = bounds.height - FloatingOutlinePopoverView.rightInset - height
         let targetFrame = NSRect(
             x: x,
-            y: FloatingOutlinePopoverView.topInset,
+            y: max(FloatingOutlinePopoverView.topInset, min(belowBars, lowest)),
             width: width,
             height: height
         )
@@ -2006,6 +2009,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                     return
                 }
                 self.chromeRootView.syncLineNumberGutter()
+                self.chromeRootView.updateFloatingOutlineFrame()
             }
         }
 

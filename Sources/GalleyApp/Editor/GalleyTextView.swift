@@ -113,9 +113,7 @@ public final class GalleyTextView: NSTextView {
         backgroundColor = theme.canvasColor
         drawsBackground = true
         insertionPointColor = theme.insertionPointColor
-        selectedTextAttributes = [
-            .backgroundColor: theme.selectionBackgroundColor
-        ]
+        applySelectionColor()
         typingAttributes = theme.defaultTypingAttributes()
     }
 
@@ -127,6 +125,32 @@ public final class GalleyTextView: NSTextView {
         }
         lastAppliedEffectiveAppearanceName = resolvedName
         onEffectiveAppearanceDidChange?()
+    }
+
+    var showsSelectionAsMatch = false {
+        didSet {
+            if showsSelectionAsMatch != oldValue {
+                applySelectionColor()
+            }
+        }
+    }
+
+    func applySelectionColor() {
+        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
+        // Without a color nothing is drawn. AppKit turns a clear one gray while the text is not focused.
+        selectedTextAttributes = showsSelectionAsMatch ? [:] : [.backgroundColor: theme.selectionBackgroundColor]
+    }
+
+    /// Each paragraph draws into a view of its own, which only redraws when it is told to.
+    func redrawVisibleText() {
+        func markNeedsDisplay(_ view: NSView) {
+            for subview in view.subviews {
+                subview.needsDisplay = true
+                markNeedsDisplay(subview)
+            }
+        }
+        markNeedsDisplay(self)
+        setNeedsDisplay(visibleRect)
     }
 
     public func clearSelectionAnchor() {
