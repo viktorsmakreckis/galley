@@ -44,6 +44,8 @@ Galley defines these default shortcuts:
 | `Cmd+T` | Open Quick Switcher |
 | `Cmd+Shift+P` | Open Command Palette |
 | `Cmd+Return` | Follow the link at the caret |
+| `Cmd+Click` a link | Follow the link |
+| Click a task checkbox | Check or uncheck the task |
 | `Cmd+S` | Save active buffer |
 | `Cmd+C` | Copy raw Markdown source |
 | `Cmd+Shift+C` | Copy rendered rich text as HTML, RTF, and plain-text fallback |
