@@ -470,7 +470,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
     }
 
-    func testASaveThatFailsBehindAQuestionStopsTheQuit() async throws {
+    func testASaveThatFailsBehindAQuestionStopsThatQuitOnly() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         saveCopy(desk, to: "missing/copy.md")
@@ -482,6 +482,10 @@ final class SlowSaveTests: FileLifecycleTestCase {
         try await waitUntil { !desk.errors.isEmpty }
         answer?(.discard)
         XCTAssertEqual(desk.replies, [false], "the copy the user asked for doesn't exist")
+
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        answer?(.discard)
+        XCTAssertEqual(desk.replies, [false, true], "the user knows by now, so the next quit goes ahead")
     }
 
     func testTwoDocumentsHeadingForOneFileTakeTurns() async throws {
