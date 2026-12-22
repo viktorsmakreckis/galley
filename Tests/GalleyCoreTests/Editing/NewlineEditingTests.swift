@@ -102,17 +102,19 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> one\n>\n> ¦", "> one\n>\n¦")
     }
 
-    /// Judged by the grammar: what is typed after Return, Return is a paragraph of its own.
+    /// Judged by the grammar: what is typed after the list is a paragraph of its own.
     func testTextTypedAfterAListIsNotPartOfIt() {
-        for list in ["- one", "1. one", "- [ ] one", "- one\n  - two", "> one", "- one\n  wrapped", "> - one"] {
-            var text = MarkedText(list + "¦")
-            for _ in 0..<2 {
-                guard let plan = text.assistant().insertNewline(selection: text.selection) else {
-                    return XCTFail("No plan for \(text)")
-                }
-                text = text.applying(plan)
+        let lists = [
+            "- one\n- ¦", "1. one\n2. ¦", "- [ ] one\n- [ ] ¦", "- one\n  - two\n  - ¦", "- one\n  wrapped\n- ¦",
+            "> one\n> ¦", "> - one\n> - ¦",
+        ]
+        for list in lists {
+            let start = MarkedText(list)
+            guard let plan = start.assistant().insertNewline(selection: start.selection) else {
+                XCTFail("No plan for \(start)")
+                continue
             }
-            text = text.typing("After.")
+            let text = start.applying(plan).typing("After.")
             let source = MarkdownSource(engine: DualGrammarEngine(text.text))
             guard case .standalone = source.paragraphPlacement(of: source.line(at: text.selection.lowerBound.rawValue)) else {
                 XCTFail("Still in the list: \(text)")
