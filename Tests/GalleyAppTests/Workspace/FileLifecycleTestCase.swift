@@ -44,13 +44,15 @@ class FileLifecycleTestCase: XCTestCase {
             )
             coordinator = GalleyInputCoordinator(builtMainMenu: MainMenuBuilder.build(registry: .default))
             coordinator.attach(to: controller, installEventMonitor: false)
-            controller.onError = { [unowned self] in errors.append($0) }
-            controller.askAboutUnsavedChanges = { [unowned self] _, question, completion in
+            controller.onError = { [weak self] in self?.errors.append($0) }
+            controller.askAboutUnsavedChanges = { [weak self] _, question, completion in
+                guard let self else { return }
                 questions.append(question)
                 whileAsking?()
                 completion(answers.count > 1 ? answers.removeFirst() : answers[0])
             }
-            controller.askWhereToSave = { [unowned self] _, suggestion, completion in
+            controller.askWhereToSave = { [weak self] _, suggestion, completion in
+                guard let self else { return }
                 suggestions.append(suggestion)
                 completion(saveTo)
             }
@@ -88,7 +90,7 @@ class FileLifecycleTestCase: XCTestCase {
         }
 
         func quit() -> NSApplication.TerminateReply {
-            controller.prepareToQuit { [unowned self] in replies.append($0) }
+            controller.prepareToQuit { [weak self] in self?.replies.append($0) }
         }
 
         func close() {
