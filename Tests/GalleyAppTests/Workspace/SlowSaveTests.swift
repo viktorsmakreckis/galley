@@ -95,8 +95,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
         }
         XCTAssertEqual(desk.controller.workspaces.map(\.isWarm), [false, false, true, true])
         disk.letGo()
-        try await waitUntil { !session.isDirty }
-        try await giveWrongFollowUpsTime()
+        try await waitUntil { !session.hasUnfinishedWork }
         XCTAssertEqual(try desk.contents("notes/a.md"), "important # A\n")
 
         for key in ["1", "2"] {
@@ -118,8 +117,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         XCTAssertEqual(desk.controller.workspaces.map(\.isWarm), [true, true, true, true])
         disks.forEach { $0.letGo() }
-        try await waitUntil { !desk.controller.workspaces.contains(where: \.isDirty) }
-        try await giveWrongFollowUpsTime()
+        try await waitUntil { !desk.controller.workspaces.contains(where: \.hasUnfinishedWork) }
         XCTAssertEqual(try ["w1.md", "w2.md", "w3.md"].map(desk.contents), ["edit 1\n", "edit 2\n", "edit 3\n"])
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
         XCTAssertEqual(desk.controller.workspaces.map(\.isWarm), [false, false, false, false, true])
@@ -271,8 +269,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
 
         saveCopy(desk, to: "missing/copy.md")
         desk.press("w")
-        try await waitUntil { desk.errors.count == 2 }
-        try await giveWrongFollowUpsTime()
+        try await waitUntil { desk.errors.count == 2 && !desk.controller.fileLifecycle.isAsking }
         XCTAssertEqual(desk.openFiles, ["a.md"])
         XCTAssertTrue(desk.questions.isEmpty)
         desk.press("w")
