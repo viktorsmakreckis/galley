@@ -122,10 +122,12 @@ final class MarkdownEditingEditorTests: XCTestCase {
             ([CommandId.toggleBold, "so", CommandId.toggleBold, CommandId.toggleBold, "lid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
             ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleItalic, " b", CommandId.toggleBold, " c"], "***a* b** c¦"),
             ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleBold, " b", CommandId.toggleItalic, " c"], "***a** b* c¦"),
-            ([CommandId.toggleBold, "a ", CommandId.toggleItalic, "b ", CommandId.toggleItalic, "c", CommandId.toggleBold, " d"], "**a *b* c** d¦")
+            ([CommandId.toggleBold, "a ", CommandId.toggleItalic, "b ", CommandId.toggleItalic, "c", CommandId.toggleBold, " d"], "**a *b* c** d¦"),
+            ([CommandId.toggleBold, "solid ", CommandId.toggleItalic, "plan"], "**solid *plan¦***"),
+            ([CommandId.toggleStrikethrough, "solid ", CommandId.toggleItalic, "plan"], "~~solid *plan¦*~~")
         ]
         let editor = makeEditor("¦")
-        for (before, after) in [("", "\n\nNext\n"), ("We need a ", ""), ("We need a ", " now\n"), ("- ", "")] {
+        for (before, after) in [("", "\n\nNext\n"), ("We need a ", ""), ("We need a ", "."), ("(", ")"), ("We need a ", " now\n"), ("- ", "")] {
             for (steps, expected) in steps {
                 editor.marked = "\(before)¦\(after)"
                 for step in steps {
@@ -138,6 +140,14 @@ final class MarkdownEditingEditorTests: XCTestCase {
                 XCTAssertEqual(editor.marked, before + expected + after)
             }
         }
+    }
+
+    func testAStyleStartsInsideExistingStyledTextBeforePunctuation() {
+        let editor = makeEditor("This is **very important¦**.")
+        editor.type(" ")
+        editor.run(.toggleItalic)
+        editor.type("now")
+        XCTAssertEqual(editor.marked, "This is **very important *now¦***.")
     }
 
     func testEndingAStyleIsNotAnEdit() throws {

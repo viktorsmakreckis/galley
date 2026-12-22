@@ -72,7 +72,7 @@ final class FormattingEditingTests: XCTestCase {
         assertToggle(.bold, "‹__word__›", "‹word›")
         assertToggle(.italic, "_‹word›_", "‹word›")
         assertToggle(.strikethrough, "~‹word›~", "‹word›")
-        assertToggle(.strikethrough, "‹a~~&amp;~~›", "‹a&amp;›")
+        assertToggle(.strikethrough, "‹a ~~&amp;~~›", "‹a &amp;›")
     }
 
     func testAPartlySelectedStyledSpanIsUnwrapped() {
@@ -127,6 +127,7 @@ final class FormattingEditingTests: XCTestCase {
         assertStepsOutAndIn(.bold, "> **one\n> two¦**", "> **one\n> two**¦")
         assertStepsOutAndIn(.bold, "[**word¦**](a.md)", "[**word**¦](a.md)")
         assertStepsOutAndIn(.italic, "*word\\*¦*", "*word\\**¦")
+        assertStepsOutAndIn(.italic, "[*word\\*¦*](a.md)", "[*word\\**¦](a.md)")
     }
 
     func testNestedStylesEndOneAtATime() {
@@ -143,6 +144,12 @@ final class FormattingEditingTests: XCTestCase {
         assertStepsOutAndIn(.bold, "**~~word~~¦**", "**~~word~~**¦")
         assertStepsOutAndIn(.bold, "**`word`¦**", "**`word`**¦")
 
+        // The caret is between two closing delimiters of bold.
+        assertCaretMoves(.bold, "****word**¦**", "****word****¦")
+        assertCaretMoves(.bold, "____word__¦__", "____word____¦")
+
+        assertToggle(.italic, "_**word¦**_", "**word¦**")
+        assertToggle(.bold, "**_word¦_**", "_word¦_")
         assertToggle(.bold, "**a *b¦***", "a *b¦*")
         assertToggle(.italic, "*a **b¦***", "a **b¦**")
         assertToggle(.bold, "**~~word¦~~**", "~~word¦~~")
@@ -178,47 +185,11 @@ final class FormattingEditingTests: XCTestCase {
         assertToggle(.italic, "*a b ¦*c*", "*a b *¦**c*")
     }
 
-    func testAStyleCanBeTypedInsideAnother() {
-        for outer in MarkdownInlineStyle.allCases where outer != .inlineCode {
-            for inner in MarkdownInlineStyle.allCases where inner != outer {
-                for space in ["", " "] {
-                    for start in ["¦", "one ¦ two\n"] {
-                        var editor = MarkedText(start)
-                        func type(_ text: String) {
-                            let range = editor.selection.nsRange
-                            let caret = range.location + text.utf16.count
-                            editor = MarkedText(
-                                text: (editor.text as NSString).replacingCharacters(in: range, with: text),
-                                selection: UTF16Range(nsRange: NSRange(location: caret, length: 0))!
-                            )
-                        }
-                        func press(_ style: MarkdownInlineStyle) throws {
-                            editor = editor.applying(try XCTUnwrap(editor.assistant().toggle(style, selection: editor.selection), "\(editor)"))
-                        }
-                        XCTAssertNoThrow(try {
-                            try press(outer)
-                            type("a ")
-                            try press(inner)
-                            type("b" + space)
-                            try press(inner)
-                            type("c" + space)
-                            try press(outer)
-                            type("d")
-                        }())
-                        let (o, i) = (String(decoding: outer.delimiter, as: UTF16.self), String(decoding: inner.delimiter, as: UTF16.self))
-                        let typed = inner == .inlineCode ? "\(i)b\(space)\(i)" : "\(i)b\(i)\(space)"
-                        let expected = "\(o)a \(typed)c\(o)\(space)d"
-                        XCTAssertEqual(editor.text, start.replacingOccurrences(of: "¦", with: expected))
-                    }
-                }
-            }
-        }
-    }
-
     func testOnlyTheEndOfAStyleMovesTheCaret() {
         assertToggle(.bold, "**‹word›**", "‹word›")
         assertToggle(.bold, "**wo‹rd›**", "wo‹rd›")
         assertToggle(.bold, "**wor¦d**", "wor¦d")
+        assertToggle(.italic, "*a _wor¦d_ b*", "*a wor¦d b*")
         assertToggle(.inlineCode, "`wor¦d`", "wor¦d")
         assertToggle(.bold, "**¦**", "¦")
         assertToggle(.bold, "**word****¦**", "**word**¦")

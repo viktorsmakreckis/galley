@@ -47,8 +47,20 @@ final class InlineSpanParser {
             let offsets = UTF16Offsets(utf8: bytes, utf16Count: units.count)
             Self.collect(from: tree.rootNode(), offsets: offsets, into: &spans)
         }
-        spans.removeAll { !$0.isDelimited(in: units) }
-        return spans.map { $0.includingOuterTildes(in: units, unlessPartOf: spans) }
+        // The escape in `\*️⃣` ends in the middle of the emoji.
+        spans.removeAll { units.continuesKeycap(at: $0.range.upperBound) }
+        return Self.addingEmphasis(to: spans, in: units)
+    }
+
+    /// Outer spans come before the spans inside them. A link's text is on its own: no style reaches in or out.
+    private static func addingEmphasis(to spans: [InlineSpan], in units: [UInt16]) -> [InlineSpan] {
+        let emphasis = MarkdownEmphasis(units: units)
+        var styled = emphasis.spans(in: 0..<units.count, skipping: spans.map(\.range))
+        for (index, span) in spans.enumerated() where span.kind == .link || span.kind == .image {
+            let inner = spans[(index + 1)...].prefix { $0.range.lowerBound < span.content.upperBound }
+            styled += emphasis.spans(in: span.content, skipping: inner.map(\.range))
+        }
+        return (spans + styled).sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     private struct UTF16Offsets {
@@ -84,20 +96,6 @@ final class InlineSpanParser {
     private static func collect(from node: TSNode, offsets: UTF16Offsets, into spans: inout [InlineSpan]) {
         for child in SyntaxNode.namedChildren(of: node) {
             let range = offsets.range(of: child)
-            var interior = child
-
-            func appendDelimited(_ kind: InlineSpan.Kind, width: Int) {
-                guard range.count >= 2 * width else {
-                    return
-                }
-                spans.append(
-                    InlineSpan(
-                        kind: kind,
-                        opening: range.lowerBound..<range.lowerBound + width,
-                        closing: range.upperBound - width..<range.upperBound
-                    )
-                )
-            }
 
             func appendBracketed(_ kind: InlineSpan.Kind, textType: StaticString, openingWidth: Int) {
                 let contentStart = range.lowerBound + openingWidth
@@ -114,26 +112,15 @@ final class InlineSpanParser {
             }
 
             switch SyntaxNode.type(of: child) {
-            case "strong_emphasis":
-                appendDelimited(.strong, width: 2)
-            case "emphasis":
-                appendDelimited(.emphasis, width: 1)
-            case "strikethrough":
-                // The grammar nests one node per `~`, so `~~a~~` arrives as two.
-                var width = 1
-                while let inner = SyntaxNode.namedChildren(of: interior).first(where: {
-                    let innerRange = offsets.range(of: $0)
-                    return SyntaxNode.isType($0, "strikethrough")
-                        && innerRange.lowerBound == range.lowerBound + width
-                        && innerRange.upperBound == range.upperBound - width
-                }) {
-                    interior = inner
-                    width += 1
-                }
-                appendDelimited(.strikethrough, width: width)
             case "code_span":
-                let delimiter = ts_node_named_child(child, 0)
-                appendDelimited(.code, width: offsets.range(of: delimiter).count)
+                let width = offsets.range(of: ts_node_named_child(child, 0)).count
+                spans.append(
+                    InlineSpan(
+                        kind: .code,
+                        opening: range.lowerBound..<range.lowerBound + width,
+                        closing: range.upperBound - width..<range.upperBound
+                    )
+                )
             case "inline_link", "full_reference_link", "collapsed_reference_link":
                 appendBracketed(.link, textType: "link_text", openingWidth: 1)
             case "image":
@@ -146,52 +133,12 @@ final class InlineSpanParser {
             default:
                 break
             }
-            collect(from: interior, offsets: offsets, into: &spans)
+            collect(from: child, offsets: offsets, into: &spans)
         }
     }
 }
 
 extension InlineSpan {
-    /// Some malformed input gives nodes that do not end in a delimiter. Editing those would delete text.
-    fileprivate func isDelimited(in units: [UInt16]) -> Bool {
-        guard !units.continuesKeycap(at: range.upperBound) else {
-            return false
-        }
-        let delimiter: UInt16
-        switch kind {
-        case .strong, .emphasis:
-            delimiter = units[opening.lowerBound]
-        case .strikethrough:
-            delimiter = .tilde
-        case .code:
-            delimiter = .backtick
-        case .link, .image, .atom:
-            return true
-        }
-        return (Array(opening) + closing).allSatisfy { units.isDelimiter(delimiter, at: $0) }
-    }
-
-    /// Next to punctuation, the grammar leaves the outer tildes of `~~&amp;~~` out of the node.
-    fileprivate func includingOuterTildes(in units: [UInt16], unlessPartOf spans: [InlineSpan]) -> InlineSpan {
-        func isLoneTilde(_ offset: Int, next: Int) -> Bool {
-            units.indices.contains(offset) && units[offset] == .tilde
-                && !(units.indices.contains(next) && units[next] == .tilde)
-                && !spans.contains { $0.kind == .strikethrough && $0.range.contains(offset) }
-        }
-        let outer = opening.lowerBound - 1..<closing.upperBound + 1
-        guard kind == .strikethrough, opening.count == 1,
-              isLoneTilde(outer.lowerBound, next: outer.lowerBound - 1),
-              isLoneTilde(outer.upperBound - 1, next: outer.upperBound)
-        else {
-            return self
-        }
-        return InlineSpan(
-            kind: kind,
-            opening: outer.lowerBound..<opening.upperBound,
-            closing: closing.lowerBound..<outer.upperBound
-        )
-    }
-
     func splitsDelimiter(at offset: Int) -> Bool {
         kind != .atom && range.lowerBound < offset && offset < range.upperBound
             && (offset < content.lowerBound || content.upperBound < offset)

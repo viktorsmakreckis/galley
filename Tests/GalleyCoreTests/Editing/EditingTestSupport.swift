@@ -39,6 +39,15 @@ struct MarkedText: Equatable, CustomStringConvertible {
         )
     }
 
+    func typing(_ character: Character) -> MarkedText {
+        let typed = String(character)
+        let caret = NSRange(location: selection.lowerBound.rawValue + typed.utf16.count, length: 0)
+        return MarkedText(
+            text: (text as NSString).replacingCharacters(in: selection.nsRange, with: typed),
+            selection: UTF16Range(nsRange: caret)!
+        )
+    }
+
     func assistant() -> MarkdownEditAssistant {
         MarkdownEditAssistant(engine: DualGrammarEngine(text))
     }
@@ -79,5 +88,30 @@ func assertNoEdit(
     let start = MarkedText(input)
     if let plan = edit(start.assistant(), start.selection) {
         XCTFail("Expected no plan for \(start), got \(start.applying(plan))", file: file, line: line)
+    }
+}
+
+/// What cmark-gfm, through Foundation, makes of one line of Markdown: the text without its markers, and the
+/// styles of each UTF-16 unit. Galley does not use it, so it can judge what Galley does.
+struct RenderedMarkdown: Equatable {
+    var units: [UInt16] = []
+    var styles: [Set<MarkdownInlineStyle>] = []
+
+    init() {}
+
+    init(_ markdown: String) throws {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let text = try AttributedString(markdown: markdown, options: options)
+        let intents: [(InlinePresentationIntent, MarkdownInlineStyle)] = [
+            (.stronglyEmphasized, .bold), (.emphasized, .italic), (.strikethrough, .strikethrough), (.code, .inlineCode)
+        ]
+        for run in text.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            let style = Set(intents.filter { intent.contains($0.0) }.map(\.1))
+            for unit in String(text[run.range].characters).utf16 {
+                units.append(unit)
+                styles.append(style)
+            }
+        }
     }
 }

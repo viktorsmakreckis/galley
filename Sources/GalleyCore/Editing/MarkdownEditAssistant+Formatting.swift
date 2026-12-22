@@ -16,14 +16,28 @@ extension MarkdownEditAssistant {
             return edit
         }
         let runs = inlineRuns(touching: selection)
-        if selection.isEmpty, let placed = runs.first {
-            let local = placed.selection.lowerBound
-            if let splice = placed.run.closingDelimiterBeforeBlanks(of: style, at: local)?.shifted(by: placed.base) {
+        if selection.isEmpty {
+            guard let placed = runs.first else {
+                return nil
+            }
+            switch placed.run.toggle(style, at: placed.selection.lowerBound) {
+            case .move(let target):
+                let caret = target + placed.base
+                return MarkdownEditPlan(replacing: caret..<caret, with: [], selecting: caret..<caret)
+            case .end(let splice):
+                let splice = splice.shifted(by: placed.base)
                 let end = splice.range.upperBound
                 return MarkdownEditPlan(replacing: splice.range, with: splice.text, selecting: end..<end)
-            }
-            if let target = placed.run.caretAcrossClosingDelimiter(of: style, from: local).map({ $0 + placed.base }) {
-                return MarkdownEditPlan(replacing: target..<target, with: [], selecting: target..<target)
+            case .remove(let splices):
+                return plan(splices.map { $0.shifted(by: placed.base) }, selection: selection).map(spacingBareTildes)
+            case .add(let splices):
+                let splices = splices.map { $0.shifted(by: placed.base) }
+                guard !changesBlocks(splices, of: placed, selection: selection) else {
+                    return nil
+                }
+                return plan(splices, selection: selection).map(spacingBareTildes)
+            case nil:
+                return nil
             }
         }
 
