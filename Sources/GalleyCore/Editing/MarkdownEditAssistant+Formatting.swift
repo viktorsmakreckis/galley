@@ -34,7 +34,7 @@ extension MarkdownEditAssistant {
 
     /// Whether the edit would turn a line into a list item, thematic break or code fence, as when `**`
     /// lands next to a lone `*`. A second press would not find its way back from there.
-    func changesBlocks(_ splices: [TextSplice], of placed: PlacedRun) -> Bool {
+    private func changesBlocks(_ splices: [TextSplice], of placed: PlacedRun) -> Bool {
         splices.contains { splice in
             let line = source.line(at: splice.range.lowerBound)
             let onLine = splices.filter { $0.range.lowerBound >= line.start && $0.range.upperBound <= line.end }

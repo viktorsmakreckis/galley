@@ -317,6 +317,8 @@ final class FormattingEditingTests: XCTestCase {
         assertRoundTrip(.inlineCode, "`one` ‹two›", "`one` `‹two›`")
         assertToggle(.inlineCode, "‹`` `a` ``›", "‹`a`›")
         assertNoToggle(.inlineCode, "`¦word")
+        assertNoToggle(.inlineCode, "a ¦`word")
+        assertNoToggle(.strikethrough, "a ¦~5")
     }
 
     func testCharactersAreNeverSplit() {
@@ -340,6 +342,30 @@ final class FormattingEditingTests: XCTestCase {
             MarkedText(text: accent, selection: base).assistant().toggle(.bold, selection: base)?.plan.replacementText,
             "**e\u{301}**"
         )
+    }
+
+    func testStylesThatOnlyTheScreenShows() {
+        assertStepsOutAndIn(.bold, "report**.md¦**", "report**.md**¦")
+        assertStepsOutAndIn(.strikethrough, "ten~~-ish¦~~", "ten~~-ish~~¦")
+        assertRoundTrip(.strikethrough, "x‹(›", "x~~‹(›~~")
+        assertCaretMoves(.bold, "*a/b**“hi”**¦*", "*a/b**“hi”¦***")
+    }
+
+    func testStrayDelimitersNextToStyledTextStayText() {
+        assertRoundTrip(.bold, "‹2*3›", "**‹2*3›**")
+        assertRoundTrip(.bold, "‹2*3 [*l*](u)›", "**‹2*3 [*l*](u)›**")
+        assertRoundTrip(.bold, "***bi***‹(2›*3", "***bi*****‹(2›***3")
+        assertRoundTrip(.italic, "*.txt and ¦*.md", "*.txt and *¦**.md")
+        assertNoToggle(.strikethrough, "a ~‹5›")
+        assertNoToggle(.strikethrough, "a ‹~›5")
+        assertToggle(.italic, "‹*it* _it›_", "‹it it›")
+    }
+
+    func testDollarSignsDoNotHideStyles() {
+        assertStepsOutAndIn(.inlineCode, "$5 for `a¦` or $7", "$5 for `a`¦ or $7")
+        assertStepsOutAndIn(.inlineCode, "`$HOME¦`", "`$HOME`¦")
+        assertToggle(.bold, "$5 for **‹a›** or $7", "$5 for ‹a› or $7")
+        assertRoundTrip(.inlineCode, "$5 for ‹a› or $7", "$5 for `‹a›` or $7")
     }
 
     func testCodeAndLinksAreWrappedWhole() {

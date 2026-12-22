@@ -32,11 +32,6 @@ extension MarkdownEditAssistant {
         guard !isInCode, placed.run.canStart(style, at: placed.selection.lowerBound) else {
             return nil
         }
-        let delimiter = style.delimiter
-        let letter = [UInt16(ascii: "x")]
-        guard container != nil || !changesBlocks([TextSplice(selection, delimiter + letter + delimiter)], of: placed) else {
-            return nil
-        }
         return start(style, at: selection, in: pairs)
     }
 
@@ -60,7 +55,7 @@ extension MarkdownEditAssistant {
         let caret = selection.upperBound
         let inner = pairs[(index + 1)...].filter { $0.closing.lowerBound >= caret }
         let isAtEnd = pair.closing.lowerBound == caret + inner.reduce(0) { $0 + $1.closing.count }
-        guard caret >= pair.opening.upperBound, isAtEnd, let text = styledText(of: pair, inner: inner, before: caret) else {
+        guard isAtEnd, let text = styledText(of: pair, inner: inner, before: caret) else {
             return remove(pair, from: pairs, selection: selection)
         }
 
@@ -119,9 +114,8 @@ extension MarkdownEditAssistant {
     }
 
     private func remove(_ pair: StylePair, from pairs: [StylePair], selection: Range<Int>) -> MarkdownStyleToggle? {
-        let isEmptyPair = pair.content == selection
-        let splices = [.delete(pair.opening)] + (isEmptyPair && !selection.isEmpty ? [.delete(selection)] : [])
-            + [TextSplice.delete(pair.closing)]
+        let selectedSpace = selection.isEmpty ? [] : [TextSplice.delete(selection)]
+        let splices = [.delete(pair.opening)] + selectedSpace + [.delete(pair.closing)]
         var open = OpenStyles(pairs: pairs.filter { $0 != pair })
         for splice in splices.reversed() {
             open.textChanged(in: splice.range, to: [])
@@ -151,7 +145,7 @@ extension MarkdownEditAssistant {
             return MarkdownEditPlan(replacing: selection, with: [], selecting: selection)
                 .map { MarkdownStyleToggle(plan: $0, openStyles: open) }
         }
-        if opensCodeBlock(at: caret, replacing: range, with: text) {
+        if opensCodeBlock(replacing: range, with: text) {
             text.insert(.space, at: caret - range.lowerBound)
             open.textChanged(in: selection, to: [.space])
             selection = caret..<caret + 1
@@ -163,14 +157,14 @@ extension MarkdownEditAssistant {
 
     /// `~~~~` at the start of a line would turn the rest of the document into a code block. The empty pair holds a
     /// selected space there, which the first typed letter replaces.
-    private func opensCodeBlock(at caret: Int, replacing range: Range<Int>, with text: [UInt16]) -> Bool {
+    private func opensCodeBlock(replacing range: Range<Int>, with text: [UInt16]) -> Bool {
         let line = source.line(at: range.lowerBound)
         guard range.upperBound <= line.end else {
             return false
         }
         let units = [TextSplice(range, text)].applied(to: line.units, base: line.start)
         let start = MarkdownLinePrefix.skipBlanks(in: units, from: MarkdownLinePrefix(units).contentStart)
-        return start + 2 == caret - line.start && units[start...].starts(with: [.tilde, .tilde, .tilde, .tilde])
+        return units[start...].starts(with: [.tilde, .tilde, .tilde, .tilde])
     }
 
     func isSpaceInEmptyPair(_ selection: Range<Int>, of openStyles: OpenStyles) -> Bool {

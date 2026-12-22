@@ -111,6 +111,35 @@ final class OpenStylesTests: XCTestCase {
         XCTAssertEqual(both.pressing(.bold), MarkedText("**a *b***¦"))
     }
 
+    func testTextPutRightInFrontOfThePairMovesIt() {
+        let caret = typed.selection.lowerBound.rawValue
+        let front = UTF16Range(nsRange: NSRange(location: 6, length: 0))!
+        let moved = typed.replacing(front, with: "s", movesCaret: false).selecting(caret + 1)
+        XCTAssertEqual(moved.openStyles.pairs.count, 1)
+        XCTAssertEqual(moved.pressing(.bold), MarkedText("reports**.md**¦ x"))
+    }
+
+    func testAPairThatTheCaretIsNotInDoesNotCount() {
+        let plan = typed.assistant().toggle(.bold, selection: .zero, openStyles: typed.openStyles)?.plan
+        XCTAssertEqual(plan.map(typed.applying), MarkedText("**¦**report**.md** x"))
+    }
+
+    func testNoOtherStyleStartsInsideCode() {
+        let code = MarkedText("a ¦").pressing(.inlineCode)
+        for style in [MarkdownInlineStyle.bold, .italic, .strikethrough] {
+            XCTAssertNotNil(code)
+            XCTAssertNil(code?.pressing(style))
+            XCTAssertNil(code?.typing("b").pressing(style))
+        }
+    }
+
+    func testSelectedTextInThePairIsASelection() {
+        let word = MarkedText("a ¦").pressing(.bold)?.typing("b")
+        XCTAssertEqual(word?.selecting(4, length: 1).pressing(.bold), MarkedText("a ‹b›"))
+        let words = MarkedText("a ¦").pressing(.bold)?.typing("b c")
+        XCTAssertNil(words?.selecting(5, length: 1).pressing(.italic))
+    }
+
     func testTakingAStyleBackForgetsIt() {
         let pair = MarkedText("one ¦").pressing(.bold)!
         XCTAssertEqual(pair.openStyles.pairs.count, 1)
