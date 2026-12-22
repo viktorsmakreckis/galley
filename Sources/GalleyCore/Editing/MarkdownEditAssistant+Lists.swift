@@ -230,6 +230,11 @@ extension MarkdownEditAssistant {
         return items.reversed()
     }
 
+    /// Whether `item` carries on a list, instead of starting one.
+    func hasItemAbove(_ item: MarkdownListItem) -> Bool {
+        listItems(from: item, .up).contains { _ in true }
+    }
+
     /// Items of the same list in the given direction, nearest first. Stops at whatever ends the list:
     /// a heading, a rule, a fence, a different quote depth, or a new unindented paragraph.
     private func listItems(from item: MarkdownListItem, _ direction: ListSearchDirection) -> some Sequence<MarkdownListItem> {
