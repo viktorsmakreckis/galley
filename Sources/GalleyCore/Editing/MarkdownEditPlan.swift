@@ -1,8 +1,13 @@
-/// One text replacement and the selection to show after it. Applying it is one undo step.
+/// One text replacement and the selection to show after it. Applying it is one undo step, unless it only
+/// moves the caret.
 public struct MarkdownEditPlan: Sendable, Equatable {
     public let replacementRange: UTF16Range
     public let replacementText: String
     public let newSelection: UTF16Range
+
+    public var onlyMovesCaret: Bool {
+        replacementRange.isEmpty && replacementText.isEmpty
+    }
 }
 
 public enum MarkdownInlineStyle: Sendable, Equatable, Hashable, CaseIterable {

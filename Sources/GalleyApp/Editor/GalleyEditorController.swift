@@ -1293,11 +1293,17 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     func applyMarkdownEdit(_ plan: MarkdownEditPlan, actionName: String) {
+        let newSelection = plan.newSelection.nsRange
+        guard !plan.onlyMovesCaret else {
+            setSelection(newSelection)
+            scrollIntoView(newSelection)
+            return
+        }
         perform(
             UndoableEdit(
                 range: plan.replacementRange.nsRange,
                 text: plan.replacementText,
-                selection: (before: textView.selectedRange(), after: plan.newSelection.nsRange),
+                selection: (before: textView.selectedRange(), after: newSelection),
                 actionName: actionName
             )
         )

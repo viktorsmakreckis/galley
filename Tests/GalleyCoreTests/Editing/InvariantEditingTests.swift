@@ -116,6 +116,9 @@ final class InvariantEditingTests: XCTestCase {
                 guard words(styled.text) == words(start.text) else {
                     return "\(style) changed the words to \(styled)"
                 }
+                guard plan.onlyMovesCaret == (styled.text == start.text) else {
+                    return "\(style) \(plan) does not say whether it changes the text"
+                }
                 guard styled.text.utf16.count > start.text.utf16.count else {
                     return nil
                 }

@@ -3,6 +3,10 @@ import Foundation
 extension MarkdownEditAssistant {
     /// Adds `style` to the selection, or removes it when any of the selected text already has it.
     ///
+    /// A caret at the end of text in that style only moves over the closing delimiter: out, so that typing
+    /// goes on in plain text, or back in. Spaces typed before moving out go along, because `**word **` is
+    /// not bold.
+    ///
     /// Removing first keeps the source clean (never `**a **b** c**`) and makes a second press restore
     /// the text and selection exactly. A selection across several paragraphs, list items or cells gets
     /// one pair of delimiters in each. Returns `nil` where the style cannot apply, such as in code.
@@ -12,6 +16,16 @@ extension MarkdownEditAssistant {
             return edit
         }
         let runs = inlineRuns(touching: selection)
+        if selection.isEmpty, let placed = runs.first {
+            let local = placed.selection.lowerBound
+            if let splice = placed.run.closingDelimiterBeforeBlanks(of: style, at: local)?.shifted(by: placed.base) {
+                let end = splice.range.upperBound
+                return MarkdownEditPlan(replacing: splice.range, with: splice.text, selecting: end..<end)
+            }
+            if let target = placed.run.caretAcrossClosingDelimiter(of: style, from: local).map({ $0 + placed.base }) {
+                return MarkdownEditPlan(replacing: target..<target, with: [], selecting: target..<target)
+            }
+        }
 
         let removals = runs.flatMap { $0.splices { run, local in run.removal(of: style, from: local) } }
         if !removals.isEmpty {

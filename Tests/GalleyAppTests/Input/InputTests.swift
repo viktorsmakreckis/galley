@@ -959,6 +959,47 @@ final class InputTests: XCTestCase {
         }
     }
 
+    func testEveryRouteEndsAStyleTheSameWay() throws {
+        let styles: [(command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, delimiter: String)] = [
+            (.toggleBold, "b", [.command], "**"),
+            (.toggleItalic, "i", [.command], "*"),
+            (.toggleStrikethrough, "X", [.command, .shift], "~~"),
+            (.toggleInlineCode, "e", [.command], "`")
+        ]
+        typealias Style = (command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, delimiter: String)
+        let routes: [(name: String, run: (Style, MainWindowController, GalleyInputCoordinator) throws -> Bool)] = [
+            ("key", { style, controller, coordinator in
+                let window = try XCTUnwrap(controller.window)
+                return coordinator.dispatchKeyEvent(
+                    try self.makeKeyEvent(characters: style.characters, modifiers: style.modifiers, windowNumber: window.windowNumber)
+                )
+            }),
+            ("menu", { style, controller, coordinator in
+                let item = try XCTUnwrap(coordinator.builtMainMenu.menuItem(for: style.command))
+                XCTAssertTrue(controller.editorController.textView.validateUserInterfaceItem(item))
+                return NSApp.sendAction(try XCTUnwrap(item.action), to: controller.editorController.textView, from: item)
+            }),
+            ("palette", { style, controller, _ in
+                controller.panelCoordinator.presentCommandPalette()
+                return controller.panelCoordinator.commandPalettePanel.activateCommand(style.command)
+            })
+        ]
+        for style in styles {
+            for route in routes {
+                let name = "\(style.command) from the \(route.name)"
+                let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
+                let editor = controller.editorController
+                let text = "\(style.delimiter)word\(style.delimiter)"
+                _ = controller.openScratchDocument(text: text, title: "Word", chromeMode: .technicalIDE)
+                controller.window?.makeFirstResponder(editor.textView)
+                editor.setSelection(NSRange(location: text.utf16.count - style.delimiter.utf16.count, length: 0))
+                XCTAssertTrue(try route.run(style, controller, coordinator), name)
+                XCTAssertEqual(editor.textView.galleyTextStorage.string, text, name)
+                XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: text.utf16.count, length: 0), name)
+            }
+        }
+    }
+
     func testAllThreePasteboardWritersAndWorkspaceContextSwitching() throws {
         let tempDir = try makeTempDirectory(prefix: "galley-pasteboard")
         let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)

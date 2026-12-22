@@ -11,8 +11,86 @@ struct MarkdownInlineRun {
         spans = parser.spans(in: units)
     }
 
+    /// The other side of the closing delimiter next to `caret` when it ends text in `style`. `nil` anywhere
+    /// else, and in an empty pair of delimiters, which `removal` takes away.
+    func caretAcrossClosingDelimiter(of style: MarkdownInlineStyle, from caret: Int) -> Int? {
+        let innermostFirst = spans.reversed().filter { $0.kind == style.spanKind }
+        let places = innermostFirst.flatMap(closingDelimiterPlaces)
+        guard let target = places.first(where: { $0.lowerBound == caret })?.upperBound
+            ?? places.first(where: { $0.upperBound == caret })?.lowerBound
+        else {
+            return nil
+        }
+        let isInsideDelimiters = spans.contains { $0.splitsDelimiter(at: caret) }
+        return isInsideDelimiters || huggingDelimiters(of: style, around: caret..<caret) == nil ? target : nil
+    }
+
+    /// Ends `style` in `**word ¦**` by putting the closing delimiter right after the word. The caret
+    /// belongs after the splice.
+    func closingDelimiterBeforeBlanks(of style: MarkdownInlineStyle, at caret: Int) -> TextSplice? {
+        let end = caret + style.delimiter.count
+        guard withLetter(at: caret)?.caretAcrossClosingDelimiter(of: style, from: caret + 1) == end + 1 else {
+            return nil
+        }
+        let textEnd = trimmed(0..<caret).upperBound
+        let splice = TextSplice(textEnd..<end, Array(units[caret..<end] + units[textEnd..<caret]))
+        // In `**one *two* **` the grammar only finds the italic word once more bold text follows. In `**a\ **`
+        // the backslash would escape the delimiter.
+        let ended = MarkdownInlineRun(units: [splice, Self.letter(at: end)].applied(to: units), parser: parser)
+        return ended.caretAcrossClosingDelimiter(of: style, from: textEnd) == textEnd + style.delimiter.count ? splice : nil
+    }
+
+    /// This run once a letter is typed at `caret`, when a style ends there. Until then `**word ¦**` is not
+    /// bold because of the space, and the grammar can read its delimiters as something else.
+    private func withLetter(at caret: Int) -> MarkdownInlineRun? {
+        guard caret > 0, isWhitespace(units[caret - 1]), !spans.contains(where: { $0.opening.contains(caret) }) else {
+            return nil
+        }
+        let typed = MarkdownInlineRun(units: [Self.letter(at: caret)].applied(to: units), parser: parser)
+        return typed.spans.contains { $0.kind != .code && $0.closing.lowerBound == caret + 1 } ? typed : nil
+    }
+
+    private static func letter(at offset: Int) -> TextSplice {
+        .insert([UInt16(ascii: "x")], at: offset, pushesSelection: false)
+    }
+
+    /// Splices for this run from those for `withLetter(at: caret)`.
+    private static func withoutLetter(at caret: Int, _ splices: [TextSplice]) -> [TextSplice] {
+        splices.map { $0.range.lowerBound > caret ? $0.shifted(by: -1) : $0 }
+    }
+
+    /// Where the closing delimiter of `span` can be. In `***both***` bold and italic can end in either order,
+    /// so each has two places. The space that pads `` `a` `` counts as part of the delimiter.
+    private func closingDelimiterPlaces(of span: InlineSpan) -> [Range<Int>] {
+        let closing = span.closing
+        guard span.kind != .code else {
+            return [closing.lowerBound - codePadding(of: span)..<closing.upperBound, closing]
+        }
+        let twin = spans.first { other in
+            [span.kind, other.kind].contains(.strong) && [span.kind, other.kind].contains(.emphasis)
+                && (other.content == span.range || other.range == span.content)
+                && units[other.closing.lowerBound] == units[closing.lowerBound]
+        }
+        guard let twin else {
+            return [closing]
+        }
+        let both = min(closing.lowerBound, twin.closing.lowerBound)..<max(closing.upperBound, twin.closing.upperBound)
+        // After a stray `***`, the grammar counts part of an empty pair as text.
+        guard !units.isDelimiter(units[both.lowerBound], at: both.lowerBound - 1) else {
+            return [closing]
+        }
+        return [
+            both.lowerBound..<both.lowerBound + closing.count,
+            both.upperBound - closing.count..<both.upperBound
+        ]
+    }
+
     /// Splices that remove `style` from `selection`, or `nil` when no selected text has it.
     func removal(of style: MarkdownInlineStyle, from selection: Range<Int>) -> [TextSplice]? {
+        let caret = selection.lowerBound
+        if selection.isEmpty, let typed = withLetter(at: caret) {
+            return typed.removal(of: style, from: caret..<caret + 1).map { Self.withoutLetter(at: caret, $0) }
+        }
         if selection.isEmpty, let split = spans.last(where: { $0.splitsDelimiter(at: selection.lowerBound) }) {
             guard split.kind == style.spanKind else {
                 return nil
@@ -52,6 +130,10 @@ struct MarkdownInlineRun {
 
     /// Splices that add `style` to `selection`, or `nil` when toggling again would not restore this exact text.
     func addition(of style: MarkdownInlineStyle, to selection: Range<Int>) -> [TextSplice]? {
+        let caret = selection.lowerBound
+        if selection.isEmpty, let typed = withLetter(at: caret) {
+            return typed.addition(of: style, to: caret..<caret + 1).map { Self.withoutLetter(at: caret, $0) }
+        }
         guard let target = selection.isEmpty ? selection : core(of: selection, for: style),
               !isInsideUnstylableText(target, for: style),
               let (opening, closing) = delimiters(of: style, around: target)
@@ -74,17 +156,19 @@ struct MarkdownInlineRun {
     }
 
     private func removal(of span: InlineSpan) -> [TextSplice] {
-        guard span.kind == .code else {
-            return [.delete(span.opening), .delete(span.closing)]
-        }
-        let content = units[span.content]
-        let isPadded = content.count > 2 && content.first == .space && content.last == .space
-            && content.contains { $0 != .space }
-        let padding = isPadded ? 1 : 0
+        let padding = codePadding(of: span)
         return [
             .delete(span.opening.lowerBound..<span.opening.upperBound + padding),
             .delete(span.closing.lowerBound - padding..<span.closing.upperBound)
         ]
+    }
+
+    /// The number of spaces inside each delimiter that are not part of the code, as in ``` `` `a` `` ```.
+    private func codePadding(of span: InlineSpan) -> Int {
+        let content = units[span.content]
+        let isPadded = span.kind == .code && content.count > 2 && content.first == .space && content.last == .space
+            && content.contains { $0 != .space }
+        return isPadded ? 1 : 0
     }
 
     /// Delimiters typed directly against `target`, whether or not they parse as a span. This is what
@@ -113,12 +197,14 @@ struct MarkdownInlineRun {
 
     /// Length of the run of `delimiter` found on both sides of `target`.
     ///
-    /// Delimiters of a span that only sits next to `target`, as in `**a**[b]`, do not count. An empty
-    /// pair after a stray `**` is the exception: the grammar pairs its first half with the stray one.
+    /// Escaped delimiters and those of a span that only sits next to `target`, as in `**a**[b]`, do not
+    /// count. An empty pair after a stray `**` is the exception: the grammar pairs its first half with the stray one.
     private func delimiterRun(_ delimiter: UInt16, around target: Range<Int>) -> Int {
         func length(countingNeighbors: Bool) -> (before: Int, after: Int) {
             func counts(_ offset: Int) -> Bool {
-                units.isDelimiter(delimiter, at: offset) && (countingNeighbors || !isNeighborDelimiter(offset, of: target))
+                units.isDelimiter(delimiter, at: offset)
+                    && !spans.contains { $0.kind == .atom && $0.range.contains(offset) }
+                    && (countingNeighbors || !isNeighborDelimiter(offset, of: target))
             }
             var lower = target.lowerBound
             while lower > 0, counts(lower - 1) {

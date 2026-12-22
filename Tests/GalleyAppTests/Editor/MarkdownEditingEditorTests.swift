@@ -94,16 +94,93 @@ final class MarkdownEditingEditorTests: XCTestCase {
             states.append(editor.marked)
 
             XCTAssertEqual(Set(states).count, 4, "\(action)")
-            for state in states.dropLast().reversed() {
+            // Cmd+B at the end of bold text only moves the caret, so there is nothing to undo.
+            let texts = states.map(Self.text).reduce(into: [String]()) { texts, text in
+                if texts.last != text {
+                    texts.append(text)
+                }
+            }
+            for text in texts.dropLast().reversed() {
                 editor.undo()
-                XCTAssertEqual(editor.text, Self.text(state), "\(action)")
+                XCTAssertEqual(editor.text, text, "\(action)")
             }
             XCTAssertFalse(editor.textView.undoManager!.canUndo, "\(action)")
-            for state in states.dropFirst() {
+            for text in texts.dropFirst() {
                 editor.redo()
-                XCTAssertEqual(editor.text, Self.text(state), "\(action)")
+                XCTAssertEqual(editor.text, text, "\(action)")
             }
         }
+    }
+
+    func testPressingTheShortcutAgainEndsTheStyle() {
+        let steps: [(steps: [Any], expected: String)] = [
+            ([CommandId.toggleBold, "solid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
+            ([CommandId.toggleItalic, "solid", CommandId.toggleItalic, " plan"], "*solid* plan¦"),
+            ([CommandId.toggleStrikethrough, "solid", CommandId.toggleStrikethrough, " plan"], "~~solid~~ plan¦"),
+            ([CommandId.toggleInlineCode, "solid", CommandId.toggleInlineCode, " plan"], "`solid` plan¦"),
+            ([CommandId.toggleBold, "solid ", CommandId.toggleBold, "plan"], "**solid** plan¦"),
+            ([CommandId.toggleBold, "so", CommandId.toggleBold, CommandId.toggleBold, "lid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
+            ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleItalic, " b", CommandId.toggleBold, " c"], "***a* b** c¦"),
+            ([CommandId.toggleBold, CommandId.toggleItalic, "a", CommandId.toggleBold, " b", CommandId.toggleItalic, " c"], "***a** b* c¦"),
+            ([CommandId.toggleBold, "a ", CommandId.toggleItalic, "b ", CommandId.toggleItalic, "c", CommandId.toggleBold, " d"], "**a *b* c** d¦")
+        ]
+        let editor = makeEditor("¦")
+        for (before, after) in [("", "\n\nNext\n"), ("We need a ", ""), ("We need a ", " now\n"), ("- ", "")] {
+            for (steps, expected) in steps {
+                editor.marked = "\(before)¦\(after)"
+                for step in steps {
+                    if let command = step as? CommandId {
+                        editor.run(command)
+                    } else {
+                        editor.type(step as! String)
+                    }
+                }
+                XCTAssertEqual(editor.marked, before + expected + after)
+            }
+        }
+    }
+
+    func testEndingAStyleIsNotAnEdit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("galley-editing-\(UUID().uuidString).md")
+        try Data("a **solid**\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let editor = makeEditor("¦")
+        try editor.controller.loadFile(at: url)
+        editor.controller.stopWatching()
+        editor.select(NSRange(location: 9, length: 0))
+        let undoManager = editor.textView.undoManager!
+        for expected in ["a **solid**¦\n", "a **solid¦**\n", "a **solid**¦\n"] {
+            editor.run(.toggleBold)
+            XCTAssertEqual(editor.marked, expected)
+            XCTAssertFalse(undoManager.canUndo)
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+        }
+
+        editor.type(" plan")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a **solid**\n")
+        XCTAssertFalse(undoManager.canUndo)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+    }
+
+    func testTypingBeforeAndAfterTheEndOfAStyleAreSeparateUndoSteps() {
+        let editor = makeEditor("a **¦**\n")
+        editor.type("solid")
+        editor.run(.toggleBold)
+        editor.type(" plan")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a **solid**\n")
+        editor.undo()
+        XCTAssertEqual(editor.text, "a ****\n")
+    }
+
+    func testDelimitersHideOnceTypingGoesOnAfterTheStyle() {
+        let editor = makeEditor("a **solid¦**\n")
+        let closing = NSRange(location: 9, length: 2)
+        editor.run(.toggleBold)
+        XCTAssertGreaterThan(editor.controller.concealedWidth(for: closing), 3)
+        editor.type(" plan")
+        XCTAssertLessThan(editor.controller.concealedWidth(for: closing), 1)
     }
 
     private static func text(_ marked: String) -> String {
@@ -336,6 +413,15 @@ final class MarkdownEditingEditorTests: XCTestCase {
             editor.undo()
             XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "undo \(action)")
         }
+
+        let editor = makeLongList()
+        editor.select(NSRange(location: NSMaxRange(editor.range("two 150 and **bold")), length: 0))
+        let text = editor.text
+        editor.controller.scrollView.contentView.scroll(to: .zero)
+        editor.layout()
+        editor.run(.toggleBold)
+        XCTAssertEqual(editor.text, text)
+        XCTAssertTrue(editor.textView.visibleRect.contains(caretFrame(in: editor)), "ending a style")
     }
 
     func testEnterAtTheBottomScrollsJustEnough() {
