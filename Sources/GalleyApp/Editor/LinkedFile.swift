@@ -62,17 +62,16 @@ public enum LinkedFile {
 
         for candidate in candidates {
             let url = URL(fileURLWithPath: candidate.standardizedFileURL.path(percentEncoded: false))
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(
-                atPath: url.path(percentEncoded: false),
-                isDirectory: &isDirectory
-            ) else {
+            var info = stat()
+            guard stat(url.path(percentEncoded: false), &info) == 0 else {
                 continue
             }
-            if isDirectory.boolValue {
+            let type = info.st_mode & S_IFMT
+            guard type != S_IFDIR else {
                 throw LinkFollowError.folder(path: path)
             }
-            guard try looksLikeText(url) else {
+            // Opening a FIFO blocks until something writes to it.
+            guard type == S_IFREG, try looksLikeText(url) else {
                 throw LinkFollowError.notText(path: path)
             }
             return url
