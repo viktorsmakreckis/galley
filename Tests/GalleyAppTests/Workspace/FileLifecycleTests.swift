@@ -222,12 +222,19 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertTrue(SavePrompts.contentTypes(forSaving: "LICENSE").isEmpty)
 
         func name(_ typed: String, suggested: String) -> String? {
-            SaveNameCompletion(suggestedName: suggested).panel(NSNull(), userEnteredFilename: typed, confirmed: true)
+            let (panel, completion) = SavePrompts.makeSavePanel(
+                SaveLocationSuggestion(folder: nil, fileName: suggested)
+            )
+            return withExtendedLifetime(completion) {
+                panel.delegate?.panel?(panel, userEnteredFilename: typed, confirmed: true)
+            }
         }
         XCTAssertEqual(name("my note", suggested: "Untitled.md"), "my note.md")
         XCTAssertEqual(name("my note", suggested: "notes.txt"), "my note.txt")
         XCTAssertEqual(name("Release 1.2", suggested: "Untitled.md"), "Release 1.2.md")
+        XCTAssertEqual(name("Draft 1.2b", suggested: "Untitled.md"), "Draft 1.2b.md")
         XCTAssertEqual(name("Mr. Smith", suggested: "Untitled.md"), "Mr. Smith.md")
+        XCTAssertEqual(name("x.7z", suggested: "Untitled.md"), "x.7z")
         XCTAssertEqual(name("my note.txt", suggested: "Untitled.md"), "my note.txt")
         XCTAssertEqual(name("COPYING", suggested: "LICENSE"), "COPYING")
     }

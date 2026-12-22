@@ -78,6 +78,61 @@ final class AppQuitTests: FileLifecycleTestCase {
         XCTAssertEqual(quits, 2, "after a cancelled quit the button works again")
     }
 
+    func testARefusedSaveShowsOneMessageAtATime() async throws {
+        let desk = try makeDesk(notes)
+        let delegate = try launch(on: desk)
+        let controller = try edit(delegate)
+        let editor = controller.editorController
+        let window = try XCTUnwrap(controller.window)
+        let menuKeys = try XCTUnwrap(window.delegate as? GalleyInputCoordinator)
+        func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 1
+            ))
+            XCTAssertTrue(menuKeys.dispatchKeyEvent(event))
+        }
+        var sounds = 0
+        controller.fileLifecycle.signalIgnoredCommand = { sounds += 1 }
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
+        try await waitUntil { editor.conflictBannerState.isVisible }
+
+        for _ in 1...2 {
+            for _ in 1...3 {
+                try press("s")
+            }
+            try await waitUntil { self.texts(in: window.attachedSheet).contains("“a.md” couldn’t be saved.") }
+            XCTAssertTrue(texts(in: window.attachedSheet).contains(
+                "Another app changed the file. Choose which version to keep in the bar above the text."
+            ))
+            try press("s")
+            try click("OK", in: window.attachedSheet)
+            try await waitUntil { window.attachedSheet == nil }
+            try await giveWrongFollowUpsTime()
+            XCTAssertNil(window.attachedSheet, "one message is enough")
+            XCTAssertTrue(editor.conflictBannerState.isVisible)
+        }
+        XCTAssertEqual(sounds, 0)
+
+        editor.conflictBannerView.viewDiffButton.performClick(nil)
+        let diff = try XCTUnwrap(editor.activeDiffSheet)
+        try press("s")
+        XCTAssertEqual(sounds, 1)
+        try press("S", [.command, .shift])
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateCancel)
+        XCTAssertTrue(editor.activeDiffSheet === diff)
+        XCTAssertTrue(window.attachedSheet === diff.sheetWindow)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+        XCTAssertTrue(controller.isDocumentDirty)
+
+        diff.closeButton.performClick(nil)
+        try await waitUntil { window.attachedSheet == nil }
+        try await giveWrongFollowUpsTime()
+        XCTAssertNil(window.attachedSheet, "no message is left over from the time the diff was open")
+    }
+
     func testAnUnattendedAppNeverAsks() throws {
         let desk = try makeDesk(notes)
         let delegate = try launch(on: desk, ["--hold-seconds", "1000000"])

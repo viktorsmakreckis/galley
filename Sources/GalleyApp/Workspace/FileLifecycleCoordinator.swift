@@ -245,15 +245,10 @@ final class FileLifecycleCoordinator {
         in session: WorkspaceSession,
         then finish: @escaping (_ hasStarted: Bool) -> Void
     ) {
-        guard let fileURL = session.activeFileURL else {
+        guard session.activeFileURL != nil else {
             askWhereToSave(document) { fileURL in
                 finish(fileURL.map { self.write(document, to: $0) } ?? false)
             }
-            return
-        }
-        guard !session.hasConflict else {
-            report(SaveFailure(fileName: fileURL.lastPathComponent, reason: .changedOnDisk))
-            finish(false)
             return
         }
         finish(write(document))
@@ -317,13 +312,27 @@ final class FileLifecycleCoordinator {
             return false
         }
         let editor = document.editorController
-        // Without a file, the document gets one from an earlier save.
-        let replaceable = (chosenURL ?? editor.currentFileURL).map(editor.replaceableFile) ?? ReplaceableFile()
+        let replaceable: ReplaceableFile
+        if let fileURL = chosenURL ?? editor.currentFileURL {
+            do {
+                try editor.checkThatVersionIsChosen(for: fileURL)
+            } catch {
+                report(SaveFailure(fileName: fileURL.lastPathComponent, error: error), about: document)
+                return false
+            }
+            replaceable = editor.replaceableFile(at: fileURL)
+        } else {
+            // The document gets its file from an earlier save.
+            replaceable = ReplaceableFile()
+        }
         document.unfinishedSaves += 1
         let earlierSave = document.lastSave
         document.lastSave = Task { @MainActor in
             await earlierSave?.value
             let wentWell = await self.writeNow(document, to: chosenURL, replacing: replaceable)
+            if let fileURL = editor.currentFileURL {
+                self.controller?.workspaceCoordinator.catchUp(on: fileURL)
+            }
             document.unfinishedSaves -= 1
             if document.unfinishedSaves == 0 {
                 document.writtenVersions = [:]
@@ -378,15 +387,21 @@ final class FileLifecycleCoordinator {
         } catch {
             let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error)
             if failure != document.lastSaveFailure {
-                report(failure)
+                report(failure, about: document)
             }
             document.lastSaveFailure = failure
             return false
         }
     }
 
-    private func report(_ failure: SaveFailure) {
-        controller?.onError?(failure)
+    /// The sheet with the differences already asks which version to keep, so a sound is enough there. A
+    /// message would only come up once the user has chosen.
+    private func report(_ failure: SaveFailure, about document: WarmWorkspaceStack) {
+        if failure.reason == .changedOnDisk, document.editorController.activeDiffSheet != nil {
+            signalIgnoredCommand()
+        } else {
+            controller?.onError?(failure)
+        }
     }
 
     /// The file a symbolic link chosen in the save panel points to. Writing replaces what is at the
