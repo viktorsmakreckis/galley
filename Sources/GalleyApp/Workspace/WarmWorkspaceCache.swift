@@ -12,6 +12,8 @@ public final class WarmWorkspaceStack {
     /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
     /// file in it and quitting wait.
     var unfinishedSaves = 0
+    var lastSave: Task<Void, Never>?
+    var fileBeingSaved: URL?
 
     public init(
         editorController: GalleyEditorController,

@@ -65,9 +65,13 @@ final class AppQuitTests: FileLifecycleTestCase {
         XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateLater)
         window.performClose(nil)
         XCTAssertEqual(quits, 1, "a second terminate would exit without waiting for the save")
+        try await waitUntil { self.texts(in: window.attachedSheet).contains("“a.md” is still being saved.") }
+        window.performClose(nil)
+        XCTAssertEqual(window.delegate?.windowShouldClose?(window), false)
+        XCTAssertEqual(quits, 1)
 
         disk.letGo()
-        try await waitUntil { window.attachedSheet != nil }
+        try await waitUntil { self.texts(in: window.attachedSheet).contains { $0.contains("changes you made to “a.md”") } }
         try click("Cancel", in: window.attachedSheet)
         try await waitUntil { window.attachedSheet == nil }
         window.performClose(nil)

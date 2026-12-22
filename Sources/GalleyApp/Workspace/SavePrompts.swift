@@ -91,6 +91,29 @@ enum SavePrompts {
         }
     }
 
+    /// Returns what closes the sheet, or `nil` when there is no room for one.
+    static func showSlowSaveSheet(
+        in controller: MainWindowController,
+        fileName: String,
+        stopWaiting: @escaping () -> Void
+    ) -> (() -> Void)? {
+        guard let window = windowReadyForSheet(of: controller) else {
+            return nil
+        }
+        let alert = NSAlert()
+        alert.messageText = "“\(fileName)” is still being saved."
+        alert.informativeText = "Galley waits for this before it closes anything. "
+            + "If you stop waiting, everything stays open and the save goes on."
+        alert.addButton(withTitle: "Stop Waiting")
+        alert.beginSheetModal(for: window) { response in
+            alert.window.orderOut(nil)
+            if response == .alertFirstButtonReturn {
+                stopWaiting()
+            }
+        }
+        return { window.endSheet(alert.window, returnCode: .abort) }
+    }
+
     /// The panel adds the first type's extension to a name without one. A file that has no extension
     /// itself, such as `LICENSE`, keeps it that way.
     static func contentTypes(forSaving fileName: String) -> [UTType] {

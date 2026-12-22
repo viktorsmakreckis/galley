@@ -311,4 +311,222 @@ final class SlowSaveTests: FileLifecycleTestCase {
         try await waitUntil { desk.openFiles == ["new.md", "a.md"] }
         XCTAssertEqual(try desk.contents("new.md"), "")
     }
+
+    func testASaveThatNeverEndsHoldsUpNoOtherDocument() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        _ = try await startSlowSave(desk, of: "notes/a.md")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.type("edit ")
+        desk.press("s")
+        try await waitUntil { !desk.controller.isDocumentDirty }
+        XCTAssertEqual(try desk.contents("notes/b.md"), "edit # B\n")
+        saveCopy(desk, to: "copy.md")
+        try await waitUntil { desk.openFiles == ["a.md", "copy.md"] }
+        desk.press("w")
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
+    }
+
+    private func makeRealSheets(_ desk: Desk) -> NSWindow {
+        let window = desk.controller.window!
+        window.orderBack(nil)
+        desk.controller.askAboutUnsavedChanges = SavePrompts.showUnsavedChangesSheet
+        return window
+    }
+
+    private func isShowingSlowSave(_ window: NSWindow, of name: String) -> Bool {
+        texts(in: window.attachedSheet).contains("“\(name)” is still being saved.")
+    }
+
+    func testStoppingTheWaitKeepsEverything() async throws {
+        for isQuitting in [false, true] {
+            let desk = try makeDesk(notes)
+            let window = makeRealSheets(desk)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            if isQuitting {
+                XCTAssertEqual(desk.quit(), .terminateLater)
+            } else {
+                desk.press("w")
+            }
+            XCTAssertNil(window.attachedSheet, "a short wait shows nothing")
+            try await waitUntil { self.isShowingSlowSave(window, of: "a.md") }
+            try click("Stop Waiting", in: window.attachedSheet)
+            XCTAssertNil(window.attachedSheet)
+            XCTAssertEqual(desk.replies, isQuitting ? [false] : [])
+            XCTAssertEqual(desk.openFiles, ["b.md", "a.md"])
+            XCTAssertEqual(desk.text, "edit # A\n")
+
+            desk.press("1")
+            desk.type("edit ")
+            desk.press("s")
+            try await waitUntil { !desk.controller.isDocumentDirty }
+            XCTAssertEqual(try desk.contents("notes/b.md"), "edit # B\n")
+
+            disk.letGo()
+            try await waitUntil { !desk.controller.workspaces.contains(where: \.hasUnfinishedWork) }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+            XCTAssertEqual(desk.openFiles, ["b.md", "a.md"], "the close that was stopped doesn't come back")
+            XCTAssertEqual(desk.replies, isQuitting ? [false] : [])
+            XCTAssertEqual(desk.quit(), .terminateNow)
+        }
+    }
+
+    func testTheWaitEndsByItselfWhenTheSaveDoes() async throws {
+        for isQuitting in [false, true] {
+            let desk = try makeDesk(notes)
+            let window = makeRealSheets(desk)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            if isQuitting {
+                XCTAssertEqual(desk.quit(), .terminateLater)
+            } else {
+                desk.press("w")
+            }
+            try await waitUntil { self.isShowingSlowSave(window, of: "a.md") }
+            disk.letGo()
+            try await waitUntil { isQuitting ? desk.replies == [true] : desk.controller.workspaces.isEmpty }
+            XCTAssertNil(window.attachedSheet)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        }
+    }
+
+    /// Afterwards the save has ended, but nothing on the main thread has heard of it yet.
+    private func blockTheMainThread(untilExists fileURL: URL) {
+        for _ in 0..<1_000 where !FileManager.default.fileExists(atPath: fileURL.path) {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    func testStopAndTheEndOfTheSaveAtOnceGiveOneAnswer() async throws {
+        for isStopFirst in [false, true] {
+            let desk = try makeDesk(notes)
+            let window = makeRealSheets(desk)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            let disk = makeSlow(desk.url("copy.md"))
+            saveCopy(desk, to: "copy.md")
+            XCTAssertEqual(desk.quit(), .terminateLater)
+            try await waitUntil { self.isShowingSlowSave(window, of: "copy.md") }
+            let stop = try XCTUnwrap(views(NSButton.self, in: window.attachedSheet).first { $0.title == "Stop Waiting" })
+            disk.letGo()
+            if isStopFirst {
+                blockTheMainThread(untilExists: desk.url("copy.md"))
+                XCTAssertTrue(desk.replies.isEmpty)
+            } else {
+                try await waitUntil { !desk.replies.isEmpty }
+            }
+            stop.performClick(nil)
+            try await waitUntil { !desk.controller.workspaces.contains(where: \.hasUnfinishedWork) }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(desk.replies, [!isStopFirst])
+            XCTAssertEqual(try desk.contents("copy.md"), "# A\n")
+            XCTAssertFalse(desk.controller.fileLifecycle.isAsking)
+        }
+    }
+
+    func testTheWaitShowsUpOnceAnotherSheetIsGone() async throws {
+        let desk = try makeDesk(notes)
+        let window = makeRealSheets(desk)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        _ = try await startSlowSave(desk, of: "notes/a.md")
+        let otherSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+        window.beginSheet(otherSheet) { _ in }
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        try await Task.sleep(for: .milliseconds(1_300))
+        XCTAssertTrue(window.attachedSheet === otherSheet)
+        XCTAssertTrue(desk.replies.isEmpty)
+        window.endSheet(otherSheet)
+        otherSheet.orderOut(nil)
+        try await waitUntil { self.isShowingSlowSave(window, of: "a.md") }
+        try click("Stop Waiting", in: window.attachedSheet)
+        XCTAssertEqual(desk.replies, [false])
+    }
+
+    func testQuittingAsksAboutTheOthersBeforeItWaits() async throws {
+        let desk = try makeDesk(notes)
+        let window = makeRealSheets(desk)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.type("edit ")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        desk.type("late ")
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        XCTAssertTrue(texts(in: window.attachedSheet).contains { $0.contains("“b.md”") })
+        try click("Save", in: window.attachedSheet)
+        try await waitUntil { self.isShowingSlowSave(window, of: "a.md") }
+        XCTAssertEqual(try desk.contents("notes/b.md"), "edit # B\n")
+        disk.letGo()
+        try await waitUntil { self.texts(in: window.attachedSheet).contains { $0.contains("changes you made to “a.md”") } }
+        try click("Don’t Save", in: window.attachedSheet)
+        XCTAssertEqual(desk.replies, [true])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+    }
+
+    func testASaveThatFailsBehindAQuestionStopsTheQuit() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        saveCopy(desk, to: "missing/copy.md")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.type("edit ")
+        var answer: ((UnsavedChangesChoice) -> Void)?
+        desk.controller.askAboutUnsavedChanges = { _, _, completion in answer = completion }
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        try await waitUntil { !desk.errors.isEmpty }
+        answer?(.discard)
+        XCTAssertEqual(desk.replies, [false], "the copy the user asked for doesn't exist")
+    }
+
+    func testTwoDocumentsHeadingForOneFileTakeTurns() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        let disk = makeSlow(desk.url("new.md"))
+        saveCopy(desk, to: "new.md")
+        try await waitUntil { disk.isHoldingASave }
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        saveCopy(desk, to: "new.md")
+        disk.letGo()
+        try await waitUntil { !desk.errors.isEmpty }
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "new.md", reason: .openInAnotherWorkspace)])
+        XCTAssertEqual(desk.openFiles, ["new.md", "b.md"])
+        XCTAssertEqual(try desk.contents("new.md"), "# A\n")
+    }
+
+    func testAFileThatIsOpenElsewhereIsRefusedWithoutWaiting() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        saveCopy(desk, to: "notes/a.md")
+        try await waitUntil { !desk.errors.isEmpty }
+        disk.letGo()
+        try await waitUntil { !desk.controller.workspaces.contains(where: \.hasUnfinishedWork) }
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "a.md", reason: .openInAnotherWorkspace)])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+    }
+
+    func testOneFileEditedInTwoWorkspacesIsNotOverwritten() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.type("first ")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("second ")
+        desk.press("1")
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        desk.press("2")
+        desk.press("s")
+        disk.letGo()
+        try await waitUntil { !desk.errors.isEmpty }
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "a.md", reason: .changedOnDisk)])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "first # A\n")
+        XCTAssertEqual(desk.text, "second # A\n")
+    }
 }
