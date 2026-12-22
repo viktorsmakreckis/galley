@@ -1,0 +1,234 @@
+import AppKit
+@testable import GalleyApp
+@testable import GalleyCore
+
+final class KeyWindow: NSWindow {
+    var isKey = true
+    /// The window stays in `NSApp.windows` after the test, and the text view in it still needs its controller.
+    var editorController: GalleyEditorController?
+    override var isKeyWindow: Bool { isKey }
+    override var canBecomeKey: Bool { true }
+}
+
+/// An editor in a window that counts as key, driven the way AppKit drives it.
+@MainActor
+final class EditorHarness {
+    let window: KeyWindow
+    let controller: GalleyEditorController
+    var followed: [ResolvedLinkTarget] = []
+    var textView: GalleyTextView { controller.textView }
+    var text: String { textView.galleyTextStorage.string }
+    var scrollY: CGFloat { controller.scrollView.contentView.bounds.origin.y }
+
+    init(_ text: String, width: CGFloat = 1_000) {
+        _ = NSApplication.shared
+        window = KeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 700),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller = GalleyEditorController(frame: window.contentLayoutRect, chromeMode: .technicalIDE)
+        window.editorController = controller
+        window.contentView = controller.scrollView
+        window.orderBack(nil)
+        window.makeFirstResponder(controller.textView)
+        controller.loadDocument(text: text, stabilize: true)
+        textView.onFollowLink = { [unowned self] in followed.append($0) }
+        layout()
+    }
+
+    func layout() {
+        window.layoutIfNeeded()
+        controller.layoutVisibleViewport()
+        window.displayIfNeeded()
+    }
+
+    func range(_ needle: String) -> NSRange {
+        let range = (text as NSString).range(of: needle)
+        precondition(range.location != NSNotFound, "'\(needle)' is not in the text")
+        return range
+    }
+
+    func frame(at offset: Int) -> CGRect {
+        controller.selectionFrames(for: NSRange(location: offset, length: 1)).first ?? .null
+    }
+
+    func center(of needle: String) -> NSPoint {
+        let range = range(needle)
+        let frame = frame(at: range.location + range.length / 2)
+        return NSPoint(x: frame.midX, y: frame.midY)
+    }
+
+    func fragment(of needle: String) -> GalleyLayoutFragment {
+        let storage = textView.galleyContentStorage
+        let location = storage.location(storage.documentRange.location, offsetBy: range(needle).location)!
+        return textView.galleyTextLayoutManager.textLayoutFragment(for: location) as! GalleyLayoutFragment
+    }
+
+    func tableTextPoint(onRowOf needle: String, target: String) -> NSPoint? {
+        let y = fragment(of: needle).layoutFragmentFrame.midY + textView.textContainerOrigin.y
+        return stride(from: CGFloat(0), to: textView.bounds.width, by: 2)
+            .map { NSPoint(x: $0, y: y) }
+            .first { textView.link(atViewPoint: $0)?.target == .relativeFile(path: target, anchor: nil) }
+    }
+
+    func checkboxCenter(onLineOf needle: String) -> NSPoint? {
+        fragment(of: needle).taskCheckboxContainerHitRect().map {
+            NSPoint(x: $0.midX + textView.textContainerOrigin.x, y: $0.midY + textView.textContainerOrigin.y)
+        }
+    }
+
+    func event(_ type: NSEvent.EventType, at viewPoint: NSPoint, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type,
+            location: textView.convert(viewPoint, to: nil),
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )!
+    }
+
+    /// Sent to the view under the pointer, because `NSWindow.sendEvent` drops plain clicks while the test
+    /// process is inactive. The mouse up waits in the queue first, because NSTextView tracks a plain click
+    /// until it sees one.
+    func click(_ point: NSPoint, _ modifiers: NSEvent.ModifierFlags = [], releaseAt release: NSPoint? = nil) {
+        NSApp.postEvent(event(.leftMouseUp, at: release ?? point, modifiers), atStart: true)
+        let down = event(.leftMouseDown, at: point, modifiers)
+        let view = window.contentView!.superview!.hitTest(down.locationInWindow)!
+        view.mouseDown(with: down)
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) {
+            view.mouseUp(with: up)
+        }
+        layout()
+    }
+
+    func pressCommand(_ isDown: Bool) {
+        textView.flagsChanged(
+            with: NSEvent.keyEvent(
+                with: .flagsChanged,
+                location: .zero,
+                modifierFlags: isDown ? .command : [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 55
+            )!
+        )
+    }
+
+    /// Ends the event's undo group, which AppKit does between two real events.
+    func finishEvent() {
+        RunLoop.current.run(until: Date())
+    }
+
+    func type(_ text: String) {
+        textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEvent()
+        layout()
+    }
+
+    func undo() {
+        textView.undoManager!.undo()
+        finishEvent()
+        layout()
+    }
+
+    func redo() {
+        textView.undoManager!.redo()
+        finishEvent()
+        layout()
+    }
+
+    enum Key: String {
+        case enter = "\r"
+        case tab = "\t"
+        case backtab = "\u{19}"
+    }
+
+    /// Sends a real key press through the window, so it reaches the text view by way of its input context.
+    func press(_ key: Key) {
+        window.sendEvent(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: key == .backtab ? .shift : [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: key.rawValue,
+                charactersIgnoringModifiers: key.rawValue,
+                isARepeat: false,
+                keyCode: key == .enter ? 36 : 48
+            )!
+        )
+        finishEvent()
+        layout()
+    }
+
+    func run(_ command: CommandId) {
+        textView.doCommand(by: Selector(CommandRegistry.default.descriptor(for: command).selectorName))
+        finishEvent()
+        layout()
+    }
+
+    func select(_ range: NSRange) {
+        controller.setSelection(range)
+        finishEvent()
+        layout()
+    }
+
+    func compose(_ text: String) {
+        textView.setMarkedText(
+            text,
+            selectedRange: NSRange(location: text.utf16.count, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+    }
+
+    /// The text with the caret drawn as `¦`, or the selection drawn as `‹›`.
+    var marked: String {
+        get {
+            let marked = NSMutableString(string: text)
+            let selection = textView.selectedRange()
+            if selection.length == 0 {
+                marked.insert("¦", at: selection.location)
+            } else {
+                marked.insert("›", at: NSMaxRange(selection))
+                marked.insert("‹", at: selection.location)
+            }
+            return marked as String
+        }
+        set {
+            let (text, selection) = Self.parse(newValue)
+            controller.loadDocument(text: text, stabilize: true)
+            select(selection)
+        }
+    }
+
+    private static func parse(_ marked: String) -> (text: String, selection: NSRange) {
+        let text = NSMutableString(string: marked)
+        func remove(_ mark: String) -> Int? {
+            let range = text.range(of: mark)
+            guard range.location != NSNotFound else {
+                return nil
+            }
+            text.deleteCharacters(in: range)
+            return range.location
+        }
+        if let caret = remove("¦") {
+            return (text as String, NSRange(location: caret, length: 0))
+        }
+        let start = remove("‹")!
+        let end = remove("›")!
+        return (text as String, NSRange(location: start, length: end - start))
+    }
+}

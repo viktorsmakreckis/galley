@@ -640,6 +640,18 @@ public final class CommandPaletteValidationEngine {
                 return livePathReferencePreview
             }
             return "Copy repo-relative path and active heading anchor"
+        case .toggleBold:
+            return "Wrap or unwrap the selection in **"
+        case .toggleItalic:
+            return "Wrap or unwrap the selection in *"
+        case .toggleStrikethrough:
+            return "Wrap or unwrap the selection in ~~"
+        case .toggleInlineCode:
+            return "Wrap or unwrap the selection in backticks"
+        case .insertLink:
+            return "Link the selection, to the copied URL if there is one"
+        case .toggleTaskCheckbox:
+            return "Check or uncheck the task, or make the line a task"
         case .toggleOutline:
             switch chromeMode {
             case .technicalIDE:

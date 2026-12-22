@@ -11,11 +11,9 @@
 ///   the same grammar the editor renders with, so "already bold" means what the user sees.
 public struct MarkdownEditAssistant {
     let source: MarkdownSource
-    let lineEndingProfile: LineEndingProfile
 
-    public init(engine: DualGrammarEngine, lineEndingProfile: LineEndingProfile = .lf) {
+    public init(engine: DualGrammarEngine) {
         source = MarkdownSource(engine: engine)
-        self.lineEndingProfile = lineEndingProfile
     }
 
     /// `splices` must be in ascending order.

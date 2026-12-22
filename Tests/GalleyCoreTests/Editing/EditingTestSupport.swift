@@ -39,8 +39,8 @@ struct MarkedText: Equatable, CustomStringConvertible {
         )
     }
 
-    func assistant(lineEndings: LineEndingProfile = .lf) -> MarkdownEditAssistant {
-        MarkdownEditAssistant(engine: DualGrammarEngine(text), lineEndingProfile: lineEndings)
+    func assistant() -> MarkdownEditAssistant {
+        MarkdownEditAssistant(engine: DualGrammarEngine(text))
     }
 
     var description: String {

@@ -217,6 +217,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onToggleTaskCheckbox = { [weak self] checkbox in
             self?.toggleTaskCheckbox(checkbox)
         }
+        editorView.onMarkdownEdit = { [weak self] plan, actionName in
+            self?.applyMarkdownEdit(plan, actionName: actionName)
+        }
         editorView.onDidChangeText = { [weak self] in
             self?.flushPendingPostEditDirtyRanges()
         }
@@ -1273,34 +1276,91 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         applySelectionConcealmentUpdate(clampedRange)
     }
 
+    /// Leaves the caret alone. Moving it into the task would reveal its raw Markdown.
     func toggleTaskCheckbox(_ checkbox: TaskCheckboxHitTarget) {
-        replaceTaskMark(
-            at: NSRange(location: checkbox.bracketRange.lowerBound.rawValue + 1, length: 1),
-            with: checkbox.isChecked ? " " : "x"
+        let task = UTF16Range(emptyAt: checkbox.bracketRange.lowerBound)
+        guard let plan = textView.editAssistant.toggleTask(selection: task) else {
+            return
+        }
+        perform(
+            UndoableEdit(
+                range: plan.replacementRange.nsRange,
+                text: plan.replacementText,
+                selection: nil,
+                actionName: "Toggle Task"
+            )
         )
     }
 
-    /// Registers its own undo step. The one NSTextView would register selects the restored
-    /// character, which moves the caret into the task and reveals its raw Markdown.
-    private func replaceTaskMark(at range: NSRange, with mark: String) {
+    func applyMarkdownEdit(_ plan: MarkdownEditPlan, actionName: String) {
+        perform(
+            UndoableEdit(
+                range: plan.replacementRange.nsRange,
+                text: plan.replacementText,
+                selection: (before: textView.selectedRange(), after: plan.newSelection.nsRange),
+                actionName: actionName
+            )
+        )
+    }
+
+    private struct UndoableEdit {
+        let range: NSRange
+        let text: String
+        /// `nil` leaves the caret where the user has it.
+        let selection: (before: NSRange, after: NSRange)?
+        let actionName: String
+
+        var editedRange: NSRange {
+            NSRange(location: range.location, length: text.utf16.count)
+        }
+
+        func reversed(restoring previousText: String) -> UndoableEdit {
+            UndoableEdit(
+                range: editedRange,
+                text: previousText,
+                selection: selection.map { (before: $0.after, after: $0.before) },
+                actionName: actionName
+            )
+        }
+    }
+
+    /// Registers its own undo step. The one NSTextView would register selects the restored text
+    /// instead of what the user had selected.
+    private func perform(_ edit: UndoableEdit) {
         let storage = textView.galleyTextStorage
-        let previousMark = (storage.string as NSString).substring(with: range)
-        let selection = textView.selectedRange()
+        let reversed = edit.reversed(restoring: (storage.string as NSString).substring(with: edit.range))
+        let selection = edit.selection?.after ?? textView.selectedRange()
         let scrollY = scrollView.contentView.bounds.origin.y
 
         textView.breakUndoCoalescing()
         editorUndoManager.registerUndo(withTarget: self) { editor in
             MainActor.assumeIsolated {
-                editor.replaceTaskMark(at: range, with: previousMark)
-                editor.textView.scrollRangeToVisible(range)
+                editor.perform(reversed)
             }
         }
-        editorUndoManager.setActionName("Toggle Task")
+        editorUndoManager.setActionName(edit.actionName)
 
-        storage.replaceCharacters(in: range, with: mark)
+        storage.replaceCharacters(in: edit.range, with: edit.text)
         textView.didChangeText()
+        textView.clearSelectionAnchor()
         setSelection(selection)
         restoreScrollY(scrollY)
+        scrollIntoView(edit.selection?.after ?? edit.editedRange)
+    }
+
+    /// Does not scroll when part of a selection is already on screen, so formatting a selection taller
+    /// than the window stays in place.
+    private func scrollIntoView(_ range: NSRange) {
+        let ends = [range.location, max(range.location, NSMaxRange(range) - 1)]
+        let frames = ends.flatMap { selectionFrames(for: NSRange(location: $0, length: 1)) }
+        if range.length > 0, let first = frames.first {
+            let lines = frames.dropFirst().reduce(first) { $0.union($1) }
+            let visible = textView.visibleRect
+            if lines.minY < visible.maxY, lines.maxY > visible.minY {
+                return
+            }
+        }
+        textView.scrollRangeToVisible(range)
     }
 
     public func layoutVisibleViewport() {

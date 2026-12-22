@@ -49,6 +49,14 @@ Galley defines these default shortcuts:
 | `Cmd+N` | New File |
 | `Cmd+S` | Save active buffer |
 | `Cmd+Shift+S` | Save As |
+| `Return` | Continue the list, task or quote. On an empty item, end it |
+| `Tab` and `Shift+Tab` | Indent or outdent list items |
+| `Cmd+B` | Bold |
+| `Cmd+I` | Italic |
+| `Cmd+Shift+X` | Strikethrough |
+| `Cmd+E` | Inline code |
+| `Cmd+K` | Insert a link. A copied web address becomes its destination |
+| `Cmd+L` | Check or uncheck the task, or make the line a task |
 | `Cmd+C` | Copy raw Markdown source |
 | `Cmd+Shift+C` | Copy rendered rich text as HTML, RTF, and plain-text fallback |
 | `Cmd+Shift+Opt+C` | Copy repo-relative path and heading anchor |

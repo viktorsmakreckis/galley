@@ -50,9 +50,12 @@ struct MarkdownSource {
         units(inBytes: byteOffset(at: range.lowerBound)..<byteOffset(at: range.upperBound))
     }
 
-    /// The line's own ending. The last line has none, so it takes the one above it, then `fallback`.
-    func lineEnding(near line: SourceLine, fallback: LineEndingProfile) -> LineEnding {
-        line.ending ?? self.line(before: line)?.ending ?? fallback.ending(forLineAt: 0)
+    /// The line's own ending. The last line has none, so it takes the one above it.
+    ///
+    /// A loaded file holds LF only, and `FileCodec` writes its real endings back on save. Text pasted
+    /// from elsewhere can still bring CRLF or CR into the buffer.
+    func lineEnding(near line: SourceLine) -> LineEnding {
+        line.ending ?? self.line(before: line)?.ending ?? .lf
     }
 
     /// Clamps to the document and widens to whole characters, so no edit lands inside a CRLF,

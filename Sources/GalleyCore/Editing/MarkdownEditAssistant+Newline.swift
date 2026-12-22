@@ -15,7 +15,7 @@ extension MarkdownEditAssistant {
             return nil
         }
         let caret = selection.lowerBound - line.start
-        let newline = Array(source.lineEnding(near: line, fallback: lineEndingProfile).string.utf16)
+        let newline = Array(source.lineEnding(near: line).string.utf16)
 
         let literalDepth = source.literalBlockQuoteDepth(on: line) ?? (prefix.opensFence ? prefix.quoteDepth : nil)
         if let literalDepth {

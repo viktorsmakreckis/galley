@@ -427,6 +427,8 @@ final class PanelsTests: XCTestCase {
             expectedFocus: .editor
         )
         XCTAssertTrue(editorLinkSnapshot.isEnabled(.followLink))
+        XCTAssertTrue(editorLinkSnapshot.isEnabled(.toggleBold))
+        XCTAssertEqual(editorLinkSnapshot.row(for: .toggleBold)?.categoryDisplayName, "Editor")
 
         triggerSyntheticConflict(on: controller, fileURL: archURL, caretOffset: bodyRange.location)
         XCTAssertTrue(controller.hasDocumentConflict)
@@ -460,6 +462,7 @@ final class PanelsTests: XCTestCase {
             expectedFocus: .outline
         )
         XCTAssertEqual(outlineSnapshot.row(for: .copyMarkdown)?.disabledReason, "Disabled · outline focus")
+        XCTAssertEqual(outlineSnapshot.row(for: .toggleBold)?.disabledReason, "Disabled · outline focus")
         XCTAssertTrue(outlineSnapshot.isEnabled(.saveDocument))
         coreParityChecksPassed += countCoreParityMatches(
             commands: sevenCoreCommands,
@@ -504,6 +507,7 @@ final class PanelsTests: XCTestCase {
             expectedFocus: .editor
         )
         XCTAssertEqual(imeSnapshot.row(for: .saveDocument)?.disabledReason, "Disabled · IME active")
+        XCTAssertEqual(imeSnapshot.row(for: .toggleBold)?.disabledReason, "Disabled · IME active")
         textView.unmarkText()
 
         XCTAssertEqual(coreParityChecksPassed, 35)
@@ -883,7 +887,7 @@ final class PanelsTests: XCTestCase {
         let keymapURL = tempDir.appendingPathComponent("keymap.json")
         let json = """
         {
-          "openQuickSwitcher": "Cmd+K",
+          "openQuickSwitcher": "Cmd+U",
           "openCommandPalette": "Cmd+Shift+L",
           "toggleViewMode": "Cmd+Shift+K"
         }
@@ -907,7 +911,7 @@ final class PanelsTests: XCTestCase {
         let palette = panelCoordinator.commandPalettePanel
         XCTAssertEqual(palette.keycapLabels(for: .openCommandPalette), ["⇧", "⌘", "L"])
         XCTAssertEqual(palette.keycapLabels(for: .toggleViewMode), ["⇧", "⌘", "K"])
-        XCTAssertEqual(palette.keycapLabels(for: .openQuickSwitcher), ["⌘", "K"])
+        XCTAssertEqual(palette.keycapLabels(for: .openQuickSwitcher), ["⌘", "U"])
         panelCoordinator.dismissActivePanel(restoreFocus: true)
 
         let searchField = PanelSearchTextField(

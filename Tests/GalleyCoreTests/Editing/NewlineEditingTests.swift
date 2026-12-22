@@ -123,14 +123,6 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n- b¦\r\n- c", "- a\n- b\r\n- ¦\r\n- c")
     }
 
-    func testOnlyLineFollowsTheDocumentProfile() throws {
-        for (profile, ending) in [(LineEndingProfile.crlf, "\r\n"), (.cr, "\r"), (.lf, "\n")] {
-            let start = MarkedText("- a¦")
-            let plan = try XCTUnwrap(start.assistant(lineEndings: profile).insertNewline(selection: start.selection))
-            XCTAssertEqual(plan.replacementText, "\(ending)- ")
-        }
-    }
-
     func testLiteralTextNeverContinuesAList() {
         assertPlainEnter("```\n- one¦\n```")
         assertPlainEnter("```\n- one¦")

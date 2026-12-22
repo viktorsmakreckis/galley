@@ -2,6 +2,7 @@ public enum CommandCategory: String, Sendable, Equatable, Hashable, Codable, Cas
     case file
     case navigation
     case clipboard
+    case editing
     case view
     case workspace
     case conflict
@@ -284,6 +285,11 @@ public struct CommandRegistry: Sendable, Equatable {
         let nonPaletteContexts: Set<FocusContext> = [.editor, .outline, .emptyWorkspace]
         let workspaceContexts: Set<FocusContext> = [.editor, .outline]
         let editorOnly: Set<FocusContext> = [.editor]
+        let editing = CommandEnablementRule(
+            allowedFocusContexts: editorOnly,
+            requiresActiveDocument: true,
+            requiresUnmarkedIME: true
+        )
 
         return [
             makeDescriptor(
@@ -379,6 +385,48 @@ public struct CommandRegistry: Sendable, Equatable {
                     requiresActiveDocument: true,
                     requiresUnmarkedIME: true
                 )
+            ),
+            makeDescriptor(
+                id: .toggleBold,
+                title: "Bold",
+                category: .editing,
+                defaultChord: makeChord("b", [.command]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
+                id: .toggleItalic,
+                title: "Italic",
+                category: .editing,
+                defaultChord: makeChord("i", [.command]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
+                id: .toggleStrikethrough,
+                title: "Strikethrough",
+                category: .editing,
+                defaultChord: makeChord("x", [.command, .shift]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
+                id: .toggleInlineCode,
+                title: "Inline Code",
+                category: .editing,
+                defaultChord: makeChord("e", [.command]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
+                id: .insertLink,
+                title: "Insert Link",
+                category: .editing,
+                defaultChord: makeChord("k", [.command]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
+                id: .toggleTaskCheckbox,
+                title: "Toggle Task Checkbox",
+                category: .editing,
+                defaultChord: makeChord("l", [.command]),
+                enablementRule: editing
             ),
             makeDescriptor(
                 id: .toggleOutline,

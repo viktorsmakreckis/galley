@@ -270,6 +270,12 @@ final class CommandsTests: XCTestCase {
             (.copyMarkdown, "Copy Markdown", .clipboard, "Cmd+C"),
             (.copyRenderedRichText, "Copy Rendered Rich Text", .clipboard, "Cmd+Shift+C"),
             (.copyPathAndHeadingReference, "Copy Path and Heading Reference", .clipboard, "Cmd+Shift+Opt+C"),
+            (.toggleBold, "Bold", .editing, "Cmd+B"),
+            (.toggleItalic, "Italic", .editing, "Cmd+I"),
+            (.toggleStrikethrough, "Strikethrough", .editing, "Cmd+Shift+X"),
+            (.toggleInlineCode, "Inline Code", .editing, "Cmd+E"),
+            (.insertLink, "Insert Link", .editing, "Cmd+K"),
+            (.toggleTaskCheckbox, "Toggle Task Checkbox", .editing, "Cmd+L"),
             (.toggleOutline, "Toggle Outline", .view, "Cmd+Shift+\\"),
             (.toggleViewMode, "Toggle View Mode", .view, "Cmd+Shift+M"),
             (.setAppearanceSystem, "Appearance: System", .view, nil),
@@ -337,7 +343,13 @@ final class CommandsTests: XCTestCase {
                 .followLink,
                 .copyMarkdown,
                 .copyRenderedRichText,
-                .copyPathAndHeadingReference
+                .copyPathAndHeadingReference,
+                .toggleBold,
+                .toggleItalic,
+                .toggleStrikethrough,
+                .toggleInlineCode,
+                .insertLink,
+                .toggleTaskCheckbox
             ])
         )
 
@@ -396,6 +408,10 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(registry.isEnabled(.copyRenderedRichText, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.copyPathAndHeadingReference, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.followLink, in: activeDocMarkedIME))
+        for command in registry.allDescriptors.filter({ $0.category == .editing }).map(\.id) {
+            XCTAssertFalse(registry.isEnabled(command, in: activeDocMarkedIME))
+            XCTAssertFalse(registry.isEnabled(command, in: noDocSingleWorkspace))
+        }
         XCTAssertFalse(registry.isEnabled(.reloadFromDisk, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.keepMyEdits, in: activeDocMarkedIME))
         XCTAssertFalse(registry.isEnabled(.viewConflictDiff, in: activeDocMarkedIME))
@@ -519,10 +535,10 @@ final class CommandsTests: XCTestCase {
         assertInjective(displaceResult.registry)
 
         let dupUnclaimedDefault = base.applying(overrides: [
-            .openQuickSwitcher: chord("Cmd+K"),
-            .toggleOutline: chord("Cmd+K")
+            .openQuickSwitcher: chord("Cmd+U"),
+            .toggleOutline: chord("Cmd+U")
         ])
-        XCTAssertEqual(dupUnclaimedDefault.registry.effectiveChord(for: .openQuickSwitcher), chord("Cmd+K"))
+        XCTAssertEqual(dupUnclaimedDefault.registry.effectiveChord(for: .openQuickSwitcher), chord("Cmd+U"))
         XCTAssertEqual(dupUnclaimedDefault.registry.effectiveChord(for: .toggleOutline), chord("Cmd+Shift+\\"))
         XCTAssertEqual(
             dupUnclaimedDefault.diagnostics,
@@ -532,7 +548,7 @@ final class CommandsTests: XCTestCase {
                     reason: .duplicateChordOverride(
                         command: .toggleOutline,
                         existingCommand: .openQuickSwitcher,
-                        chord: chord("Cmd+K")
+                        chord: chord("Cmd+U")
                     )
                 )
             ]

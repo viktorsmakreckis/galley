@@ -180,6 +180,20 @@ public enum MainMenuBuilder {
             )
             selectAllItem.keyEquivalentModifierMask = [.command]
             editMenu.addItem(selectAllItem)
+            editMenu.addItem(.separator())
+
+            let formatItem = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+            let formatMenu = NSMenu(title: "Format")
+            formatMenu.autoenablesItems = true
+            formatMenu.addItem(makeCommandItem(.toggleBold))
+            formatMenu.addItem(makeCommandItem(.toggleItalic))
+            formatMenu.addItem(makeCommandItem(.toggleStrikethrough))
+            formatMenu.addItem(makeCommandItem(.toggleInlineCode))
+            formatMenu.addItem(.separator())
+            formatMenu.addItem(makeCommandItem(.insertLink))
+            formatMenu.addItem(makeCommandItem(.toggleTaskCheckbox))
+            formatItem.submenu = formatMenu
+            editMenu.addItem(formatItem)
         }
 
         appendSubmenu("View") { viewMenu in
