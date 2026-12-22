@@ -390,7 +390,8 @@ internal final class HostedOracleApp {
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
         builtMenu: BuiltMainMenu = MainMenuBuilder.build(registry: .default),
         sessionFileURL explicitSessionURL: URL? = nil,
-        documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO()
+        documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
+        appearanceController: AppearanceController = .shared
     ) throws {
         _ = NSApplication.shared
 
@@ -409,7 +410,7 @@ internal final class HostedOracleApp {
             sessionStore: sessionStore,
             warmCapacity: warmCapacity
         )
-        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMenu)
+        let coordinator = GalleyInputCoordinator(builtMainMenu: builtMenu, appearanceController: appearanceController)
         coordinator.attach(to: controller, installEventMonitor: false)
 
         guard let window = controller.window else {
@@ -457,6 +458,18 @@ internal final class HostedOracleApp {
                 keyCode: keyCode
             )
         )
+    }
+
+    func press(_ characters: String, _ modifiers: NSEvent.ModifierFlags = .command, keyCode: UInt16 = 0) throws {
+        let event = try synthesizeKeyEvent(characters: characters, modifiers: modifiers, keyCode: keyCode)
+        XCTAssertTrue(coordinator.dispatchKeyEvent(event), "nothing handled \(characters.debugDescription)")
+        finishEvent()
+    }
+
+    /// Ends the event's undo group, which AppKit does between two real events.
+    func finishEvent() {
+        RunLoop.current.run(until: Date())
+        refreshLayout()
     }
 
     @discardableResult
@@ -617,4 +630,81 @@ internal func oracleWaitUntil(
         try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
     }
     return condition()
+}
+
+/// Draws only the views that asked for it, so one that missed an appearance change keeps its old colors here.
+@MainActor
+internal struct WindowLook {
+    private let layerColors: [String]
+    private let pixels: [UInt8]
+
+    init(of window: NSWindow, withoutTextIn identifiers: Set<String>) throws {
+        let root = try XCTUnwrap(window.contentView)
+        Self.clearText(in: root, identifiers: identifiers)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+
+        layerColors = Self.visibleLayerColors(of: root, path: "")
+        let layer = try XCTUnwrap(root.layer)
+        let width = Int(root.bounds.width), height = Int(root.bounds.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: bytes.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            layer.render(in: context)
+        }
+        self.pixels = pixels
+    }
+
+    func differingLayerColors(from other: WindowLook) -> [String] {
+        layerColors.difference(from: other.layerColors).map { change in
+            switch change {
+            case .insert(_, let color, _): "has \(color)"
+            case .remove(_, let color, _): "lacks \(color)"
+            }
+        }
+    }
+
+    func differingPixels(from other: WindowLook) -> Int {
+        guard pixels.count == other.pixels.count else {
+            return max(pixels.count, other.pixels.count) / 4
+        }
+        return stride(from: 0, to: pixels.count, by: 4).count { pixel in
+            (pixel..<pixel + 4).contains { abs(Int(pixels[$0]) - Int(other.pixels[$0])) > 8 }
+        }
+    }
+
+    private static func clearText(in view: NSView, identifiers: Set<String>) {
+        if let field = view as? NSTextField, identifiers.contains(field.accessibilityIdentifier()) {
+            field.stringValue = ""
+        }
+        for child in view.subviews {
+            clearText(in: child, identifiers: identifiers)
+        }
+    }
+
+    private static func visibleLayerColors(of view: NSView, path: String) -> [String] {
+        guard !view.isHidden else {
+            return []
+        }
+        let path = "\(path)/\(type(of: view))"
+        let colors = [
+            ("fill", view.layer?.backgroundColor),
+            ("border", view.layer?.borderColor),
+            ("shadow", view.layer?.shadowColor)
+        ].compactMap { name, color in
+            color.map { "\(path) \(name) \($0.components ?? [])" }
+        }
+        return colors + view.subviews.flatMap { visibleLayerColors(of: $0, path: path) }
+    }
 }

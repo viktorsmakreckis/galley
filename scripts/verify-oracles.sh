@@ -13,9 +13,9 @@ usage() {
     cat <<'EOF'
 Usage: scripts/verify-oracles.sh [options]
 
-Build Release Galley.app, execute all six non-negotiable acceptance oracles,
-run TSan and ASan gates, capture final review screenshots, and emit an
-auditable JSON report at .build/oracle-report.json.
+Build Release Galley.app, execute the six v1.0 and six v1.1 acceptance oracles,
+run TSan and ASan gates, capture final review screenshots in Light and Dark, and
+emit an auditable JSON report at .build/oracle-report.json.
 
 Options:
   --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation
@@ -181,13 +181,51 @@ run_live_ax_inspect() {
     return "$ax_rc"
 }
 
+# Every sentence of docs/v1.1/SPEC.md section 3, and what proves it: oracle | sentence | checks.
+#   Class/test    the test ran in one of the steps below, and passed every time
+#   step:<id>     the step succeeded
+#   v1.0          all six v1.0 oracles pass
+#   full:<check>  needs a real display and an idle machine, so only full mode runs it
+#   manual:<why>  nothing here proves it
+V11_CLAUSES="$RUN_TMP_DIR/v11-clauses.txt"
+cat > "$V11_CLAUSES" <<'EOF'
+0 | All six v1.0 oracles still pass | v1.0
+1 | Badges, shortcut pills, focus and validation text, DP footers, "Unvisited" and the outline keycaps are gone | V11OraclesTests/testOracle1NoScreenShowsLeftoverCopy; ChromeTests/testBreadcrumbBarOmitsEngineBadgeWhilePreservingModeBreadcrumbsAndDirtyDot; ChromeTests/testFloatingOutlineHeaderShowsOnlyOnThisPageWithoutShortcutKeycaps
+1 | The Quick Switcher keeps its "0.00 ms · 35k" readout | V11OraclesTests/testOracle1NoScreenShowsLeftoverCopy
+1 | Recency labels show on visited rows only | V11OraclesTests/testOracle1NoScreenShowsLeftoverCopy; PanelsTests/testQuickSwitcherCopyCleanupRecencyLabelsAndMatchSummary
+1 | The Command Palette footer reads "↑↓ Navigate   ↵ Run   ⎋ Dismiss" | V11OraclesTests/testOracle1NoScreenShowsLeftoverCopy; PanelsTests/testCommandPaletteCopyCleanupLayoutAndFooterCounts
+2 | Window chrome, canvas, panels, conflict banner and diff sheet follow a live switch, with no stale layer color | V11OraclesTests/testOracle2SwitchingLiveLooksLikeStartingInThatAppearance; ChromeTests/testTenLiveLightDarkSwitchesRefreshAllLayersAndPreserveTextKit2Invariants; step:v11_appearance_probe
+2 | "System" follows a change of the macOS setting while the app runs | manual: the setting belongs to the whole Mac, so no test changes it; switching to System is compared with starting in System
+2 | No TextKit 1 fallback and empty renderingAttributes | V11OraclesTests/testOracle2SwitchingLiveLooksLikeStartingInThatAppearance; step:v11_appearance_probe
+3 | Lists, tasks, thematic breaks, tables, frontmatter, autolinks and escapes hide and show their marks | V11OraclesTests/testOracle3Tier1MarkdownInTheMiddleOf50000Lines; EditorTests/testTier1UnorderedAndOrderedListsRenderingAndHitTesting; EditorTests/testTier1GFMTaskListsCheckboxesHitTargetsAndLiveToggle; EditorTests/testTier1ThematicBreaksRenderingRevealAndZeroScrollJump; EditorTests/testTier1PipeTablesRenderingInlineConcealmentAndInteractiveRows; EditorTests/testTier1YAMLAndTOMLFrontmatterRenderingAndStrictIsolation; EditorTests/testTier1AutolinksAndBackslashEscapesRenderingAndReveal
+3 | No invariant violation and clean Accessibility prose | V11OraclesTests/testOracle3Tier1MarkdownInTheMiddleOf50000Lines; EditorTests/testTier1SymmetricNavigationAccessibilityAdaptiveColorsAndZeroScrollJump; EditorTests/testTier1CombinedFixtureSweepSaveAndGitDiffExitCode
+3 | Showing and hiding marks scrolls by 0.00 pt | V11OraclesTests/testOracle3Tier1MarkdownInTheMiddleOf50000Lines; EditorTests/testTier1SymmetricNavigationAccessibilityAdaptiveColorsAndZeroScrollJump
+3 | Typing in hostile_50k.md stays within 16.0 ms p99 | full:EditorPerfTests/testHostile50kLine25000TypingPerformance; full:step:xctrace_audit
+4 | Cmd+Click and Cmd+Return follow web links, #headings and relative .md links | V11OraclesTests/testOracle4AnEditingSessionLeavesAMinimalGitDiff; LinkAndTaskEditorTests/testCommandClickFollowsOnReleaseAndLeavesTheCaretAlone; LinkNavigationEditorTests/testLinksLandOnTheirFileAndHeading; LinkNavigationEditorTests/testOnlyURLsWithASchemeLeaveGalley
+4 | A checkbox click and Cmd+L change one line in git diff | V11OraclesTests/testOracle4AnEditingSessionLeavesAMinimalGitDiff; LinkAndTaskEditorTests/testClickingACheckboxReplacesOneCharacterAndNothingElse; MarkdownEditingEditorTests/testCommandLDoesWhatAClickOnTheCheckboxDoes
+4 | Smart Enter, Tab, Shift+Tab and the formatting chords are safe with international input | InputTests/testAll15Spike6InternationalDeadKeyAndCJKIMECasesPassWithZeroStolenKeys; InputTests/testEditingChordsEditTheDocumentAndYieldToTheUsersKeymap; MarkdownEditingEditorTests/testKeysDuringCompositionOnlyCommitIt; MarkdownEditingEditorTests/testKeysTellTheInputMethodThatTheCompositionIsOver; MarkdownEditingEditorTests/testCommandsDuringCompositionDoNothing
+4 | The same with a real input method and its candidate window | manual: tests compose through NSTextInputClient, the interface an input method calls; no script can drive the input method itself
+4 | Find searches hostile_50k.md within 10 ms p99 | full:DocumentSearchPerfTests/testPlainSearchOf50kLinesStaysWithinBudget
+4 | Match highlights leave renderingAttributes empty | V11OraclesTests/testOracle4AnEditingSessionLeavesAMinimalGitDiff; FindEditorTests/testHighlightsLeaveRenderingAttributesEmpty
+4 | Replace All is one undo step | V11OraclesTests/testOracle4AnEditingSessionLeavesAMinimalGitDiff; FindEditorTests/testReplaceAllIsOneUndoStepFromTheBarOrTheEditor
+5 | Cmd+N opens an untitled document, and Cmd+S offers the open folder | FileLifecycleTests/testNewFileRemembersTheOpenFolder; FileLifecycleTests/testANoteSavedIntoItsFolderJoinsThatWorkspace
+5 | Cmd+Shift+S writes atomically and keeps the document's metadata | FileLifecycleTests/testSaveAsKeepsTheBytesAndLeavesTheOldFileAlone; FileLifecycleTests/testSaveAsOverOtherFiles; SaveTargetTests/testAFileThatChangedSinceTheSaveWasAskedForIsKept
+5 | Watcher and sidebar move to the new file | FileLifecycleTests/testTheWatcherFollowsTheNewFile; FileLifecycleTests/testSaveAsKeepsTheBytesAndLeavesTheOldFileAlone
+5 | Cmd+W asks Save, Don't Save or Cancel, and no answer loses an edit by accident | FileLifecycleTests/testClosingAFileWithUnsavedEdits; FileLifecycleTests/testClosingAnUntitledDocumentAsksWhereToSave; FileLifecycleTests/testAFailedSaveKeepsTheDocumentOpen; FileLifecycleTests/testOnlyDontSaveDiscards; LinkNavigationEditorTests/testTheSheetButtonsDoWhatTheySay
+5 | Cmd+Q asks the same for every unsaved document | AppQuitTests/testTheAppAsksBeforeItQuits; FileLifecycleTests/testQuittingAsksAboutEveryUnsavedDocument; FileLifecycleTests/testCancellingAQuitLeavesEveryDocument; FileLifecycleTests/testAFailedSaveStopsTheQuit
+6 | The menu and the Command Palette enable the same commands in every focus context | OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity; PanelsTests/test35CoreAndFull150MenuToPaletteParityAcrossAllFocusStates
+6 | No TSan race and no ASan error | step:sanitizer_tsan; step:sanitizer_asan
+6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
+EOF
+V11_TESTS="$(grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$V11_CLAUSES" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -)"
+
 run_step "preflight_corpus" python3 "$REPO_ROOT/scripts/generate-corpus.py"
 run_step "preflight_build_release_app" "$REPO_ROOT/scripts/build-app.sh" release
 run_step "preflight_codesign" codesign --verify --strict "$REPO_ROOT/.build/release/Galley.app"
 run_step "preflight_galleycore_no_appkit" check_galley_core_no_appkit
-run_step "unit_oracles_tests" swift test --filter OraclesTests
+run_step "unit_oracles_tests" swift test -c release --filter OraclesTests
 
-run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
+run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|SharedFileTests|AppQuitTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
 run_step "oracle1_live_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle1_chrome_probe" "$APP_BIN" --open .build/test-corpus/git_torture --chrome-live-probe --smoke-exit
 
@@ -201,17 +239,29 @@ fi
 run_step "oracle3_showcase_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle3_unicode_probe" "$APP_BIN" --open .build/test-corpus/markdown/hostile_unicode.md --live-probe --smoke-exit
 sleep 1
-run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping"
+ORACLE3_FILTER="EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping"
+if [[ "$MODE" == "full" ]]; then
+    ORACLE3_FILTER+="|DocumentSearchPerfTests"
+fi
+run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
-run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "FileSystemTests|WorktreeTests"
-run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "FileSystemTests|WorktreeTests"
+SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
+# Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
+SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
+run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
+run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
 
 run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
 run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
 
 run_step "oracle6_input_probe" "$APP_BIN" --input-live-probe --smoke-exit
 run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity"
+
+APPEARANCE_DIR="$SCREENSHOTS_DIR/appearance"
+rm -rf "$APPEARANCE_DIR"
+run_step "v11_appearance_probe" "$APP_BIN" --appearance-live-probe --appearance-screenshots "$APPEARANCE_DIR" --smoke-exit
+run_step "v11_tests" swift test -c release --filter "$V11_TESTS"
 
 if [[ "$MODE" == "full" ]]; then
     run_step "xctrace_audit" "$REPO_ROOT/scripts/xctrace-audit.sh" \
@@ -253,8 +303,11 @@ python3 - \
     "$REPORT_PATH" \
     "$SHOT_IDE" \
     "$SHOT_MONO" \
-    "$SHOT_OUTLINE" <<'PY'
+    "$SHOT_OUTLINE" \
+    "$APPEARANCE_DIR" \
+    "$V11_CLAUSES" <<'PY'
 import datetime
+import glob
 import json
 import os
 import re
@@ -270,6 +323,11 @@ shot_paths = {
     "monospace_writer": sys.argv[7],
     "floating_outline": sys.argv[8],
 }
+for surface in ("technical-ide", "monospace-writer"):
+    for look in ("light", "dark"):
+        name = f"{surface}-{look}"
+        shot_paths[name.replace("-", "_")] = os.path.join(sys.argv[9], f"{name}.png")
+clauses_path = sys.argv[10]
 
 def load_step(step_id):
     rc_path = os.path.join(results_dir, f"{step_id}.rc")
@@ -350,6 +408,8 @@ def check_png(path):
 steps = {
     name: load_step(name)
     for name in [
+        "v11_appearance_probe",
+        "v11_tests",
         "preflight_corpus",
         "preflight_build_release_app",
         "preflight_codesign",
@@ -385,6 +445,10 @@ if mode == "full":
             xctrace_data = json.load(f)
         xctrace_pass = xctrace_data.get("overall_status") == "PASS"
 
+oracle_test_count = 0
+for path in glob.glob("Tests/GalleyAppTests/Oracles/*.swift"):
+    with open(path, "r", encoding="utf-8") as f:
+        oracle_test_count += len(re.findall(r"^    func test", f.read(), re.MULTILINE))
 unit_stats = parse_xctest_summary(steps["unit_oracles_tests"]["log"])
 preflight_ok = (
     steps["preflight_corpus"]["exit_code"] == 0
@@ -392,7 +456,7 @@ preflight_ok = (
     and steps["preflight_codesign"]["exit_code"] == 0
     and steps["preflight_galleycore_no_appkit"]["exit_code"] == 0
     and steps["unit_oracles_tests"]["exit_code"] == 0
-    and unit_stats["executed"] == 6
+    and unit_stats["executed"] == oracle_test_count
     and unit_stats["failures"] == 0
     and unit_stats["skipped"] == 0
 )
@@ -579,6 +643,55 @@ o6_pass = (
     and o6_ax_ok
 )
 
+# Coarse on purpose: a busy CI runner takes up to 125 ms for one of these actions, a real freeze takes seconds.
+FREEZE_LIMIT_MS = 750.0
+SINGLE_ACTION_BENCHMARKS = [
+    "GalleyEditor.hostile_50k.line25000.per_keystroke",
+    "GalleyEditor.hostile_50k.line25000.per_toggle",
+    "GalleyEditor.hostile_50k.line25000.per_scroll_step",
+    "Find.refresh.221881_matches",
+    "QuickSwitcherPanel.updateQuery(80q x 35k)",
+    "Workspace.hostile_50k.6_warm.per_switch",
+    "Workspace.hostile_50k.10_evictions.rehydration",
+    "Workspace.hostile_50k.return_to_unloaded",
+    "GalleyEditor.hostile_50k.far_caret_jump",
+]
+caret_benches = parse_bench_lines(steps["unit_oracles_tests"]["log"])
+freeze_benches = {
+    name: {**o3_benches, **o5_benches, **caret_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
+}
+freeze_pass = all(value is not None and value <= FREEZE_LIMIT_MS for value in freeze_benches.values())
+
+test_results = {}
+for step in steps.values():
+    for m in re.finditer(r"Test Case '-\[\w+\.(\w+) (\w+)\]' (passed|failed|skipped)", step["log"]):
+        test_results.setdefault(f"{m.group(1)}/{m.group(2)}", set()).add(m.group(3))
+
+def check_v11(check):
+    if check.startswith("full:"):
+        return check_v11(check[len("full:"):]) if mode == "full" else "skipped_headless_ci"
+    if check == "v1.0":
+        return "PASS" if all([o1_pass, o2_pass, o3_pass, o4_pass, o5_pass, o6_pass]) else "FAIL"
+    if check.startswith("step:"):
+        return "PASS" if steps[check[len("step:"):]]["exit_code"] == 0 else "FAIL"
+    return "PASS" if test_results.get(check) == {"passed"} else "FAIL"
+
+v11_clauses = []
+with open(clauses_path, "r", encoding="utf-8") as f:
+    for line in f:
+        oracle, sentence, checks = (part.strip() for part in line.split(" | "))
+        clause = {"oracle": int(oracle), "sentence": sentence}
+        if checks.startswith("manual:"):
+            clause["status"] = "not_automated"
+            clause["reason"] = checks[len("manual:"):].strip()
+        else:
+            clause["checks"] = {check: check_v11(check) for check in checks.split("; ")}
+            results = set(clause["checks"].values())
+            clause["status"] = "FAIL" if "FAIL" in results else "PASS" if "PASS" in results else "skipped_headless_ci"
+        v11_clauses.append(clause)
+v11_failures = [c for c in v11_clauses if c["status"] == "FAIL"]
+v11_pass = not v11_failures and steps["v11_tests"]["exit_code"] == 0
+
 screenshots = {k: check_png(p) for k, p in shot_paths.items()}
 screenshots_ok = (
     steps["screenshot_technical_ide"]["exit_code"] == 0
@@ -595,6 +708,8 @@ overall_pass = (
     and o4_pass
     and o5_pass
     and o6_pass
+    and v11_pass
+    and freeze_pass
     and screenshots_ok
 )
 
@@ -656,6 +771,16 @@ report = {
             "ax_inspect_live": o6_ax_report,
         },
     },
+    "v1_1_oracles": {
+        "status": "PASS" if v11_pass else "FAIL",
+        "sentences": v11_clauses,
+        "appearance_live_probe": parse_kv_line(steps["v11_appearance_probe"]["log"], "appearance_live_probe_summary"),
+    },
+    "freezes": {
+        "status": "PASS" if freeze_pass else "FAIL",
+        "limit_ms": FREEZE_LIMIT_MS,
+        "slowest_ms": freeze_benches,
+    },
     "sanitizers": {
         "tsan": {"status": "PASS" if tsan_pass else "FAIL", "exit_code": steps["sanitizer_tsan"]["exit_code"], **tsan_tests},
         "asan": {"status": "PASS" if asan_pass else "FAIL", "exit_code": steps["sanitizer_asan"]["exit_code"], **asan_tests},
@@ -683,6 +808,12 @@ print(f"overall_status: {report['overall_status']}")
 print(f"preflight:      {report['preflight']['status']}")
 for key, val in report["oracles"].items():
     print(f"{key}: {val['status']}")
+for number in range(1, 7):
+    statuses = [c["status"] for c in v11_clauses if c["oracle"] == number]
+    print(f"v1.1 oracle {number}: {'FAIL' if 'FAIL' in statuses else 'PASS'} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
+for clause in v11_failures:
+    print(f"  FAIL {clause['sentence']}: {', '.join(k for k, v in clause['checks'].items() if v == 'FAIL')}")
+print(f"freezes:        {report['freezes']['status']} (limit {FREEZE_LIMIT_MS:.0f} ms) {freeze_benches}")
 print(f"screenshots:    {report['screenshots']['status']}")
 print(f"report_path:    {os.path.abspath(report_path)}")
 

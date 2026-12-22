@@ -374,10 +374,42 @@ func cmdRusage(pid: pid_t) {
     print(String(format: "phys_footprint_bytes=%llu phys_footprint_mib=%.3f", bytes, mib))
 }
 
+func highlightMatchesKeepingCaret(pid: pid_t, textArea: AXUIElement, query: String) {
+    // Accessibility requests fail while the app is busy.
+    let deadline = ContinuousClock.now + Duration.seconds(10)
+    while copyRangeAttr(textArea, kAXSelectedTextRangeAttribute) == nil, ContinuousClock.now < deadline {
+        usleep(100_000)
+    }
+    let (caretError, caretValue) = copyRawAttr(textArea, kAXSelectedTextRangeAttribute)
+    guard caretError == .success, let caretValue else {
+        fail("Unable to read the caret before opening the Find bar (AXError \(caretError.rawValue))")
+    }
+    func waitForFindBar(_ identifier: String, _ isReady: (AXUIElement) -> Bool = { _ in true }) {
+        guard waitForElement(pid: pid, timeoutSeconds: 8.0, matching: { el in
+            copyStringAttr(el, kAXIdentifierAttribute) == identifier && isReady(el)
+        }) != nil else {
+            fail("Timed out waiting for \(identifier)")
+        }
+    }
+    postKey(pid: pid, keyCode: 3, flags: [.maskCommand])
+    waitForFindBar("galley.findBar.query")
+    typeASCIIString(pid: pid, text: query)
+    waitForFindBar("galley.findBar.status") { (copyStringAttr($0, kAXValueAttribute) ?? "").contains(" of ") }
+    AXUIElementSetAttributeValue(textArea, kAXSelectedTextRangeAttribute as CFString, caretValue)
+    AXUIElementSetAttributeValue(textArea, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    usleep(300_000)
+    waitForFindBar("galley.findBar.query")
+    let (_, focused) = copyRawAttr(textArea, kAXFocusedAttribute)
+    guard focused as? Bool == true else {
+        fail("The editor did not get the focus back from the Find bar")
+    }
+}
+
 func cmdHostile50kWarmup(pid: pid_t, watchFile: String) {
     activateApp(pid: pid)
     let (textArea, scrollArea) = findTextAreaAndScrollArea(pid: pid)
     usleep(150_000)
+    highlightMatchesKeepingCaret(pid: pid, textArea: textArea, query: "with")
     postKey(pid: pid, keyCode: 123, flags: [.maskCommand])
     usleep(50_000)
     for _ in 0..<20 {
@@ -834,10 +866,37 @@ sys.exit(1)
 PY
 )"
 
-echo "[xctrace-audit] Workload 1/3: hostile_50k (trials=$TRIALS, line 25000 caret=$LINE_25000_UTF16)"
+echo "[xctrace-audit] Workload 1/3: hostile_50k (trials=$TRIALS, line 25000 caret=$LINE_25000_UTF16, Tier 1 Markdown and Find bar on screen)"
 WS_50K="$RUN_TMP_DIR/ws-50k"
 mkdir -p "$WS_50K"
-cp "$HOSTILE_50K" "$WS_50K/hostile_50k.md"
+python3 - "$HOSTILE_50K" "$WS_50K/hostile_50k.md" "$LINE_25000_UTF16" <<'PY'
+import sys
+source, target, caret = sys.argv[1], sys.argv[2], int(sys.argv[3])
+tier1 = """- parent with **bold**
+  - nested with `code`
+    1. number with *italic*
+- [ ] open task with <https://example.com>
+- [x] done task with \\* an escape
+
+---
+
+| Key | Value |
+| --- | --- |
+| **with** | a \\| b |
+
+"""
+with open(source, "r", encoding="utf-8", newline="") as f:
+    text = f.read().encode("utf-16-le")
+heading = text.find("\n## ".encode("utf-16-le"), caret * 2)
+while heading % 2:
+    heading = text.find("\n## ".encode("utf-16-le"), heading + 1)
+if heading < 0:
+    sys.exit("No heading after line 25000")
+split = heading + 2
+text = text[:split] + tier1.encode("utf-16-le") + text[split:]
+with open(target, "w", encoding="utf-8", newline="") as f:
+    f.write(text.decode("utf-16-le"))
+PY
 printf '# Watch Target\n\nInitial state.\n' > "$WS_50K/watch.md"
 
 TRACE_50K="$TRACES_DIR/hostile_50k.trace"
