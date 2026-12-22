@@ -86,6 +86,13 @@ final class UnfinishedListItemTests: XCTestCase {
         }
     }
 
+    func testAnEmptyItemFarBelowItsParentLeavesTheItemsAboveAlone() {
+        let text = "- a\n" + String(repeating: "  - b\n", count: 6_000) + "  - "
+        let empty = layout(text + "\n", caret: text.utf16.count)
+        let typed = layout(text + "x\n", caret: text.utf16.count + 1)
+        XCTAssertEqual(empty.items.dropLast(), typed.items.dropLast())
+    }
+
     func testTheHeadingComesBackWhenTheCaretLeaves() {
         XCTAssertEqual(layout("- a\n  - \n", caret: 8).headings, 0)
         XCTAssertEqual(layout("- a\n  - \n", caret: 3).headings, 1)
