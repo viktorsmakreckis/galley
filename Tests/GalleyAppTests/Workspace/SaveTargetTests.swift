@@ -13,10 +13,6 @@ final class SaveTargetTests: FileLifecycleTestCase {
         desk.press("s")
     }
 
-    private func waitForSaves(_ desk: Desk) async throws {
-        try await waitUntil("a save never ended") { !desk.controller.workspaces.contains(where: \.isBeingSaved) }
-    }
-
     func testAFileThatChangedSinceTheSaveWasAskedForIsKept() async throws {
         typealias Change = (_ file: URL) throws -> Void
         let write: Change = { try Data("theirs\n".utf8).write(to: $0) }

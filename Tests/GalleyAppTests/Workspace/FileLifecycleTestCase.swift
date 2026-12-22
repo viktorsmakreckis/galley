@@ -79,6 +79,27 @@ class FileLifecycleTestCase: XCTestCase {
             editor.textView.breakUndoCoalescing()
         }
 
+        /// Types at the caret like a keyboard does. "\u{7F}" is the Delete key.
+        func typeKeys(_ keys: String) {
+            let window = controller.window!
+            window.makeFirstResponder(editor.textView)
+            for key in keys.map(String.init) {
+                for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                    window.sendEvent(
+                        NSEvent.keyEvent(
+                            with: kind, location: .zero, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil,
+                            characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+                            keyCode: key == "\u{7F}" ? 51 : 0
+                        )!
+                    )
+                }
+                // Between two real events, AppKit ends the undo group.
+                RunLoop.current.run(until: Date())
+            }
+        }
+
         func compose(_ text: String) {
             editor.textView.setMarkedText(
                 text,
@@ -140,6 +161,10 @@ class FileLifecycleTestCase: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), what, line: line)
+    }
+
+    func waitForSaves(_ desk: Desk) async throws {
+        try await waitUntil("a save never ended") { !desk.controller.workspaces.contains(where: \.isBeingSaved) }
     }
 
     func letTheSaveStart() async {

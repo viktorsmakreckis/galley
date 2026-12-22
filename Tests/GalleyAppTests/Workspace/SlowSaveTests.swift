@@ -23,6 +23,173 @@ final class SlowSaveTests: FileLifecycleTestCase {
         }
     }
 
+    /// Only the optimizer of a release build broke this, so these tests also run with
+    /// `swift test -c release`, in `scripts/verify-oracles.sh`.
+    func testKeysTypedDuringASaveStayUnsaved() async throws {
+        for original in ["# A\n", "x", String(repeating: "A line of text.\n", count: 50_000)] {
+            let desk = try makeDesk(["a.md": original])
+            _ = try desk.controller.openStandaloneFile(at: desk.url("a.md"))
+            desk.typeKeys("AA ")
+            let disk = try await startSlowSave(desk, of: "a.md")
+            desk.typeKeys("BB ")
+            XCTAssertTrue(desk.text == "AA BB " + original)
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertTrue(try desk.contents("a.md") == "AA " + original)
+            XCTAssertEqual(desk.controller.window?.title, "a.md — Edited")
+            XCTAssertEqual(desk.quit(), .terminateCancel)
+            XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "a.md")])
+
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertTrue(try desk.contents("a.md") == "AA BB " + original)
+            XCTAssertEqual(desk.controller.window?.title, "a.md")
+            XCTAssertEqual(desk.quit(), .terminateNow)
+        }
+    }
+
+    func testASaveWritesTheTextItBeganWith() async throws {
+        let original = String(repeating: "A line of text with an \u{E9}.\n", count: 50_000)
+        for encoding in [String.Encoding.utf8, .utf16] {
+            let desk = try makeDesk(["a.md": ""])
+            let file = desk.url("a.md")
+            try XCTUnwrap(original.data(using: encoding)).write(to: file)
+            _ = try desk.controller.openStandaloneFile(at: file)
+            let editor = desk.editor
+            desk.typeKeys("AA ")
+
+            // Behind this read the save waits with its text, and turns it into bytes only after it.
+            let disk = makeSlow(file)
+            let documentIO = desk.controller.workspaceCoordinator.documentIO
+            let read = Task { try await documentIO.load(url: file, track: false) }
+            try await waitUntil { disk.isHoldingASave }
+            let expected = try FileCodec.encode(desk.text, metadata: editor.documentState.metadata)
+            let save = Task { try await editor.saveDocument() }
+            await letTheSaveStart()
+            desk.typeKeys("later ")
+            disk.letGo()
+            desk.typeKeys("and more ")
+            _ = try await read.value
+            _ = try await save.value
+
+            XCTAssertTrue(try Data(contentsOf: file) == expected, "\(encoding)")
+            XCTAssertTrue(desk.text == "AA later and more " + original, "\(encoding)")
+            XCTAssertTrue(desk.controller.isDocumentDirty, "\(encoding)")
+        }
+    }
+
+    func testKeysTypedBetweenSavesAreSavedOrUnsaved() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        var roundsWithUnsavedKeys = 0
+        for round in 1...20 {
+            desk.typeKeys("a")
+            desk.press("s")
+            await letTheSaveStart()
+            desk.typeKeys("b")
+            if round.isMultiple(of: 2) {
+                desk.press("s")
+                desk.typeKeys("c")
+            }
+            try await waitForSaves(desk)
+            let isSaved = try desk.contents("notes/a.md") == desk.text
+            XCTAssertEqual(desk.controller.isDocumentDirty, !isSaved, "round \(round)")
+            roundsWithUnsavedKeys += isSaved ? 0 : 1
+        }
+        XCTAssertGreaterThan(roundsWithUnsavedKeys, 0, "no key was typed during a save")
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), String(repeating: "ababc", count: 10) + "# A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testKeysTypedAndTakenBackDuringASaveAreSaved() async throws {
+        for usesUndo in [false, true] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.typeKeys("AA ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            desk.typeKeys("B")
+            XCTAssertEqual(desk.text, "AA B# A\n")
+            if usesUndo {
+                desk.editor.textView.undoManager?.undo()
+            } else {
+                desk.typeKeys("\u{7F}")
+            }
+            XCTAssertEqual(desk.text, "AA # A\n")
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertFalse(desk.controller.isDocumentDirty, "undo: \(usesUndo)")
+            XCTAssertEqual(desk.quit(), .terminateNow)
+        }
+    }
+
+    func testKeysTypedDuringSaveAsStayUnsaved() async throws {
+        for isNote in [true, false] {
+            let desk = try makeDesk(notes)
+            if isNote {
+                desk.press("n")
+            } else {
+                _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            }
+            desk.typeKeys("AA ")
+            let disk = makeSlow(desk.url("new.md"))
+            saveCopy(desk, to: "new.md")
+            try await waitUntil { disk.isHoldingASave }
+            desk.typeKeys("BB ")
+            disk.letGo()
+            try await waitForSaves(desk)
+            let original = isNote ? "" : "# A\n"
+            XCTAssertEqual(try desk.contents("new.md"), "AA " + original)
+            XCTAssertEqual(desk.text, "AA BB " + original)
+            XCTAssertEqual(desk.controller.window?.title, "new.md — Edited")
+        }
+    }
+
+    func testKeysTypedWhileClosingOrQuittingSavesAreAskedAbout() async throws {
+        for isQuitting in [false, true] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.typeKeys("AA ")
+            let disk = makeSlow(desk.url("notes/a.md"))
+            desk.answers = [.save, .cancel]
+            if isQuitting {
+                XCTAssertEqual(desk.quit(), .terminateLater)
+            } else {
+                desk.press("w")
+            }
+            try await waitUntil { disk.isHoldingASave }
+            desk.typeKeys("BB ")
+            disk.letGo()
+            try await waitUntil { !desk.controller.fileLifecycle.isAsking }
+            XCTAssertEqual(desk.questions.count, 2, "quitting: \(isQuitting)")
+            XCTAssertEqual(desk.replies, isQuitting ? [false] : [])
+            XCTAssertEqual(try desk.contents("notes/a.md"), "AA # A\n")
+            XCTAssertEqual(desk.openFiles, ["a.md"])
+            XCTAssertEqual(desk.controller.workspaces.map(\.text), ["AA BB # A\n"])
+            XCTAssertEqual(desk.controller.workspaces.map(\.isDirty), [true])
+        }
+    }
+
+    func testKeysTypedBeforeSwitchingAwayFromASaveStayUnsaved() async throws {
+        for warmCapacity in [6, 1] {
+            let desk = try makeDesk(manyFiles, warmCapacity: warmCapacity)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.typeKeys("AA ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            desk.typeKeys("BB ")
+            _ = try desk.controller.openStandaloneFile(at: desk.url("w1.md"))
+            disk.letGo()
+            try await waitForSaves(desk)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("w2.md"))
+            XCTAssertEqual(desk.controller.workspaces.map(\.isDirty), [true, false, false])
+            XCTAssertEqual(desk.quit(), .terminateCancel)
+            XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "a.md")])
+            XCTAssertEqual(desk.text, "AA BB # A\n")
+            XCTAssertEqual(try desk.contents("notes/a.md"), "AA # A\n")
+        }
+    }
+
     func testClosingWaitsForAQueuedCopy() async throws {
         let desk = try makeDesk(notes.merging(["target.md": "old target\n"]) { $1 })
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))

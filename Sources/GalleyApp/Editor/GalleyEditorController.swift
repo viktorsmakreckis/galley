@@ -434,6 +434,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.breakUndoCoalescing()
 
         let textToSave = textView.galleyTextStorage.string
+        let bufferToSave = documentState.engine.buffer
         let metadataToSave = documentState.metadata
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
@@ -487,10 +488,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         dismissConflictDiffSheet()
         setConflictBannerState(.hidden)
 
-        // Typing and undoing it during the save changes nothing in the end. The comparison is by UTF-16
-        // code unit, because `==` takes two spellings of "é" for the same text.
+        // Typing and undoing it during the save changes nothing in the end. `textToSave` is no good for
+        // this: an optimized build turns `textToSave as NSString` back into the text storage it came
+        // from, which equals itself, and comparing it as a `String` is slow.
         let holdsWhatWasSaved = editRevision == capturedEditRevision
-            || (textView.galleyTextStorage.string as NSString).isEqual(to: textToSave)
+            || documentState.engine.buffer == bufferToSave
         if holdsWhatWasSaved {
             textView.breakUndoCoalescing()
             let cleanState: BufferSyncState = .clean(
