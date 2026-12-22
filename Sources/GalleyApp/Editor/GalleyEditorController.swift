@@ -421,13 +421,22 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return file
     }
 
+    /// Throws while the banner asks which version of `fileURL` to keep. A save would answer for the user.
+    func checkThatVersionIsChosen(for fileURL: URL) throws {
+        guard bufferSyncState?.hasConflict == true, isCurrentFile(fileURL) else {
+            return
+        }
+        throw GalleyEditorIOError.changedOnDisk(fileName: fileURL.lastPathComponent)
+    }
+
     private func isCurrentFile(_ fileURL: URL) -> Bool {
         currentFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL)
     }
 
     /// Writes the text to `newURL` and makes that the document's file, or to the file it has. The undo
     /// history stays, and the file the document had before isn't touched. When the editor loads
-    /// something else during the write, it stays with that.
+    /// something else during the write, it stays with that. While the conflict banner is up, only a save
+    /// under another name goes through.
     ///
     /// `replaceable` is what was there when the user asked for the save, if that wasn't just now.
     @discardableResult
@@ -438,6 +447,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let fileURL = newURL ?? currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
+        try checkThatVersionIsChosen(for: fileURL)
         textView.breakUndoCoalescing()
 
         let textToSave = textView.galleyTextStorage.string
@@ -459,9 +469,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         } catch CoordinatedDocumentIOError.atomicWriteError(.targetChanged) where isOwnFile {
             let newerVersion = try await documentIO.load(url: fileURL)
             showVersionOnDisk(newerVersion)
-            guard bufferSyncState?.hasConflict != true else {
-                throw GalleyEditorIOError.changedOnDisk(fileName: fileURL.lastPathComponent)
-            }
+            try checkThatVersionIsChosen(for: fileURL)
             return AtomicWriteResult(
                 identity: newerVersion.identity,
                 bytesWritten: 0,

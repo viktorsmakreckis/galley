@@ -133,15 +133,19 @@ final class SaveTargetTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.errors.count, 1, "one message is enough")
         XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
 
-        desk.press("s")
         try Data("theirs again\n".utf8).write(to: desk.url("notes/a.md"))
+        desk.editor.keepMyEdits()
+        desk.press("s")
         try await waitForSaves(desk)
         XCTAssertEqual(try desk.contents("notes/a.md"), "theirs again\n", "the banner was about another version")
         XCTAssertEqual(desk.errors.count, 2)
+        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
 
+        desk.editor.keepMyEdits()
         desk.press("s")
         try await waitForSaves(desk)
-        XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n", "the user has seen the banner")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
+        XCTAssertEqual(desk.errors.count, 2)
     }
 
     func testTwoSpellingsOfANewFileAreOneFile() async throws {

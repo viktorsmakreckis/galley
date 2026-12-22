@@ -114,16 +114,9 @@ final class SharedFileTests: FileLifecycleTestCase {
             for step in steps {
                 try await step(desk)
             }
-            // Once the banner is up, Cmd+S means that the user wants their own version.
-            if !desk.editor.conflictBannerState.isVisible {
-                desk.press("s")
-                try await waitForSaves(desk)
-                XCTAssertEqual(
-                    desk.errors as? [SaveFailure],
-                    [SaveFailure(fileName: "a.md", reason: .changedOnDisk)],
-                    name
-                )
-            }
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "a.md", reason: .changedOnDisk)], name)
             XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n", name)
             XCTAssertEqual(desk.text, mine, name)
             XCTAssertTrue(desk.editor.conflictBannerState.isVisible, name)

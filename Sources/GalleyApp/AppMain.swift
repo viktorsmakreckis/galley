@@ -275,6 +275,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     private var inputCoordinator: GalleyInputCoordinator?
     private var pendingOpenURL: URL?
     private var isQuitWaiting = false
+    private var saveFailuresOnScreen: [SaveFailure] = []
     var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
     private var shouldPersistSessionOnTerminate = false
 
@@ -348,12 +349,11 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe && !configuration.appearanceLiveProbe,
             sessionStore: sessionStore
         )
-        controller.onError = { [weak controller] error in
+        controller.onError = { [weak self, weak controller] error in
             guard let window = controller?.window else {
                 return
             }
-            let alert = NSAlert(error: error)
-            alert.beginSheetModal(for: window)
+            self?.show(error, on: window)
         }
         if configuration.isUnattended {
             controller.answerPromptsWithoutAsking()
@@ -621,6 +621,20 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             Task { @MainActor in
                 self?.openURLFromFinderOrPanel(url, in: controller)
             }
+        }
+    }
+
+    /// A save that fails again while its alert is still open doesn't get a second one.
+    private func show(_ error: any Error, on window: NSWindow) {
+        let failure = error as? SaveFailure
+        if let failure {
+            guard !saveFailuresOnScreen.contains(failure) else {
+                return
+            }
+            saveFailuresOnScreen.append(failure)
+        }
+        NSAlert(error: error).beginSheetModal(for: window) { [weak self] _ in
+            self?.saveFailuresOnScreen.removeAll { $0 == failure }
         }
     }
 

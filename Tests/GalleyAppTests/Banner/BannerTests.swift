@@ -716,7 +716,19 @@ final class BannerTests: XCTestCase {
         controller.presentConflictDiffSheet()
         XCTAssertNotNil(controller.activeDiffSheet)
 
+        var saveErrors: [any Error] = []
+        controller.onSaveError = { saveErrors.append($0) }
         let conflictSaveEvent = try XCTUnwrap(makeCommandSKeyEvent(windowNumber: hosted.window.windowNumber))
+        XCTAssertTrue(controller.scrollView.performKeyEquivalent(with: conflictSaveEvent))
+        let wasRefused = await waitUntil(timeout: 5.0) { !saveErrors.isEmpty }
+        XCTAssertTrue(wasRefused)
+        XCTAssertEqual(saveErrors as? [GalleyEditorIOError], [.changedOnDisk(fileName: "hostile.md")])
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("# External overwrite\n".utf8))
+        XCTAssertTrue(controller.conflictBannerState.isVisible)
+        XCTAssertEqual(controller.bufferSyncState?.isDirty, true)
+
+        let diffSheet = try XCTUnwrap(controller.activeDiffSheet, "a refused save leaves the diff open")
+        diffSheet.keepButton.performClick(nil)
         XCTAssertTrue(controller.scrollView.performKeyEquivalent(with: conflictSaveEvent))
 
         let resolvedClean = await waitUntil(timeout: 5.0) {

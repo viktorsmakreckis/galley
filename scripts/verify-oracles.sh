@@ -187,7 +187,7 @@ run_step "preflight_codesign" codesign --verify --strict "$REPO_ROOT/.build/rele
 run_step "preflight_galleycore_no_appkit" check_galley_core_no_appkit
 run_step "unit_oracles_tests" swift test --filter OraclesTests
 
-run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
+run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
 run_step "oracle1_live_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle1_chrome_probe" "$APP_BIN" --open .build/test-corpus/git_torture --chrome-live-probe --smoke-exit
 
