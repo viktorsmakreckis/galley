@@ -48,6 +48,7 @@ final class ConfigSessionPerfTests: XCTestCase {
         let rawOverridePairs: [(CommandId, String)] = [
             (.openQuickSwitcher, "Cmd+Shift+T"),
             (.openCommandPalette, "Cmd+K"),
+            (.followLink, "Cmd+Shift+Return"),
             (.saveDocument, "Cmd+Shift+S"),
             (.copyMarkdown, "Cmd+Opt+C"),
             (.copyRenderedRichText, "Cmd+Ctrl+C"),

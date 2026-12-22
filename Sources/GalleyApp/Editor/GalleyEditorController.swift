@@ -202,6 +202,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onAtomicSelectionChange = { [weak self] destination in
             self?.setSelection(destination)
         }
+        editorView.onToggleTaskCheckbox = { [weak self] checkbox in
+            self?.toggleTaskCheckbox(checkbox)
+        }
         editorView.onDidChangeText = { [weak self] in
             self?.flushPendingPostEditDirtyRanges()
         }
@@ -1187,6 +1190,36 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         flushPendingPostEditDirtyRanges()
         applySelectionConcealmentUpdate(clampedRange)
+    }
+
+    func toggleTaskCheckbox(_ checkbox: TaskCheckboxHitTarget) {
+        replaceTaskMark(
+            at: NSRange(location: checkbox.bracketRange.lowerBound.rawValue + 1, length: 1),
+            with: checkbox.isChecked ? " " : "x"
+        )
+    }
+
+    /// Registers its own undo step. The one NSTextView would register selects the restored
+    /// character, which moves the caret into the task and reveals its raw Markdown.
+    private func replaceTaskMark(at range: NSRange, with mark: String) {
+        let storage = textView.galleyTextStorage
+        let previousMark = (storage.string as NSString).substring(with: range)
+        let selection = textView.selectedRange()
+        let scrollY = scrollView.contentView.bounds.origin.y
+
+        textView.breakUndoCoalescing()
+        editorUndoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated {
+                editor.replaceTaskMark(at: range, with: previousMark)
+                editor.textView.scrollRangeToVisible(range)
+            }
+        }
+        editorUndoManager.setActionName("Toggle Task")
+
+        storage.replaceCharacters(in: range, with: mark)
+        textView.didChangeText()
+        setSelection(selection)
+        restoreScrollY(scrollY)
     }
 
     public func layoutVisibleViewport() {

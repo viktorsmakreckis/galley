@@ -130,6 +130,9 @@ public struct GalleyFragmentDecoration: Sendable, Equatable {
 
 public final class GalleyLayoutFragment: NSTextLayoutFragment {
     public let decoration: GalleyFragmentDecoration
+    /// Where the paragraph started when `decoration` was made. TextKit keeps this fragment when only
+    /// text above it changes, so the source offsets in `decoration` fall behind by that change.
+    private let decoratedStartOffset: Int
     internal weak var layoutDelegate: GalleyLayoutManagerDelegate?
 
     public init(
@@ -138,6 +141,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         decoration: GalleyFragmentDecoration
     ) {
         self.decoration = decoration
+        decoratedStartOffset = Self.startOffset(of: textElement)
         super.init(textElement: textElement, range: rangeInElement)
     }
 
@@ -146,8 +150,22 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         fatalError("init(coder:) is not supported")
     }
 
+    private static func startOffset(of element: NSTextElement?) -> Int {
+        guard let content = element?.textContentManager, let range = element?.elementRange else {
+            return 0
+        }
+        return content.offset(from: content.documentRange.location, to: range.location)
+    }
+
+    private var offsetShift: Int {
+        Self.startOffset(of: textElement) - decoratedStartOffset
+    }
+
     public var taskCheckboxHitTarget: TaskCheckboxHitTarget? {
-        guard case .taskCheckbox(let depth, let isChecked, let bracketRange, let orderedPrefixColumns) = decoration.listOrnament else {
+        guard case .taskCheckbox(let depth, let isChecked, let decoratedRange, let orderedPrefixColumns) = decoration.listOrnament,
+              let bracketStart = decoratedRange.lowerBound.advanced(by: offsetShift),
+              let bracketRange = UTF16Range(location: bracketStart, length: decoratedRange.length)
+        else {
             return nil
         }
         let visualRect = checkboxVisualRect(
@@ -174,6 +192,21 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     }
 
     public func hitTestRenderedTableUTF16Offset(atContainerPoint containerPoint: CGPoint) -> Int? {
+        hitTestRenderedTable(atContainerPoint: containerPoint).map { $0.nearestOffset + offsetShift }
+    }
+
+    func renderedTableCharacterUTF16Offset(underContainerPoint containerPoint: CGPoint) -> Int? {
+        hitTestRenderedTable(atContainerPoint: containerPoint)?.characterOffset.map { $0 + offsetShift }
+    }
+
+    var isRenderedTableRow: Bool {
+        if case .pipeTable(let row) = decoration.blockSurface {
+            return !row.isActive
+        }
+        return false
+    }
+
+    private func hitTestRenderedTable(atContainerPoint containerPoint: CGPoint) -> PipeTableHit? {
         guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
             return nil
         }
@@ -182,7 +215,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             y: containerPoint.y - layoutFragmentFrame.origin.y
         )
         let cardRect = pipeTableCardRect(for: row, at: .zero)
-        return PipeTableLayoutEngine.hitTestUTF16Offset(
+        return PipeTableLayoutEngine.hitTest(
             in: row,
             cardRect: cardRect,
             atFragmentPoint: localPoint,

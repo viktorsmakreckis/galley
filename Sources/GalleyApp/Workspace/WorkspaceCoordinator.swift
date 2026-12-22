@@ -594,6 +594,15 @@ public final class WorkspaceCoordinator {
         return (session, metrics)
     }
 
+    func adoptAsScratchWorkspace(_ stack: WarmWorkspaceStack) -> WorkspaceSession {
+        stack.undoController.bind(to: stack.editorController, resetHistory: false)
+        let session = WorkspaceSession(kind: .scratch, residency: .warm(stack))
+        workspaces.append(session)
+        warmCache.insert(stack, for: session.id, isRehydration: false)
+        activeWorkspaceId = session.id
+        return session
+    }
+
     @discardableResult
     public func selectWorkspace(
         id: WorkspaceID,

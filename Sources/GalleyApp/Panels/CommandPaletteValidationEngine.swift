@@ -24,6 +24,7 @@ public final class CommandPaletteValidationEngine {
         let textView = windowController?.editorController.textView
         let hasMarkedText = textView?.hasMarkedText() ?? false
         let hasSelection = (textView?.selectedRange().length ?? 0) > 0
+        let hasLinkAtCaret = textView?.linkAtCaret != nil
         let hasConflict = windowController?.hasDocumentConflict ?? false
         let hasBackedFile = windowController?.activeFileURL != nil
         let openWorkspaceCount = windowController?.workspaces.count ?? 0
@@ -56,6 +57,7 @@ public final class CommandPaletteValidationEngine {
                     hasActiveDocument: hasActiveDocument,
                     hasBackedFile: hasBackedFile,
                     hasSelection: hasSelection,
+                    hasLinkAtCaret: hasLinkAtCaret,
                     hasConflict: hasConflict,
                     hasMarkedText: hasMarkedText,
                     openWorkspaceCount: openWorkspaceCount
@@ -564,6 +566,7 @@ public final class CommandPaletteValidationEngine {
         hasActiveDocument: Bool,
         hasBackedFile: Bool,
         hasSelection: Bool,
+        hasLinkAtCaret: Bool,
         hasConflict: Bool,
         hasMarkedText: Bool,
         openWorkspaceCount: Int
@@ -586,6 +589,9 @@ public final class CommandPaletteValidationEngine {
         }
         if (descriptor.id == .copyMarkdown || descriptor.id == .copyRenderedRichText) && !hasSelection {
             return "Disabled · no selection"
+        }
+        if descriptor.id == .followLink && !hasLinkAtCaret {
+            return "Disabled · no link at caret"
         }
         if rule.requiresConflict && !hasConflict {
             return "Disabled · no conflict"
@@ -630,6 +636,8 @@ public final class CommandPaletteValidationEngine {
             return "Fuzzy jump across indexed workspace paths"
         case .openCommandPalette:
             return "Search and run commands"
+        case .followLink:
+            return "Open the link at the caret"
         case .saveDocument:
             if let fileName = windowController?.activeFileURL?.lastPathComponent, !fileName.isEmpty {
                 return "Save \(fileName) losslessly to disk"

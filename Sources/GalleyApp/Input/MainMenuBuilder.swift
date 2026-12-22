@@ -200,6 +200,8 @@ public enum MainMenuBuilder {
         appendSubmenu("Navigate") { navigateMenu in
             navigateMenu.addItem(makeCommandItem(.openQuickSwitcher))
             navigateMenu.addItem(makeCommandItem(.openCommandPalette))
+            navigateMenu.addItem(.separator())
+            navigateMenu.addItem(makeCommandItem(.followLink))
         }
 
         appendSubmenu("Workspace") { workspaceMenu in

@@ -112,6 +112,11 @@ public struct PipeTableLayoutSnapshot: @unchecked Sendable, Equatable {
     }
 }
 
+struct PipeTableHit: Equatable {
+    let nearestOffset: Int
+    let characterOffset: Int?
+}
+
 public enum PipeTableLayoutEngine {
     private static let cellLineSpacing: CGFloat = 5.0
 
@@ -489,19 +494,19 @@ public enum PipeTableLayoutEngine {
         drawInactiveDataRow(row, cardRect: cardRect, in: context, theme: theme)
     }
 
-    public static func hitTestUTF16Offset(
+    static func hitTest(
         in row: PipeTableRowRenderModel,
         cardRect: CGRect,
         atFragmentPoint point: CGPoint,
         theme: GalleyEditorTheme
-    ) -> Int {
+    ) -> PipeTableHit {
         if row.kind == .delimiter || row.cells.isEmpty {
-            return row.sourceRowRange.lowerBound.rawValue
+            return PipeTableHit(nearestOffset: row.sourceRowRange.lowerBound.rawValue, characterOffset: nil)
         }
 
         let cellCount = min(row.columnWidths.count, row.cells.count)
         guard cellCount > 0 else {
-            return row.sourceRowRange.lowerBound.rawValue
+            return PipeTableHit(nearestOffset: row.sourceRowRange.lowerBound.rawValue, characterOffset: nil)
         }
 
         let relX = point.x - cardRect.minX
@@ -520,7 +525,7 @@ public enum PipeTableLayoutEngine {
 
         let cell = row.cells[colIndex]
         if cell.displayAttributedString.length == 0 || cell.proseToSourceUTF16Offsets.isEmpty {
-            return cell.sourceContentRange.lowerBound.rawValue
+            return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
 
         let padX = theme.tableCellHorizontalPadding
@@ -542,7 +547,7 @@ public enum PipeTableLayoutEngine {
         let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), framePath, nil)
         let lines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
         guard !lines.isEmpty else {
-            return cell.sourceContentRange.lowerBound.rawValue
+            return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
 
         var origins = [CGPoint](repeating: .zero, count: lines.count)
@@ -552,6 +557,7 @@ public enum PipeTableLayoutEngine {
         let ctY = (textRect.minY + frameHeight) - point.y
 
         var bestLineIndex = 0
+        var isOnLine = false
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for index in 0..<lines.count {
             var ascent: CGFloat = 0
@@ -561,6 +567,7 @@ public enum PipeTableLayoutEngine {
             let lineMaxY = origins[index].y + ascent
             if ctY >= lineMinY && ctY <= lineMaxY {
                 bestLineIndex = index
+                isOnLine = true
                 break
             }
             let centerY = (lineMinY + lineMaxY) * 0.5
@@ -574,7 +581,7 @@ public enum PipeTableLayoutEngine {
         let localLineX = ctX - origins[bestLineIndex].x
         let rawIndex = CTLineGetStringIndexForPosition(lines[bestLineIndex], CGPoint(x: localLineX, y: 0))
         guard rawIndex != kCFNotFound else {
-            return cell.sourceContentRange.lowerBound.rawValue
+            return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
 
         var clampedIdx = min(max(0, rawIndex), cell.proseToSourceUTF16Offsets.count - 1)
@@ -584,7 +591,32 @@ public enum PipeTableLayoutEngine {
                 clampedIdx -= 1
             }
         }
-        return cell.proseToSourceUTF16Offsets[clampedIdx]
+        return PipeTableHit(
+            nearestOffset: cell.proseToSourceUTF16Offsets[clampedIdx],
+            characterOffset: isOnLine
+                ? characterIndex(atX: localLineX, nearestBoundary: rawIndex, in: lines[bestLineIndex], of: cell)
+                    .map { cell.proseToSourceUTF16Offsets[$0] }
+                : nil
+        )
+    }
+
+    /// `nearestBoundary` is a caret position, so past the middle of a glyph it names the next character.
+    private static func characterIndex(
+        atX x: CGFloat,
+        nearestBoundary: Int,
+        in line: CTLine,
+        of cell: PipeTableCellRenderModel
+    ) -> Int? {
+        guard x >= 0, x < CTLineGetTypographicBounds(line, nil, nil, nil) else {
+            return nil
+        }
+        let isPastPointer = CTLineGetOffsetForStringIndex(line, nearestBoundary, nil) > x
+        let index = isPastPointer ? nearestBoundary - 1 : nearestBoundary
+        let text = cell.displayAttributedString.string as NSString
+        guard index >= 0, index < text.length else {
+            return nil
+        }
+        return text.rangeOfComposedCharacterSequence(at: index).location
     }
 
     private static func drawInactiveDelimiterRow(

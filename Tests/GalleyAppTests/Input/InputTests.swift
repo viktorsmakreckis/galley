@@ -14,6 +14,7 @@ private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
 
     @objc func openQuickSwitcher(_ sender: Any?) { invokedSelectors.append("openQuickSwitcher:") }
     @objc func openCommandPalette(_ sender: Any?) { invokedSelectors.append("openCommandPalette:") }
+    @objc func followLink(_ sender: Any?) { invokedSelectors.append("followLink:") }
     @objc func saveDocument(_ sender: Any?) { invokedSelectors.append("saveDocument:") }
     @objc func copyMarkdown(_ sender: Any?) { invokedSelectors.append("copyMarkdown:") }
     @objc func copyRenderedRichText(_ sender: Any?) { invokedSelectors.append("copyRenderedRichText:") }
@@ -483,7 +484,7 @@ final class InputTests: XCTestCase {
         let keymapURL = tempDir.appendingPathComponent("keymap.json")
         let json = """
         {
-          "reloadFromDisk": "Cmd+Return",
+          "reloadFromDisk": "Cmd+R",
           "keepMyEdits": "Cmd+Delete",
           "viewConflictDiff": "Cmd+F5"
         }
@@ -515,7 +516,8 @@ final class InputTests: XCTestCase {
             (.openFile, "o", "o", [.command], 31),
             (.openFolder, "O", "O", [.command, .shift], 31),
             (.closeWorkspace, "w", "w", [.command], 13),
-            (.reloadFromDisk, "\r", "\r", [.command], 36),
+            (.followLink, "\r", "\r", [.command], 36),
+            (.reloadFromDisk, "r", "r", [.command], 15),
             (.keepMyEdits, "\u{007F}", "\u{007F}", [.command], 51),
             (.viewConflictDiff, "\u{F708}", "\u{F708}", [.command], 96)
         ]
@@ -659,7 +661,7 @@ final class InputTests: XCTestCase {
         let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
         let fileURL = repoDir.appendingPathComponent("notes.md")
-        try Data("# Heading\n\nSome **bold** text.\n".utf8).write(to: fileURL)
+        try Data("# Heading\n\nSome **bold** [text](#heading).\n".utf8).write(to: fileURL)
 
         let (controller, coordinator) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
         let window = try XCTUnwrap(controller.window)
@@ -702,7 +704,10 @@ final class InputTests: XCTestCase {
         XCTAssertFalse(coordinator.validateCommandViaResponderChain(.keepMyEdits))
         XCTAssertFalse(coordinator.validateCommandViaResponderChain(.viewConflictDiff))
 
-        controller.editorController.setSelection(NSRange(location: 0, length: 9))
+        XCTAssertFalse(coordinator.validateCommandViaResponderChain(.followLink))
+        controller.editorController.setSelection(
+            (textView.galleyTextStorage.string as NSString).range(of: "[text](#heading)")
+        )
         let editorState = coordinator.currentRuntimeState()
         for cmd in CommandId.allCases {
             XCTAssertEqual(

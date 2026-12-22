@@ -20,12 +20,19 @@ public final class GalleyTextView: NSTextView {
     internal var onDidDrawFrame: (() -> Void)?
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
+    internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
+    internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
 
-    private unowned let documentState: EditorDocumentState
+    internal unowned let documentState: EditorDocumentState
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
+    private var pressedTarget: PointerTarget?
+    /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
+    private var pointerLocationInWindow: NSPoint?
+    private var showsLinkCursor = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
+    private var pointerTrackingArea: NSTrackingArea?
     nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
 
     public init(
@@ -76,7 +83,7 @@ public final class GalleyTextView: NSTextView {
         documentState.tableContainerWidth = syncedWidth
         lastNotifiedContainerWidth = syncedWidth
         lastAppliedEffectiveAppearanceName = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-        installTextKit2Observers()
+        installObservers()
     }
 
     @available(*, unavailable)
@@ -208,6 +215,13 @@ public final class GalleyTextView: NSTextView {
         (enclosingScrollView as? GalleyEditorScrollView)?.saveDocument(sender)
     }
 
+    @objc public func followLink(_ sender: Any?) {
+        guard !hasMarkedText(), let link = linkAtCaret else {
+            return
+        }
+        onFollowLink?(link.target)
+    }
+
     @objc public func copyMarkdown(_ sender: Any?) {
         _ = performCopyMarkdown()
     }
@@ -309,6 +323,8 @@ public final class GalleyTextView: NSTextView {
             return isEditorClipboardActive() && !hasMarkedText() && selectedRange().length > 0
         case #selector(copyPathAndHeadingReference(_:)):
             return isEditorClipboardActive() && !hasMarkedText()
+        case #selector(followLink(_:)):
+            return isEditorClipboardActive() && !hasMarkedText() && linkAtCaret != nil
         case #selector(NSText.cut(_:)),
              #selector(NSText.paste(_:)):
             if hasMarkedText() {
@@ -418,8 +434,87 @@ public final class GalleyTextView: NSTextView {
         }
     }
 
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if pointerTrackingArea == nil {
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self
+            )
+            addTrackingArea(area)
+            pointerTrackingArea = area
+        }
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        pointerMoved(event)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        pointerMoved(event)
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        super.cursorUpdate(with: event)
+        pointerMoved(event)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        pointerLocationInWindow = nil
+        updateLinkCursor(modifiers: event.modifierFlags)
+    }
+
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        updateLinkCursor(modifiers: event.modifierFlags)
+    }
+
+    private func pointerMoved(_ event: NSEvent) {
+        pointerLocationInWindow = event.locationInWindow
+        updateLinkCursor(modifiers: event.modifierFlags)
+    }
+
+    private func updateLinkCursor(modifiers: NSEvent.ModifierFlags) {
+        if window?.isKeyWindow == true,
+           let pointerLocationInWindow,
+           case .link = pointerTarget(atWindowPoint: pointerLocationInWindow, modifiers: modifiers)
+        {
+            showsLinkCursor = true
+            NSCursor.pointingHand.set()
+        } else if showsLinkCursor {
+            showsLinkCursor = false
+            NSCursor.iBeam.set()
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard let pressed = pressedTarget else {
+            super.mouseUp(with: event)
+            return
+        }
+        pressedTarget = nil
+        let point = convert(event.locationInWindow, from: nil)
+        switch pressed {
+        case .link(let link) where self.link(atViewPoint: point) == link:
+            onFollowLink?(link.target)
+        case .taskCheckbox(let checkbox) where taskCheckbox(atViewPoint: point) == checkbox:
+            onToggleTaskCheckbox?(checkbox)
+        default:
+            break
+        }
+    }
+
     public override func mouseDown(with event: NSEvent) {
         selectionAnchor = nil
+        pressedTarget = pointerTarget(atWindowPoint: event.locationInWindow, modifiers: event.modifierFlags)
+        if pressedTarget != nil {
+            window?.makeFirstResponder(self)
+            return
+        }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.clickCount == 1,
            !modifiers.contains(.shift),
@@ -620,8 +715,18 @@ public final class GalleyTextView: NSTextView {
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
     }
 
-    private func installTextKit2Observers() {
+    private func installObservers() {
         let center = NotificationCenter.default
+
+        let resignKeyToken = center.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateLinkCursor(modifiers: [])
+            }
+        }
 
         let switchToken = center.addObserver(
             forName: NSTextView.willSwitchToNSLayoutManagerNotification,
@@ -643,7 +748,7 @@ public final class GalleyTextView: NSTextView {
             }
         }
 
-        notificationTokens = [switchToken, unsupportedToken]
+        notificationTokens = [resignKeyToken, switchToken, unsupportedToken]
     }
 
     private func clearTransientEditedRenderingAttribute() {

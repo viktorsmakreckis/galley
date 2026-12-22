@@ -1,208 +1,15 @@
 import CTreeSitter
 
 enum MarkdownRichTextExtractor {
-    private struct LinkDefinition {
-        let destination: String
-        let title: String?
-    }
-
-    private struct ByteSegment {
-        let startByte: Int
-        let bytes: [UInt8]
-    }
-
     private struct Context {
         let engine: DualGrammarEngine
         let selection: UTF8ByteRange
-        var referenceTable: [String: LinkDefinition]?
+        var referenceIndex: LinkReferenceDefinitionIndex?
 
-        mutating func lookupReference(_ rawLabel: String) -> LinkDefinition? {
-            let normalized = Self.normalizeReferenceLabel(rawLabel)
-            guard !normalized.isEmpty else {
-                return nil
-            }
-            if referenceTable == nil {
-                referenceTable = collectLinkReferenceDefinitions()
-            }
-            return referenceTable?[normalized]
-        }
-
-        private func collectLinkReferenceDefinitions() -> [String: LinkDefinition] {
-            var definitions: [String: LinkDefinition] = [:]
-            engine.withBlockTree { blockTree in
-                let root = blockTree.rootNode()
-                SyntaxNode.forEachDescendant(of: root, in: nil) { node in
-                    if SyntaxNode.isType(node, "link_reference_definition") {
-                        if let (label, def) = parseLinkReferenceDefinition(node) {
-                            if definitions[label] == nil {
-                                definitions[label] = def
-                            }
-                        }
-                        return false
-                    }
-                    if SyntaxNode.isType(node, "document")
-                        || SyntaxNode.isType(node, "section")
-                        || SyntaxNode.isType(node, "block_quote")
-                        || SyntaxNode.isType(node, "list")
-                        || SyntaxNode.isType(node, "list_item")
-                    {
-                        return true
-                    }
-                    return false
-                }
-            }
-            return definitions
-        }
-
-        private func parseLinkReferenceDefinition(_ node: TSNode) -> (String, LinkDefinition)? {
-            var labelNode: TSNode?
-            var destNode: TSNode?
-            var titleNode: TSNode?
-
-            let count = ts_node_named_child_count(node)
-            for idx in 0..<count {
-                let child = ts_node_named_child(node, idx)
-                if SyntaxNode.isType(child, "link_label") {
-                    labelNode = child
-                } else if SyntaxNode.isType(child, "link_destination") {
-                    destNode = child
-                } else if SyntaxNode.isType(child, "link_title") {
-                    titleNode = child
-                }
-            }
-
-            guard let labelNode, let destNode else {
-                return nil
-            }
-
-            let rawLabel = extractNodeTextExcludingContinuations(labelNode)
-            let normalizedLabel = Self.normalizeReferenceLabel(rawLabel)
-            guard !normalizedLabel.isEmpty else {
-                return nil
-            }
-
-            let destination = parseLinkDestination(destNode)
-            let title = titleNode.map { parseLinkTitle($0) }
-            return (normalizedLabel, LinkDefinition(destination: destination, title: title))
-        }
-
-        static func normalizeReferenceLabel(_ rawLabel: String) -> String {
-            var bytes = Array(rawLabel.utf8)
-            if bytes.count >= 2 && bytes.first == UInt8(ascii: "[") && bytes.last == UInt8(ascii: "]") {
-                bytes.removeFirst()
-                bytes.removeLast()
-            }
-            var collapsed: [UInt8] = []
-            collapsed.reserveCapacity(bytes.count)
-            var inWhitespace = false
-            for byte in bytes {
-                if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
-                    if !collapsed.isEmpty {
-                        inWhitespace = true
-                    }
-                } else {
-                    if inWhitespace {
-                        collapsed.append(0x20)
-                        inWhitespace = false
-                    }
-                    collapsed.append(byte)
-                }
-            }
-            return String(decoding: collapsed, as: UTF8.self).lowercased()
-        }
-
-        func extractNodeTextExcludingContinuations(_ node: TSNode) -> String {
-            let segments = collectContentSegments(of: node)
-            var bytes: [UInt8] = []
-            for seg in segments {
-                bytes.append(contentsOf: seg.bytes)
-            }
-            return String(decoding: bytes, as: UTF8.self)
-        }
-
-        func collectContentSegments(of node: TSNode) -> [ByteSegment] {
-            let nodeStart = Int(ts_node_start_byte(node))
-            let nodeEnd = Int(ts_node_end_byte(node))
-            guard nodeStart < nodeEnd else {
-                return []
-            }
-
-            var excluded: [Range<Int>] = []
-            SyntaxNode.forEachDescendant(of: node, in: nil) { descendant in
-                if SyntaxNode.isType(descendant, "block_continuation") {
-                    let s = Int(ts_node_start_byte(descendant))
-                    let e = Int(ts_node_end_byte(descendant))
-                    if s < e {
-                        excluded.append(s..<e)
-                    }
-                    return false
-                }
-                return true
-            }
-
-            if excluded.isEmpty {
-                guard let range = makeByteRange(nodeStart, nodeEnd),
-                      let bytes = engine.buffer.bytes(in: range)
-                else {
-                    return []
-                }
-                return [ByteSegment(startByte: nodeStart, bytes: bytes)]
-            }
-
-            var segments: [ByteSegment] = []
-            var cursor = nodeStart
-            for ex in excluded {
-                if ex.lowerBound > cursor {
-                    if let range = makeByteRange(cursor, ex.lowerBound),
-                       let bytes = engine.buffer.bytes(in: range)
-                    {
-                        segments.append(ByteSegment(startByte: cursor, bytes: bytes))
-                    }
-                }
-                cursor = max(cursor, ex.upperBound)
-            }
-            if nodeEnd > cursor {
-                if let range = makeByteRange(cursor, nodeEnd),
-                   let bytes = engine.buffer.bytes(in: range)
-                {
-                    segments.append(ByteSegment(startByte: cursor, bytes: bytes))
-                }
-            }
-            return segments
-        }
-
-        func parseLinkDestination(_ destNode: TSNode, rawAllowedRanges: [UTF8ByteRange]? = nil) -> String {
-            var raw: String
-            if let rawAllowedRanges {
-                raw = extractRawText(of: destNode, rawAllowedRanges: rawAllowedRanges)
-            } else {
-                raw = extractNodeTextExcludingContinuations(destNode)
-            }
-            raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if raw.count >= 2 && raw.hasPrefix("<") && raw.hasSuffix(">") {
-                raw.removeFirst()
-                raw.removeLast()
-            }
-            return MarkdownRichTextExtractor.unescapeMarkdownString(raw)
-        }
-
-        func parseLinkTitle(_ titleNode: TSNode, rawAllowedRanges: [UTF8ByteRange]? = nil) -> String {
-            var raw: String
-            if let rawAllowedRanges {
-                raw = extractRawText(of: titleNode, rawAllowedRanges: rawAllowedRanges)
-            } else {
-                raw = extractNodeTextExcludingContinuations(titleNode)
-            }
-            if raw.count >= 2 {
-                if (raw.hasPrefix("\"") && raw.hasSuffix("\""))
-                    || (raw.hasPrefix("'") && raw.hasSuffix("'"))
-                    || (raw.hasPrefix("(") && raw.hasSuffix(")"))
-                {
-                    raw.removeFirst()
-                    raw.removeLast()
-                }
-            }
-            return MarkdownRichTextExtractor.unescapeMarkdownString(raw)
+        mutating func lookupReference(_ rawLabel: String) -> LinkReferenceDefinition? {
+            let index = referenceIndex ?? LinkReferenceDefinitionIndex(engine: engine)
+            referenceIndex = index
+            return index.definition(forLabel: rawLabel)
         }
 
         mutating func extractDocumentBlocks() -> [RichTextBlock] {
@@ -442,7 +249,7 @@ enum MarkdownRichTextExtractor {
             }
 
             let fenceIndent = openDelimiter.map { computeFenceIndent(for: $0, blockStart: Int(ts_node_start_byte(node))) } ?? 0
-            let segments = collectContentSegments(of: contentNode)
+            let segments = LinkMarkup.segments(of: contentNode, in: engine.buffer)
             var outBytes = extractCodeLines(
                 segments: segments,
                 stripMode: .upToSpaces(fenceIndent),
@@ -481,25 +288,25 @@ enum MarkdownRichTextExtractor {
             for idx in 0..<count {
                 let child = ts_node_named_child(infoNode, idx)
                 if SyntaxNode.isType(child, "language") {
-                    let raw = extractNodeTextExcludingContinuations(child)
+                    let raw = LinkMarkup.text(of: child, in: engine.buffer)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let unescaped = MarkdownRichTextExtractor.unescapeMarkdownString(raw)
+                    let unescaped = LinkMarkup.unescape(raw)
                     return unescaped.isEmpty ? nil : unescaped
                 }
             }
-            let raw = extractNodeTextExcludingContinuations(infoNode)
+            let raw = LinkMarkup.text(of: infoNode, in: engine.buffer)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else {
                 return nil
             }
             let token = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
-            let unescaped = MarkdownRichTextExtractor.unescapeMarkdownString(token)
+            let unescaped = LinkMarkup.unescape(token)
             return unescaped.isEmpty ? nil : unescaped
         }
 
         private func extractIndentedCodeBlock(_ node: TSNode) -> RichTextBlock? {
             let nodeEnd = Int(ts_node_end_byte(node))
-            let segments = collectContentSegments(of: node)
+            let segments = LinkMarkup.segments(of: node, in: engine.buffer)
             var outBytes = extractCodeLines(
                 segments: segments,
                 stripMode: .indentedCodeColumns(4),
@@ -537,7 +344,7 @@ enum MarkdownRichTextExtractor {
         }
 
         private func extractCodeLines(
-            segments: [ByteSegment],
+            segments: [LinkMarkup.Segment],
             stripMode: CodeIndentStripMode,
             selection: UTF8ByteRange
         ) -> [UInt8] {
@@ -847,7 +654,7 @@ enum MarkdownRichTextExtractor {
 
         private func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {
             let nodeEnd = Int(ts_node_end_byte(node))
-            let segments = collectContentSegments(of: node)
+            let segments = LinkMarkup.segments(of: node, in: engine.buffer)
             var out = extractCodeLines(
                 segments: segments,
                 stripMode: .upToSpaces(0),
@@ -872,7 +679,7 @@ enum MarkdownRichTextExtractor {
             guard !allowedRanges.isEmpty else {
                 return []
             }
-            let rawAllowedRanges = computeRawAllowedRanges(for: descriptor)
+            let rawAllowedRanges = LinkMarkup.includedRanges(of: descriptor)
             var result: [RichTextInline] = []
             engine.withInlineRoot(for: descriptor) { inlineRoot in
                 extractInlineChildren(
@@ -1279,8 +1086,8 @@ enum MarkdownRichTextExtractor {
                 }
             }
 
-            let destination = destNode.map { parseLinkDestination($0, rawAllowedRanges: rawAllowedRanges) } ?? ""
-            let title = titleNode.map { parseLinkTitle($0, rawAllowedRanges: rawAllowedRanges) }
+            let destination = destNode.map { LinkMarkup.destination(fromRaw: LinkMarkup.text(of: $0, in: engine.buffer, within: rawAllowedRanges)) } ?? ""
+            let title = titleNode.map { LinkMarkup.title(fromRaw: LinkMarkup.text(of: $0, in: engine.buffer, within: rawAllowedRanges)) }
 
             guard let linkTextNode else {
                 return
@@ -1322,9 +1129,9 @@ enum MarkdownRichTextExtractor {
 
             let rawLabel: String
             if let linkLabelNode {
-                rawLabel = extractRawText(of: linkLabelNode, rawAllowedRanges: rawAllowedRanges)
+                rawLabel = LinkMarkup.text(of: linkLabelNode, in: engine.buffer, within: rawAllowedRanges)
             } else if let linkTextNode {
-                rawLabel = extractRawText(of: linkTextNode, rawAllowedRanges: rawAllowedRanges)
+                rawLabel = LinkMarkup.text(of: linkTextNode, in: engine.buffer, within: rawAllowedRanges)
             } else {
                 rawLabel = ""
             }
@@ -1450,14 +1257,14 @@ enum MarkdownRichTextExtractor {
 
             let resolvedSource: String?
             if let destNode {
-                resolvedSource = parseLinkDestination(destNode, rawAllowedRanges: rawAllowedRanges)
+                resolvedSource = LinkMarkup.destination(fromRaw: LinkMarkup.text(of: destNode, in: engine.buffer, within: rawAllowedRanges))
             } else if hasInlineParens {
                 resolvedSource = ""
             } else if let labelNode {
-                let rawLabel = extractRawText(of: labelNode, rawAllowedRanges: rawAllowedRanges)
+                let rawLabel = LinkMarkup.text(of: labelNode, in: engine.buffer, within: rawAllowedRanges)
                 resolvedSource = lookupReference(rawLabel)?.destination
             } else if let descriptionNode {
-                let rawLabel = extractRawText(of: descriptionNode, rawAllowedRanges: rawAllowedRanges)
+                let rawLabel = LinkMarkup.text(of: descriptionNode, in: engine.buffer, within: rawAllowedRanges)
                 resolvedSource = lookupReference(rawLabel)?.destination
             } else {
                 resolvedSource = nil
@@ -1503,7 +1310,7 @@ enum MarkdownRichTextExtractor {
             if isRangeFullyWithinAllowedRanges(start..<end, allowedRanges: allowedRanges),
                let range = makeByteRange(start, end),
                let raw = engine.buffer.string(in: range),
-               let decoded = MarkdownRichTextExtractor.decodeNamedEntity(raw)
+               let decoded = LinkMarkup.decodeNamedEntity(raw)
             {
                 MarkdownRichTextExtractor.appendText(decoded, to: &out)
                 return
@@ -1521,7 +1328,7 @@ enum MarkdownRichTextExtractor {
             if isRangeFullyWithinAllowedRanges(start..<end, allowedRanges: allowedRanges),
                let range = makeByteRange(start, end),
                let raw = engine.buffer.string(in: range),
-               let decoded = MarkdownRichTextExtractor.decodeNumericCharacterReference(raw)
+               let decoded = LinkMarkup.decodeNumericCharacterReference(raw)
             {
                 MarkdownRichTextExtractor.appendText(decoded, to: &out)
                 return
@@ -1545,14 +1352,6 @@ enum MarkdownRichTextExtractor {
             if MarkdownRichTextExtractor.isHTMLBreakTag(raw) {
                 out.append(.lineBreak(hard: true))
             }
-        }
-
-        private func extractRawText(of node: TSNode, rawAllowedRanges: [UTF8ByteRange]) -> String {
-            let start = Int(ts_node_start_byte(node))
-            let end = Int(ts_node_end_byte(node))
-            var bytes: [UInt8] = []
-            appendAllowedRawBytes(in: start..<end, allowedRanges: rawAllowedRanges, into: &bytes)
-            return String(decoding: bytes, as: UTF8.self)
         }
 
         private func appendRawText(
@@ -1682,23 +1481,6 @@ enum MarkdownRichTextExtractor {
             for rel in descriptor.relativeIncludedRanges {
                 let absStart = max(base + rel.byteRange.lowerBound.rawValue, clipRange.lowerBound.rawValue)
                 let absEnd = min(base + rel.byteRange.upperBound.rawValue, clipRange.upperBound.rawValue)
-                if absStart < absEnd, let range = makeByteRange(absStart, absEnd) {
-                    ranges.append(range)
-                }
-            }
-            return ranges
-        }
-
-        private func computeRawAllowedRanges(for descriptor: InlineNodeDescriptor) -> [UTF8ByteRange] {
-            guard !descriptor.relativeIncludedRanges.isEmpty else {
-                return [descriptor.byteRange]
-            }
-            let base = descriptor.byteRange.lowerBound.rawValue
-            var ranges: [UTF8ByteRange] = []
-            ranges.reserveCapacity(descriptor.relativeIncludedRanges.count)
-            for rel in descriptor.relativeIncludedRanges {
-                let absStart = base + rel.byteRange.lowerBound.rawValue
-                let absEnd = base + rel.byteRange.upperBound.rawValue
                 if absStart < absEnd, let range = makeByteRange(absStart, absEnd) {
                     ranges.append(range)
                 }
@@ -1841,7 +1623,7 @@ enum MarkdownRichTextExtractor {
         guard !utf8Range.isEmpty, utf8Range.upperBound.rawValue <= engine.buffer.byteCount else {
             return RichTextDocument(blocks: [])
         }
-        var context = Context(engine: engine, selection: utf8Range, referenceTable: nil)
+        var context = Context(engine: engine, selection: utf8Range)
         let blocks = context.extractDocumentBlocks()
         return RichTextDocument(blocks: blocks)
     }
@@ -1882,172 +1664,4 @@ enum MarkdownRichTextExtractor {
         }
         return idx == end
     }
-
-    private static func isASCIIPunctuation(_ byte: UInt8) -> Bool {
-        switch byte {
-        case 0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func unescapeMarkdownString(_ raw: String) -> String {
-        let bytes = Array(raw.utf8)
-        var needsWork = false
-        for byte in bytes {
-            if byte == UInt8(ascii: "\\") || byte == UInt8(ascii: "&") {
-                needsWork = true
-                break
-            }
-        }
-        guard needsWork else {
-            return raw
-        }
-
-        var out: [UInt8] = []
-        out.reserveCapacity(bytes.count)
-        var idx = 0
-        while idx < bytes.count {
-            let byte = bytes[idx]
-            if byte == UInt8(ascii: "\\"), idx + 1 < bytes.count, isASCIIPunctuation(bytes[idx + 1]) {
-                out.append(bytes[idx + 1])
-                idx += 2
-                continue
-            }
-            if byte == UInt8(ascii: "&") {
-                let searchLimit = min(bytes.count, idx + 32)
-                var semi = idx + 1
-                while semi < searchLimit && bytes[semi] != UInt8(ascii: ";") {
-                    semi += 1
-                }
-                if semi < searchLimit && bytes[semi] == UInt8(ascii: ";") {
-                    let candidate = String(decoding: bytes[idx...semi], as: UTF8.self)
-                    if let decoded = decodeNumericCharacterReference(candidate) ?? decodeNamedEntity(candidate) {
-                        out.append(contentsOf: decoded.utf8)
-                        idx = semi + 1
-                        continue
-                    }
-                }
-            }
-            out.append(byte)
-            idx += 1
-        }
-        return String(decoding: out, as: UTF8.self)
-    }
-
-    private static func decodeNumericCharacterReference(_ raw: String) -> String? {
-        guard raw.count >= 4, raw.hasPrefix("&#"), raw.hasSuffix(";") else {
-            return nil
-        }
-        let body = raw.dropFirst(2).dropLast()
-        guard !body.isEmpty else {
-            return nil
-        }
-        let codePoint: UInt32?
-        if body.hasPrefix("x") || body.hasPrefix("X") {
-            let hex = body.dropFirst()
-            guard !hex.isEmpty, hex.count <= 6 else {
-                return nil
-            }
-            codePoint = UInt32(hex, radix: 16)
-        } else {
-            guard body.count <= 7 else {
-                return nil
-            }
-            codePoint = UInt32(body, radix: 10)
-        }
-        guard let value = codePoint else {
-            return nil
-        }
-        if value == 0 {
-            return "\u{FFFD}"
-        }
-        guard let scalar = Unicode.Scalar(value) else {
-            return "\u{FFFD}"
-        }
-        return String(scalar)
-    }
-
-    private static func decodeNamedEntity(_ raw: String) -> String? {
-        guard raw.count >= 3, raw.hasPrefix("&"), raw.hasSuffix(";") else {
-            return nil
-        }
-        let name = String(raw.dropFirst().dropLast())
-        return namedEntities[name]
-    }
-
-    private static let namedEntities: [String: String] = [
-        "amp": "&",
-        "AMP": "&",
-        "lt": "<",
-        "LT": "<",
-        "gt": ">",
-        "GT": ">",
-        "quot": "\"",
-        "QUOT": "\"",
-        "apos": "'",
-        "nbsp": "\u{00A0}",
-        "ensp": "\u{2002}",
-        "emsp": "\u{2003}",
-        "thinsp": "\u{2009}",
-        "shy": "\u{00AD}",
-        "ndash": "\u{2013}",
-        "mdash": "\u{2014}",
-        "lsquo": "\u{2018}",
-        "rsquo": "\u{2019}",
-        "ldquo": "\u{201C}",
-        "rdquo": "\u{201D}",
-        "laquo": "\u{00AB}",
-        "raquo": "\u{00BB}",
-        "lsaquo": "\u{2039}",
-        "rsaquo": "\u{203A}",
-        "bull": "\u{2022}",
-        "middot": "\u{00B7}",
-        "hellip": "\u{2026}",
-        "copy": "\u{00A9}",
-        "COPY": "\u{00A9}",
-        "reg": "\u{00AE}",
-        "REG": "\u{00AE}",
-        "trade": "\u{2122}",
-        "times": "\u{00D7}",
-        "divide": "\u{00F7}",
-        "plusmn": "\u{00B1}",
-        "minus": "\u{2212}",
-        "deg": "\u{00B0}",
-        "sect": "\u{00A7}",
-        "para": "\u{00B6}",
-        "euro": "\u{20AC}",
-        "pound": "\u{00A3}",
-        "yen": "\u{00A5}",
-        "cent": "\u{00A2}",
-        "larr": "\u{2190}",
-        "uarr": "\u{2191}",
-        "rarr": "\u{2192}",
-        "darr": "\u{2193}",
-        "harr": "\u{2194}",
-        "lArr": "\u{21D0}",
-        "rArr": "\u{21D2}",
-        "ne": "\u{2260}",
-        "le": "\u{2264}",
-        "ge": "\u{2265}",
-        "infin": "\u{221E}",
-        "check": "\u{2713}",
-        "cross": "\u{2717}",
-        "dagger": "\u{2020}",
-        "Dagger": "\u{2021}",
-        "permil": "\u{2030}",
-        "prime": "\u{2032}",
-        "Prime": "\u{2033}",
-        "iexcl": "\u{00A1}",
-        "iquest": "\u{00BF}",
-        "frac14": "\u{00BC}",
-        "frac12": "\u{00BD}",
-        "frac34": "\u{00BE}",
-        "sup1": "\u{00B9}",
-        "sup2": "\u{00B2}",
-        "sup3": "\u{00B3}",
-        "micro": "\u{00B5}",
-        "not": "\u{00AC}"
-    ]
 }

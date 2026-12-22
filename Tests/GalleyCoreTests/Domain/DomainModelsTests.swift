@@ -143,6 +143,7 @@ final class DomainModelsTests: XCTestCase {
         let expectedCommands: Set<CommandId> = [
             .openQuickSwitcher,
             .openCommandPalette,
+            .followLink,
             .saveDocument,
             .copyMarkdown,
             .copyRenderedRichText,
