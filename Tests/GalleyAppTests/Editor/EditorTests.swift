@@ -2116,17 +2116,11 @@ final class EditorTests: XCTestCase {
     }
 
     func testTier1WideMultiColumnPipeTableGridLayoutHitTestingResizeAndBitmaps() throws {
-        let planURL = Self.repoRootURL
-            .appendingPathComponent("docs")
-            .appendingPathComponent("v1.1")
-            .appendingPathComponent("PLAN.md")
-        let planText = try String(contentsOf: planURL, encoding: .utf8)
+        let markdown = try String(
+            contentsOf: Self.repoRootURL.appendingPathComponent("Tests/Fixtures/wide_pipe_table.md"),
+            encoding: .utf8
+        )
         let tableHeaderNeedle = "| PR | Title | Depends on | Branch base | Review gate | Allowed paths |"
-        let headerRange = try nsRange(of: tableHeaderNeedle, in: planText)
-        let tableSuffix = (planText as NSString).substring(from: headerRange.location)
-        let tableLines = tableSuffix.components(separatedBy: "\n").prefix { $0.hasPrefix("|") }
-        XCTAssertGreaterThanOrEqual(tableLines.count, 10)
-        let markdown = "# Plan Table\n\n" + tableLines.joined(separator: "\n") + "\n"
         let expectedUTF8 = Array(markdown.utf8)
 
         let hosted = HostedEditor(size: NSSize(width: 1080, height: 800), chromeMode: .technicalIDE)
@@ -2287,7 +2281,170 @@ final class EditorTests: XCTestCase {
         XCTAssertGreaterThan(narrowPr17Row.rowHeight, widePr17Height)
 
         XCTAssertEqual(Array(controller.textView.galleyTextStorage.string.utf8), expectedUTF8)
-        assertZeroTextKit1Fallbacks(controller, context: "wide 6-column PLAN table after reveal and resize")
+        assertZeroTextKit1Fallbacks(controller, context: "wide 6-column table after reveal and resize")
+    }
+
+    private static let shortTableMarkdown = """
+    # Table
+
+    | Name | Notes | Status |
+    | --- | --- | --- |
+    | First | Some words that wrap once the column gets narrow | Done |
+    | Second | Some words that wrap once the column gets narrow | Open |
+
+    """
+
+    private static let tallTableMarkdown = shortTableMarkdown
+        + (0..<60).map { "| Row \($0) | Some words that wrap once the column gets narrow | Open |\n" }.joined()
+
+    private func scrollToTop(_ hosted: HostedEditor) {
+        let scrollView = hosted.controller.scrollView
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        hosted.refreshLayout()
+    }
+
+    private func assertVisibleBlocksFillTextColumn(
+        _ hosted: HostedEditor,
+        scrollerVisible: Bool,
+        minimumBlocks: Int = 4,
+        _ context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let textView = hosted.controller.textView
+        XCTAssertEqual(
+            hosted.controller.scrollView.verticalScroller?.isHidden,
+            !scrollerVisible,
+            "\(context): scroller visibility",
+            file: file,
+            line: line
+        )
+        let columnWidth = textView.galleyTextContainer.size.width
+        let visible = textView.visibleRect.offsetBy(dx: -textView.textContainerOrigin.x, dy: -textView.textContainerOrigin.y)
+        var blocks = 0
+        textView.galleyTextLayoutManager.enumerateTextLayoutFragments(from: nil, options: []) { fragment in
+            if let fragment = fragment as? GalleyLayoutFragment,
+               fragment.decoration.blockSurface != nil,
+               fragment.layoutFragmentFrame.intersects(visible)
+            {
+                blocks += 1
+                XCTAssertEqual(
+                    fragment.layoutFragmentFrame.minX + fragment.renderingSurfaceBounds.maxX,
+                    columnWidth,
+                    accuracy: 1.0,
+                    "\(context): painted right edge",
+                    file: file,
+                    line: line
+                )
+            }
+            return true
+        }
+        XCTAssertGreaterThanOrEqual(blocks, minimumBlocks, "\(context): blocks on screen", file: file, line: line)
+    }
+
+    func testTablesFillTextColumnWhenAlwaysVisibleScrollerAppearsAndDisappears() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+            let controller = hosted.controller
+            controller.scrollView.scrollerStyle = .legacy
+
+            controller.loadDocument(text: Self.tallTableMarkdown)
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "\(mode) tall document, first layout")
+            hosted.refreshLayout()
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "\(mode) tall document")
+
+            controller.loadDocument(text: Self.shortTableMarkdown)
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "\(mode) short document, first layout")
+            hosted.refreshLayout()
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "\(mode) short document")
+
+            for (text, scrollerVisible) in [(Self.tallTableMarkdown, true), (Self.shortTableMarkdown, false)] {
+                let url = URL(fileURLWithPath: "/nonexistent/table.md")
+                controller.applyCleanAutoReload(
+                    DocumentSnapshot(
+                        url: url,
+                        canonicalPath: CanonicalFilePath(url: url),
+                        text: text,
+                        metadata: DocumentMetadata(),
+                        identity: FileIdentity(inode: 1, sha256: FileIdentity.sha256(of: Data(text.utf8)))
+                    )
+                )
+                hosted.refreshLayout()
+                assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: scrollerVisible, "\(mode) reload from disk")
+            }
+            assertZeroTextKit1Fallbacks(controller, context: "always-visible scroller \(mode)")
+        }
+    }
+
+    func testTableAboveALongPasteFillsTextColumnAfterScrollingBack() throws {
+        let hosted = HostedEditor()
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        controller.scrollView.scrollerStyle = .legacy
+        controller.loadDocument(text: Self.shortTableMarkdown)
+        hosted.refreshLayout()
+        assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "before paste")
+
+        let end = controller.textView.galleyTextStorage.length
+        let paste = String(repeating: "\n", count: 120)
+        controller.textView.insertText(paste, replacementRange: NSRange(location: end, length: 0))
+        hosted.refreshLayout()
+        scrollToTop(hosted)
+        assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: true, "after paste")
+
+        controller.textView.insertText("", replacementRange: NSRange(location: end, length: (paste as NSString).length))
+        hosted.refreshLayout()
+        scrollToTop(hosted)
+        assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, "after deleting the paste")
+    }
+
+    func testTablesFillTextColumnWhenWindowResizesDuringDocumentSync() throws {
+        for (text, scrollerVisible) in [(Self.tallTableMarkdown, true), (Self.shortTableMarkdown, false)] {
+            let hosted = HostedEditor()
+            defer { hosted.tearDown() }
+            let controller = hosted.controller
+            controller.scrollView.scrollerStyle = .legacy
+            controller.loadDocument(text: Self.shortTableMarkdown)
+            hosted.refreshLayout()
+
+            var phaseDuringResize: EditorSyncPhase?
+            let window = hosted.window
+            let token = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification,
+                object: controller.textView.galleyTextStorage,
+                queue: nil
+            ) { _ in
+                MainActor.assumeIsolated {
+                    if phaseDuringResize == nil {
+                        phaseDuringResize = controller.syncPhase
+                        window.setContentSize(NSSize(width: 760, height: 720))
+                    }
+                }
+            }
+            controller.loadDocument(text: text)
+            NotificationCenter.default.removeObserver(token)
+            XCTAssertEqual(phaseDuringResize, .replacingDocument)
+            hosted.refreshLayout()
+            XCTAssertLessThan(controller.textView.galleyTextContainer.size.width, 700)
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: scrollerVisible, "resized during sync")
+        }
+    }
+
+    func testCodeFrontmatterAndRulesFillTextColumnAfterWindowResize() throws {
+        let hosted = HostedEditor()
+        defer { hosted.tearDown() }
+        hosted.controller.scrollView.scrollerStyle = .legacy
+        hosted.controller.loadDocument(text: "---\ntitle: x\n---\n\n```swift\nlet a = 1\n```\n\n---\n\n" + Self.shortTableMarkdown)
+        hosted.refreshLayout()
+        assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, minimumBlocks: 9, "initial size")
+
+        for width in [760.0, 1000.0] {
+            hosted.window.setContentSize(NSSize(width: width, height: 720))
+            hosted.refreshLayout()
+            assertVisibleBlocksFillTextColumn(hosted, scrollerVisible: false, minimumBlocks: 9, "width \(width)")
+        }
     }
 
     func testTier1YAMLAndTOMLFrontmatterRenderingAndStrictIsolation() throws {

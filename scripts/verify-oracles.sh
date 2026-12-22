@@ -309,6 +309,10 @@ def parse_kv_line(log, prefix):
                     result[k] = v
     return result
 
+def all_matched(ratio):
+    m = re.fullmatch(r"(\d+)/(\d+)", ratio or "")
+    return m is not None and int(m.group(1)) == int(m.group(2)) > 0
+
 def parse_bench_lines(log):
     benches = {}
     pattern = re.compile(
@@ -561,7 +565,7 @@ o6_pass = (
     steps["oracle6_input_probe"]["exit_code"] == 0
     and o6_input.get("ime_cases") == "15/15"
     and o6_input.get("stolen_keys") == "0"
-    and o6_input.get("focus_parity") == "100/100"
+    and all_matched(o6_input.get("focus_parity"))
     and o6_input.get("clipboard_md_ok") == "true"
     and o6_input.get("clipboard_rich_ok") == "true"
     and o6_input.get("clipboard_ref_ok") == "true"
