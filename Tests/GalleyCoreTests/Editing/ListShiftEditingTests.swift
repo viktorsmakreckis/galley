@@ -1,0 +1,198 @@
+import XCTest
+@testable import GalleyCore
+
+final class ListShiftEditingTests: XCTestCase {
+    private func result(_ direction: ListShiftDirection, _ start: MarkedText) -> ListShiftResult {
+        start.assistant().shiftListItems(direction, selection: start.selection)
+    }
+
+    private func assertShift(
+        _ direction: ListShiftDirection,
+        _ input: String,
+        _ expected: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let start = MarkedText(input)
+        guard case .edit(let plan) = result(direction, start) else {
+            XCTFail("\(result(direction, start)) for \(start)", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(start.applying(plan), MarkedText(expected), "from \(start)", file: file, line: line)
+    }
+
+    private func assertTab(_ input: String, _ expected: String, file: StaticString = #filePath, line: UInt = #line) {
+        assertShift(.indent, input, expected, file: file, line: line)
+    }
+
+    private func assertShiftTab(_ input: String, _ expected: String, file: StaticString = #filePath, line: UInt = #line) {
+        assertShift(.outdent, input, expected, file: file, line: line)
+    }
+
+    private func assertAtLimit(
+        _ direction: ListShiftDirection,
+        _ input: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(result(direction, MarkedText(input)), .atLimit, input, file: file, line: line)
+    }
+
+    private func assertNotAList(_ input: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(result(.indent, MarkedText(input)), .notAList, input, file: file, line: line)
+        XCTAssertEqual(result(.outdent, MarkedText(input)), .notAList, input, file: file, line: line)
+    }
+
+    /// Nesting depth of each list item, from 1, as the editor renders it.
+    private func depths(_ text: String) -> [Int] {
+        let engine = DualGrammarEngine(text.hasSuffix("\n") ? text : text + "\n")
+        return ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+            .listItems.map(\.depth)
+    }
+
+    func testTabNestsUnderTheItemAbove() {
+        assertTab("- a\n- b¦", "- a\n  - b¦")
+        assertTab("- a\n- ¦", "- a\n  - ¦")
+        assertTab("- a\n- [ ] b¦\n", "- a\n  - [ ] b¦\n")
+        assertTab("- a\n  - b\n- c¦", "- a\n  - b\n  - c¦")
+        assertTab("- a\n  - b\n  - c¦", "- a\n  - b\n    - c¦")
+        assertTab("> - a\n> - b¦", "> - a\n>   - b¦")
+        assertTab("- a\r\n- b¦\r\n", "- a\r\n  - b¦\r\n")
+        assertTab("- a\r- b¦\r", "- a\r  - b¦\r")
+        assertTab("- item¦", "  - item¦")
+        XCTAssertEqual(depths("- a\n  - b"), [1, 2])
+    }
+
+    func testCaretKeepsItsPlaceInTheText() {
+        assertTab("- a\n¦- b", "- a\n  ¦- b")
+        assertTab("- a\n-¦ b", "- a\n  -¦ b")
+        assertTab("- a\n- 🎉¦b", "- a\n  - 🎉¦b")
+        assertShiftTab("- a\n  ¦- b", "- a\n¦- b")
+        assertShiftTab("- a\n ¦ - b", "- a\n¦- b")
+        assertShiftTab("- a\n¦  - b", "- a\n¦- b")
+    }
+
+    func testTabNestsUnderNumberedItems() {
+        // Two spaces would leave the item at the same level: the text of `1. a` starts at column three.
+        assertTab("1. a\n2. b¦", "1. a\n   1. b¦")
+        assertTab("10. a\n11. b¦", "10. a\n    1. b¦")
+        assertTab("1. a\n- b¦", "1. a\n   - b¦")
+        for text in ["1. a\n   1. b", "10. a\n    1. b", "1. a\n   - b"] {
+            XCTAssertEqual(depths(text), [1, 2], text)
+        }
+    }
+
+    func testExistingIndentUnitIsKept() {
+        assertTab("- a\n    - b\n- c¦", "- a\n    - b\n    - c¦")
+        assertTab("- a\n    - b\n- c\n- d¦", "- a\n    - b\n- c\n    - d¦")
+        assertTab("- a\n    - b\n    - c¦", "- a\n    - b\n        - c¦")
+        assertTab("- a\n\t- b\n- c¦", "- a\n\t- b\n\t- c¦")
+        assertTab("- a\n\t- b\n\t- c¦", "- a\n\t- b\n\t\t- c¦")
+        assertTab("- a\n- b¦\n- c\n    - d", "- a\n    - b¦\n- c\n    - d")
+        assertTab("1. a\n   - b\n   - c¦", "1. a\n   - b\n     - c¦")
+        assertShiftTab("- a\n    - b¦", "- a\n- b¦")
+        assertShiftTab("- a\n\t- b\n\t\t- c¦", "- a\n\t- b\n\t- c¦")
+        assertShiftTab("- a\n    - b\n        - c¦", "- a\n    - b\n    - c¦")
+    }
+
+    func testListsAroundAQuotedList() {
+        assertTab("- a\n‹- b\n  > - c\n- d›", "- a\n  ‹- b\n    > - c\n  - d›")
+        assertTab("- a\n- b\n  > - c\n  > - d¦", "- a\n- b\n  > - c\n  >   - d¦")
+        assertTab("- a\n‹- b\n> - c\n- d›", "- a\n  ‹- b\n>   - c\n  - d›")
+    }
+
+    func testTabStopsBeforeAnItemWouldTurnIntoCode() {
+        assertAtLimit(.indent, "  - only¦")
+        assertAtLimit(.indent, "- a\n    - b¦")
+        assertAtLimit(.indent, "- a¦\n\t- b")
+    }
+
+    func testShiftTabMovesOutOneLevel() {
+        assertShiftTab("- a\n  - b¦", "- a\n- b¦")
+        assertShiftTab("- a\n  - b\n    - c¦", "- a\n  - b\n  - c¦")
+        assertShiftTab("- a\n  - ¦", "- a\n- ¦")
+        assertShiftTab("> - a\n>   - b¦", "> - a\n> - b¦")
+        assertShiftTab("  - alone¦", "- alone¦")
+        assertAtLimit(.outdent, "- a¦")
+        assertAtLimit(.outdent, "- a\n- b¦")
+        assertAtLimit(.outdent, "‹1. a\n2. b›")
+        assertAtLimit(.outdent, "> - a¦")
+    }
+
+    func testMultiLineSelectionKeepsItsStructure() {
+        assertTab("- a\n‹- b\n  - c\n- d›", "- a\n  ‹- b\n    - c\n  - d›")
+        assertShiftTab("- a\n  ‹- b\n    - c\n  - d›", "- a\n‹- b\n  - c\n- d›")
+        assertTab("- a\n- b‹b\n- c›c", "- a\n  - b‹b\n  - c›c")
+        assertTab("- a\n‹- b\n›- c", "- a\n  ‹- b\n›- c")
+        assertShiftTab("‹- a\n  - b›", "‹- a\n- b›")
+        assertTab("‹- a\n- b›", "  ‹- a\n  - b›")
+    }
+
+    func testMixedSelectionMovesItemsAndTheirOwnText() {
+        assertTab("‹Intro\n\n- a›", "‹Intro\n\n  - a›")
+        assertTab(
+            "- a\n‹- b\n  wrapped\n\n  ```\n  - code\n  ```\n- c›",
+            "- a\n  ‹- b\n    wrapped\n\n    ```\n    - code\n    ```\n  - c›"
+        )
+        assertShiftTab(
+            "- a\n  ‹- b\n    wrapped\n  - c›",
+            "- a\n‹- b\n  wrapped\n- c›"
+        )
+        assertTab(
+            "- a\n‹- b\n\n# Heading\n\ntext\n\n1. x\n2. y›",
+            "- a\n  ‹- b\n\n# Heading\n\ntext\n\n  1. x\n  2. y›"
+        )
+    }
+
+    func testMovedNumbersJoinTheListTheyLandIn() {
+        assertTab("1. a\n   1. x\n   2. y\n2. b¦\n3. c", "1. a\n   1. x\n   2. y\n   3. b¦\n2. c")
+        assertTab("1. a\n2. b¦\n3. c\n4. d\n\ntext\n\n9. z", "1. a\n   1. b¦\n2. c\n3. d\n\ntext\n\n9. z")
+        assertTab("1. a\n‹2. b\n3. c›\n4. d", "1. a\n   ‹1. b\n   2. c›\n2. d")
+        assertTab("1) a\n2) b¦", "1) a\n   1) b¦")
+        assertTab("1. a\n   - x\n2. b¦", "1. a\n   - x\n   1. b¦")
+        assertShiftTab("1. a\n   1. x\n   2. y¦\n2. b", "1. a\n   1. x\n2. y¦\n3. b")
+        assertShiftTab("1. a\n   1. x\n   2. y¦\n   3. z", "1. a\n   1. x\n2. y¦\n   1. z")
+        assertShiftTab("- a\n  1. x\n  2. y¦", "- a\n  1. x\n1. y¦")
+        assertTab("9. a\n10. b¦", "9. a\n   1. b¦")
+    }
+
+    func testListsNumberedAllOnesStayThatWay() {
+        assertTab("1. a\n1. b¦\n1. c", "1. a\n   1. b¦\n1. c")
+        assertTab("1. a\n   1. x\n1. b¦\n1. c", "1. a\n   1. x\n   1. b¦\n1. c")
+    }
+
+    func testBulletsLeaveNumbersAlone() {
+        assertTab("- a\n- b¦\n\n5. five\n7. seven", "- a\n  - b¦\n\n5. five\n7. seven")
+    }
+
+    func testLinesOutsideListsKeepTheStandardTab() {
+        assertNotAList("plain¦")
+        assertNotAList("¦")
+        assertNotAList("> quote¦")
+        assertNotAList("# Heading¦")
+        assertNotAList("- - -¦")
+        assertNotAList("***¦")
+        assertNotAList("- a\n  wrapped¦")
+        assertNotAList("- a\n¦")
+        assertNotAList("```\n- code¦\n```")
+        assertNotAList("---\n- a¦\n---\n")
+        assertNotAList("| a | b |\n|---|---|\n| c¦ | d |")
+        assertNotAList("‹plain\ntext›\n- a")
+    }
+
+    func testTabThenShiftTabReturnsTheOriginal() throws {
+        for input in ["- a\n- b¦", "1. a\n2. b¦\n3. c", "- a\n    - x\n- b¦", "- a\n\t- x\n- b¦", "- a\n‹- b\n  - c›\n- d"] {
+            let start = MarkedText(input)
+            guard case .edit(let tab) = result(.indent, start) else {
+                XCTFail(input)
+                continue
+            }
+            let indented = start.applying(tab)
+            guard case .edit(let back) = result(.outdent, indented) else {
+                XCTFail("\(indented)")
+                continue
+            }
+            XCTAssertEqual(indented.applying(back), start)
+        }
+    }
+}
