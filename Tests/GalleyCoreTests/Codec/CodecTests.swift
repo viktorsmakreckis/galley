@@ -435,6 +435,56 @@ final class CodecTests: XCTestCase {
         }
     }
 
+    func testAtomicFileWriterReplacesOnlyWhatItMay() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-replace-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file.md")
+        let path = file.path(percentEncoded: false)
+        func contents() throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+        let nothingThere = ReplaceableFile(path: path)
+        XCTAssertThrowsError(
+            try AtomicFileWriter.write(Data("mine".utf8), to: file, replacing: nothingThere) { _ in
+                try! Data("theirs".utf8).write(to: file)
+            }
+        ) { XCTAssertEqual($0 as? AtomicFileWriterError, .targetChanged(path: path)) }
+        XCTAssertEqual(try contents(), "theirs", "it appeared just before the rename")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["file.md"])
+
+        let theirs = ReplaceableFile(path: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        _ = try AtomicFileWriter.write(Data("mine".utf8), to: file, replacing: theirs)
+        XCTAssertEqual(try contents(), "mine", "other permissions are no other version")
+        XCTAssertThrowsError(try AtomicFileWriter.write(Data("again".utf8), to: file, replacing: theirs))
+
+        let mine = ReplaceableFile(path: path)
+        var info = stat()
+        XCTAssertEqual(stat(path, &info), 0)
+        let other = folder.appendingPathComponent("other.md")
+        try Data("your".utf8).write(to: other)
+        let times = [info.st_atimespec, info.st_mtimespec]
+        XCTAssertEqual(utimensat(AT_FDCWD, other.path(percentEncoded: false), times, 0), 0)
+        XCTAssertEqual(rename(other.path(percentEncoded: false), path), 0)
+        XCTAssertThrowsError(try AtomicFileWriter.write(Data("again".utf8), to: file, replacing: mine))
+        XCTAssertEqual(try contents(), "your", "another file with the same size and date")
+
+        var known = ReplaceableFile()
+        XCTAssertThrowsError(try AtomicFileWriter.write(Data("again".utf8), to: file, replacing: known))
+        known.addKnownVersion(sha256: FileIdentity.sha256(of: Data("your".utf8)))
+        _ = try AtomicFileWriter.write(Data("again".utf8), to: file, replacing: known)
+        XCTAssertEqual(try contents(), "again")
+
+        try FileManager.default.removeItem(at: file)
+        XCTAssertThrowsError(try AtomicFileWriter.write(Data("mine".utf8), to: file, replacing: known)) {
+            XCTAssertEqual($0 as? AtomicFileWriterError, .targetMissing(path: path))
+        }
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: folder.appendingPathComponent("gone.md"))
+        _ = try AtomicFileWriter.write(Data("mine".utf8), to: file, replacing: ReplaceableFile(path: path))
+        XCTAssertEqual(try contents(), "mine", "a link to nothing is no file to protect")
+    }
+
     func testAtomicFileWriterLifecyclePermissionsXattrsAndCleanup() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-atomic-tests-\(UUID().uuidString)", isDirectory: true)

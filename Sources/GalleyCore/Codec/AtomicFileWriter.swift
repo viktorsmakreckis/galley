@@ -16,6 +16,8 @@ public struct AtomicWriteResult: Sendable, Equatable, Hashable {
 public enum AtomicFileWriterError: Error, Sendable, Equatable {
     case invalidDestinationURL(URL)
     case posixError(operation: String, code: Int32, path: String)
+    case targetChanged(path: String)
+    case targetMissing(path: String)
 }
 
 public enum AtomicFileWriter: Sendable {
@@ -25,10 +27,12 @@ public enum AtomicFileWriter: Sendable {
     ]
     private static let maxXattrRangeRetries = 8
 
+    /// With `replaceable`, the file at `destinationURL` stays as it is unless it is one of those.
     public static func write(
         _ data: Data,
         to destinationURL: URL,
         permissions: UInt16? = nil,
+        replacing replaceable: ReplaceableFile? = nil,
         beforeRename: ((FileIdentity) -> Void)? = nil
     ) throws -> AtomicWriteResult {
         guard destinationURL.isFileURL, !destinationURL.hasDirectoryPath else {
@@ -118,10 +122,15 @@ public enum AtomicFileWriter: Sendable {
             throw AtomicFileWriterError.posixError(operation: "close", code: errno, path: tempPath)
         }
 
+        try replaceable?.check(path: targetPath)
+
         let identity = FileIdentity(inode: UInt64(tempStat.st_ino), sha256: digest)
         beforeRename?(identity)
 
-        if Darwin.rename(tempPath, targetPath) != 0 {
+        if replaceable != nil, !targetExists {
+            renamed = try renameIfNothingIsThere(tempPath, to: targetPath)
+        }
+        if !renamed, Darwin.rename(tempPath, targetPath) != 0 {
             throw AtomicFileWriterError.posixError(operation: "rename", code: errno, path: targetPath)
         }
         renamed = true
@@ -131,6 +140,22 @@ public enum AtomicFileWriter: Sendable {
             bytesWritten: totalBytes,
             posixPermissions: resolvedPermissions
         )
+    }
+
+    /// Lets the volume decide whether the name is free, because each has its own idea of which names are
+    /// the same. Returns `false` where the volume can't do that, such as on ExFAT.
+    private static func renameIfNothingIsThere(_ tempPath: String, to targetPath: String) throws -> Bool {
+        if Darwin.renamex_np(tempPath, targetPath, UInt32(RENAME_EXCL)) == 0 {
+            return true
+        }
+        switch errno {
+        case ENOTSUP:
+            return false
+        case EEXIST:
+            throw AtomicFileWriterError.targetChanged(path: targetPath)
+        case let code:
+            throw AtomicFileWriterError.posixError(operation: "rename", code: code, path: targetPath)
+        }
     }
 
     private static func writeAllBytes(_ data: Data, to fd: Int32, tempPath: String) throws {

@@ -6,6 +6,10 @@ import GalleyCore
 public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConvertible {
     public let path: String
 
+    /// `path` the way its volume compares names. Where that ignores case, `New.md` and `new.md` are the
+    /// same file, also before it exists. Swift compares é in one and in two code points as equal.
+    private let comparedPath: String
+
     public var url: URL {
         URL(fileURLWithPath: path, isDirectory: false)
     }
@@ -15,11 +19,20 @@ public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConv
     }
 
     public init(url: URL) {
-        self.path = Self.normalize(path: url.path(percentEncoded: false))
+        self.init(path: url.path(percentEncoded: false))
     }
 
     public init(path: String) {
         self.path = Self.normalize(path: path)
+        self.comparedPath = Self.compared(path: self.path)
+    }
+
+    public static func == (left: CanonicalFilePath, right: CanonicalFilePath) -> Bool {
+        left.comparedPath == right.comparedPath
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(comparedPath)
     }
 
     public func isEqualOrDescendant(of directory: CanonicalFilePath) -> Bool {
@@ -40,6 +53,15 @@ public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConv
         }
         let slashIndex = pathUTF8.index(pathUTF8.startIndex, offsetBy: dirUTF8.count)
         return pathUTF8[slashIndex] == 0x2F
+    }
+
+    private static func compared(path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else {
+            return path
+        }
+        let folder = path[...slash]
+        let ignoresCase = Darwin.pathconf(String(folder), _PC_CASE_SENSITIVE) == 0
+        return ignoresCase ? folder + path[slash...].lowercased() : path
     }
 
     private static func normalize(path rawPath: String) -> String {

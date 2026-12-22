@@ -68,10 +68,11 @@ public final class CoordinatedDocumentIO: Sendable {
     public func save(
         text: String,
         metadata: DocumentMetadata,
-        to url: URL
+        to url: URL,
+        replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
         try await runOnIOQueue(for: url) {
-            try self.saveSync(text: text, metadata: metadata, to: url)
+            try self.saveSync(text: text, metadata: metadata, to: url, replacing: replaceable)
         }
     }
 
@@ -303,7 +304,8 @@ public final class CoordinatedDocumentIO: Sendable {
     private func saveSync(
         text: String,
         metadata: DocumentMetadata,
-        to url: URL
+        to url: URL,
+        replacing replaceable: ReplaceableFile?
     ) throws -> AtomicWriteResult {
         assertNotOnMainThread()
         guard url.isFileURL, !url.hasDirectoryPath else {
@@ -335,6 +337,7 @@ public final class CoordinatedDocumentIO: Sendable {
                     encoded,
                     to: coordinatedURL,
                     permissions: metadata.posixPermissions,
+                    replacing: replaceable,
                     beforeRename: { pendingIdentity in
                         let (nextEpoch, created) = self.stateLock.withLock { state -> (UInt64, Bool) in
                             let nextEpoch = state.nextEpoch()
