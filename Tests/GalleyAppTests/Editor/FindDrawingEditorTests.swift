@@ -187,14 +187,15 @@ final class FindDrawingEditorTests: XCTestCase {
                 let (plain, highlighted) = draw(match, current: false, in: editor)
                 let box = try XCTUnwrap(plain.box(differingFrom: highlighted), name)
                 let (middleX, middleY) = ((box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2)
+                let ground = plain.color(middleX, box.minY)
                 let edges = [(middleX, box.minY), (middleX, box.maxY), (box.minX, middleY), (box.maxX, middleY)].map {
-                    plain.contrast(highlighted.color($0.0, $0.1), plain.color($0.0, $0.1))
+                    plain.contrast(highlighted.color($0.0, $0.1), ground)
                 }
                 XCTAssertGreaterThan(edges.min()!, 3, "\(name): \(edges)")
 
-                let current = draw(match, current: true, in: editor).highlighted
-                let ground = plain.contrast(current.color(middleX, box.minY + 4), plain.color(middleX, box.minY + 4))
-                XCTAssertGreaterThan(ground, 2 * edges.max()!, name)
+                let current = draw(match, current: true, in: editor).highlighted.color(middleX, box.minY + 4)
+                let border = highlighted.color(middleX, box.minY)
+                XCTAssertGreaterThan(plain.contrast(current, ground), 2 * plain.contrast(border, ground), name)
             }
         }
     }

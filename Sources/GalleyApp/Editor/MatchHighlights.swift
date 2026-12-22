@@ -70,6 +70,7 @@ enum MatchHighlightStyle {
     /// Tints what is already drawn, so the text keeps its colors.
     static func draw(_ boxes: [CGRect], in context: CGContext) {
         let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let boxes = boxes.map { isDark ? onWholePixels(visible($0), in: context) : visible($0) }
         context.saveGState()
         context.setBlendMode(isDark ? .screen : .multiply)
         context.setFillColor(match.cgColor)
@@ -80,13 +81,17 @@ enum MatchHighlightStyle {
             context.setBlendMode(.lighten)
             context.setStrokeColor(darkMatchBorder.cgColor)
             context.setLineWidth(1)
-            context.addPath(outline(of: boxes, cornerRadius: 1.5) { onWholePixels($0, in: context).insetBy(dx: 0.5, dy: 0.5) })
+            context.addPath(outline(of: boxes.map { $0.insetBy(dx: 0.5, dy: 0.5) }, cornerRadius: 1.5))
             context.strokePath()
         }
         context.restoreGState()
     }
 
-    /// Between pixels, a thin line would be drawn wider and fainter.
+    private static func visible(_ box: CGRect) -> CGRect {
+        box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box
+    }
+
+    /// Between pixels, a thin border would be drawn wider and fainter.
     private static func onWholePixels(_ box: CGRect, in context: CGContext) -> CGRect {
         let pixels = context.convertToDeviceSpace(box)
         let (minX, minY) = (pixels.minX.rounded(), pixels.minY.rounded())
@@ -97,7 +102,7 @@ enum MatchHighlightStyle {
 
     /// Covers what is already drawn. `drawText` draws the text again, in the one color that suits the fill.
     static func drawCurrentMatch(_ boxes: [CGRect], in context: CGContext, drawText: (NSColor) -> Void) {
-        let outline = outline(of: boxes)
+        let outline = outline(of: boxes.map(visible))
         context.saveGState()
         context.setFillColor(currentMatch.cgColor)
         context.setStrokeColor(currentMatchBorder.cgColor)
@@ -112,12 +117,9 @@ enum MatchHighlightStyle {
         context.restoreGState()
     }
 
-    private static func outline(
-        of boxes: [CGRect], cornerRadius: CGFloat = 2, placing place: (CGRect) -> CGRect = { $0 }
-    ) -> CGPath {
+    private static func outline(of boxes: [CGRect], cornerRadius: CGFloat = 2) -> CGPath {
         let outline = CGMutablePath()
         for box in boxes {
-            let box = place(box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box)
             outline.addPath(CGPath(roundedRect: box, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
         }
         return outline
