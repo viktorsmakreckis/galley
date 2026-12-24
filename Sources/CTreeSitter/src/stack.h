@@ -73,7 +73,13 @@ SubtreeArray ts_stack_pop_error(Stack *self, StackVersion version);
 StackSliceArray ts_stack_pop_pending(Stack *self, StackVersion version);
 
 // Remove all trees from the given version of the stack.
-StackSliceArray ts_stack_pop_all(Stack *self, StackVersion version);
+// Galley: stops early, with only some of the slices, once `is_canceled` returns true.
+StackSliceArray ts_stack_pop_all(
+  Stack *self,
+  StackVersion version,
+  bool (*is_canceled)(void *payload),
+  void *payload
+);
 
 // Get the maximum number of tree nodes reachable from this version of the stack
 // since the last error was detected.

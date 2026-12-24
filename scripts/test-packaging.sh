@@ -222,6 +222,11 @@ rm -f "$SPY_LOG"
 assert_fails_with_stderr "galley broken symlink" env PATH="$TEST_PATH" "$GALLEY_BIN" "$WORK_DIR/broken-link.md"
 assert_spy_not_called "galley broken symlink"
 
+mkfifo "$WORK_DIR/pipe.md"
+rm -f "$SPY_LOG"
+assert_fails_with_stderr "galley named pipe" env PATH="$TEST_PATH" "$GALLEY_BIN" "$WORK_DIR/pipe.md"
+assert_spy_not_called "galley named pipe"
+
 rm -f "$SPY_LOG"
 assert_fails_with_stderr "galley empty path" env PATH="$TEST_PATH" "$GALLEY_BIN" ""
 assert_spy_not_called "galley empty path"

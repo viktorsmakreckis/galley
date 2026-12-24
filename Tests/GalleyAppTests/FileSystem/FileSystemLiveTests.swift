@@ -391,11 +391,12 @@ final class FileSystemLiveTests: XCTestCase {
         }
 
         let io = CoordinatedDocumentIO()
+        let recorder = WatcherEventRecorder()
         let watcher = try WorktreeFSEventsWatcher(
             rootURL: dir,
             documentIO: io,
             latency: 0.15,
-            onEvent: { _ in }
+            onEvent: { recorder.append($0) }
         )
         try watcher.start()
         defer { watcher.stop() }
@@ -424,8 +425,23 @@ final class FileSystemLiveTests: XCTestCase {
         for index in 0..<20 {
             _ = try AtomicFileWriter.write(Data("# Reloaded \(index)\n".utf8), to: fileURLs[index])
         }
-        watcher.flushSync()
-        let lsofAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsViaLsof(workspaceCanonicalRoot: canonicalRoot)
+        let allReloaded = recorder.waitUntil(timeout: 15.0) { events in
+            var reloaded = Set<CanonicalFilePath>()
+            for event in events {
+                if case .documentReloaded(let url, _, _) = event {
+                    reloaded.insert(CanonicalFilePath(url: url))
+                }
+            }
+            return reloaded.count == 20
+        }
+        XCTAssertTrue(allReloaded, "Timed out waiting for the 20 changed files")
+        // The system can report a file twice, and the second read may still be on its way. A leaked descriptor stays open.
+        var lsofAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsViaLsof(workspaceCanonicalRoot: canonicalRoot)
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !lsofAfterReload.workspaceFDs.isEmpty, Date() < deadline {
+            watcher.flushSync()
+            lsofAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsViaLsof(workspaceCanonicalRoot: canonicalRoot)
+        }
         let devFDAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsInDevFD()
 
         print(

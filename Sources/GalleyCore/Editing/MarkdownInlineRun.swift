@@ -67,7 +67,8 @@ struct MarkdownInlineRun {
         return !joinsText && !joinsStrayDelimiter
     }
 
-    /// Splices that remove `style` from `selection`, or `nil` when no selected text has it.
+    /// Splices that remove `style` from `selection`, or `nil` when no selected text has it or its delimiters
+    /// cannot be told apart.
     func removal(of style: MarkdownInlineStyle, from selection: Range<Int>) -> [TextSplice]? {
         guard let target = core(of: selection, for: style) else {
             return nil
@@ -82,10 +83,11 @@ struct MarkdownInlineRun {
             return looseDelimiters(of: style, around: target)
         }
         if styled.count == 1 {
-            return [.delete(nearest(to: target, first.opening)), .delete(nearest(to: target, first.closing))]
+            return [.delete(nearest(to: target, first.opening)), .delete(nearest(to: target, first.closing))].withoutOverlaps
         }
         return styled.flatMap { [.delete($0.opening), .delete($0.closing)] }
             .sorted { $0.range.lowerBound < $1.range.lowerBound }
+            .withoutOverlaps
     }
 
     /// The part of the same run of asterisks that touches `target`. It does not matter to the text which part of
@@ -265,7 +267,7 @@ struct MarkdownInlineRun {
 extension [UInt16] {
     /// `range` without the whitespace at both ends, quote markers of continued lines included.
     func withoutOuterSpaces(_ range: Range<Int>) -> Range<Int> {
-        let text = NSString(string: String(decoding: self, as: UTF16.self))
+        let text = NSString(characters: self, length: count)
         var lower = range.lowerBound
         var upper = range.upperBound
         while lower < upper, isWhitespace(at: lower) || isQuoteMarker(at: lower) {

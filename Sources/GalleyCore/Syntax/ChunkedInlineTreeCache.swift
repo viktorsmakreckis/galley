@@ -1,5 +1,4 @@
 import CTreeSitter
-import CTreeSitterMarkdownInline
 
 /// Describes a block-tree `inline` node and its 0-based relative included ranges
 /// (excluding child nodes such as `block_continuation`).
@@ -168,10 +167,11 @@ public final class ChunkedInlineTreeCache {
 
     private final class CacheEntry {
         let sourceBytes: [UInt8]
-        let tree: ManagedTSTree
+        /// `nil` when the parser ran out of time.
+        let tree: ManagedTSTree?
         var lastUsedEpoch: UInt64
 
-        init(sourceBytes: [UInt8], tree: ManagedTSTree, lastUsedEpoch: UInt64) {
+        init(sourceBytes: [UInt8], tree: ManagedTSTree?, lastUsedEpoch: UInt64) {
             self.sourceBytes = sourceBytes
             self.tree = tree
             self.lastUsedEpoch = lastUsedEpoch
@@ -189,10 +189,7 @@ public final class ChunkedInlineTreeCache {
     public private(set) var cachedCount: Int = 0
 
     public init(maxEntries: Int = 4096) {
-        guard let language = tree_sitter_markdown_inline() else {
-            preconditionFailure("tree_sitter_markdown_inline returned nil")
-        }
-        self.parser = ManagedTSParser(language: language)
+        self.parser = .forInlineText()
         self.highWaterMark = max(64, maxEntries)
         self.lowWaterMark = max(32, (self.highWaterMark * 3) / 4)
     }
@@ -218,7 +215,8 @@ public final class ChunkedInlineTreeCache {
         currentEpoch = 1
     }
 
-    /// Returns a 0-based `ManagedTSTree` for `descriptor`, parsing and caching it on miss.
+    /// Returns a 0-based `ManagedTSTree` for `descriptor`, parsing and caching it on miss. `nil` when the text
+    /// takes too long to parse, which is cached too.
     public func tree(
         for descriptor: InlineNodeDescriptor,
         in buffer: UTF8GapBuffer
@@ -240,15 +238,14 @@ public final class ChunkedInlineTreeCache {
             }
         }
 
-        guard let parsedTree = parser.parseSlice(
+        guard let sourceBytes = buffer.bytes(in: descriptor.byteRange) else {
+            return nil
+        }
+        let parsedTree = parser.parseSlice(
             buffer: buffer,
             range: descriptor.byteRange,
             includedRanges: descriptor.includedRanges
-        ),
-              let sourceBytes = buffer.bytes(in: descriptor.byteRange)
-        else {
-            return nil
-        }
+        )
 
         let entry = CacheEntry(sourceBytes: sourceBytes, tree: parsedTree, lastUsedEpoch: currentEpoch)
         buckets[key, default: []].append(entry)

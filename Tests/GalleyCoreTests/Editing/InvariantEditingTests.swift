@@ -138,6 +138,26 @@ final class InvariantEditingTests: XCTestCase {
         XCTAssertGreaterThan(wraps, 4_000)
     }
 
+    /// Stray delimiters that pair up with new ones crashed Galley 1.1, about once in a hundred of these texts.
+    func testFormattingSurvivesStrayDelimiters() {
+        let pieces = [
+            "a", "a ", " ", "\n", "*", "**", "***", "_", "__", "~", "~~", "~~~", "`", "[", "![", "\\", "<", "#", "-",
+            "\u{0}", "\u{FEFF}"
+        ]
+        var random = SplitMix64(seed: 25)
+        for _ in 0..<5_000 {
+            let text = (0..<Int.random(in: 2...6, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
+            let everything = UTF16Range(nsRange: NSRange(location: 0, length: text.utf16.count))!
+            let start = MarkedText(text: text, selection: everything)
+            let assistant = start.assistant()
+            for style in MarkdownInlineStyle.allCases {
+                if let plan = assistant.toggle(style, selection: everything)?.plan, let problem = problem(with: plan, on: start) {
+                    XCTFail("\(style) \(problem): \(start)")
+                }
+            }
+        }
+    }
+
     func testEnterKeepsTheWordsAndLineEndings() {
         var edits = 0
         sweep(seed: 22, documents: 3_000) { start, assistant in

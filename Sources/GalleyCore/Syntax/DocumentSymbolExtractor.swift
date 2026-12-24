@@ -1,5 +1,4 @@
 import CTreeSitter
-import CTreeSitterMarkdownInline
 import Foundation
 
 public enum HeadingKind: String, Sendable, Equatable, Hashable, Codable {
@@ -79,11 +78,7 @@ public enum DocumentSymbolExtractor {
             return slugifyPlainText(rawHeadingTitle)
         }
         let tempBuffer = UTF8GapBuffer(rawHeadingTitle)
-        guard !tempBuffer.isEmpty, let inlineLang = tree_sitter_markdown_inline() else {
-            return slugifyPlainText(rawHeadingTitle)
-        }
-        let parser = ManagedTSParser(language: inlineLang)
-        guard let tree = parser.parse(buffer: tempBuffer) else {
+        guard let tree = ManagedTSParser.forInlineText().parse(buffer: tempBuffer) else {
             return slugifyPlainText(rawHeadingTitle)
         }
         let plain = renderPlainText(

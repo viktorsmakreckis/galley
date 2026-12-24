@@ -413,6 +413,47 @@ final class FileSystemTests: XCTestCase {
         XCTAssertEqual(io.mainThreadIOBlockCount, 0)
     }
 
+    func testANamedPipeIsRefusedWithoutWaitingForAWriter() async throws {
+        let pipe = try makeNamedPipe()
+        let start = ContinuousClock.now
+        do {
+            _ = try await CoordinatedDocumentIO().load(url: pipe)
+            XCTFail("Expected notRegularFile")
+        } catch {
+            XCTAssertEqual(error as? CoordinatedDocumentIOError, .notRegularFile(path: pipe.path(percentEncoded: false)))
+            XCTAssertEqual(error.localizedDescription, "“pipe.md” isn’t a file Galley can open.")
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+    }
+
+    @MainActor
+    func testTheEditorRefusesANamedPipeAndKeepsItsText() throws {
+        let pipe = try makeNamedPipe()
+        let editor = GalleyEditorController(frame: .zero, chromeMode: .monospaceWriter)
+        editor.loadDocument(text: "kept")
+        let start = ContinuousClock.now
+        XCTAssertThrowsError(try editor.loadFile(at: pipe)) { error in
+            XCTAssertEqual(error as? CoordinatedDocumentIOError, .notRegularFile(path: pipe.path(percentEncoded: false)))
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertEqual(editor.textView.string, "kept")
+    }
+
+    /// A reader that waits for a writer gets one after ten seconds, so a regression fails instead of hanging.
+    private func makeNamedPipe() throws -> URL {
+        let pipe = try makeTempDir().appendingPathComponent("pipe.md")
+        let path = pipe.path(percentEncoded: false)
+        XCTAssertEqual(mkfifo(path, 0o644), 0)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+            let writer = open(path, O_RDWR | O_NONBLOCK)
+            if writer >= 0 {
+                sleep(1)
+                close(writer)
+            }
+        }
+        return pipe
+    }
+
     func testLiveWatcher50SaveEchoStorm() async throws {
         let dir = try makeTempDir("galley-tsan-echo")
         let fileURL = dir.appendingPathComponent("storm.md")

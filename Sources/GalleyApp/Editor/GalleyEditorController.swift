@@ -1132,7 +1132,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }
         let readPath = url.path(percentEncoded: false)
-        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC)
+        // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
+        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if fd < 0 {
             let code = errno
             if code == ENOENT || code == ENOTDIR {

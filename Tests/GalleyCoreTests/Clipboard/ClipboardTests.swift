@@ -133,6 +133,17 @@ final class ClipboardTests: XCTestCase {
         )
     }
 
+    func testAParagraphThatIsTooSlowToParseIsCopiedAsPlainText() throws {
+        let slow = String(repeating: "**a __b ", count: 1_500).trimmingCharacters(in: .whitespaces)
+        XCTAssertEqual(
+            try renderAll("Before **bold**.\n\n\(slow)\n\nAfter *italic*.\n").plainText,
+            "Before bold.\n\n\(slow)\n\nAfter italic."
+        )
+
+        let quote = try renderAll("> \(slow)\n> second line\n")
+        XCTAssertTrue(quote.html.contains("\(slow)\nsecond line"), String(quote.html.suffix(120)))
+    }
+
     func testCodeSpansCommonMarkTrimmingAndLineEndings() throws {
         let markdown = "Normal `a < b`, padded `` `foo` ``, spaces `   `, multiline `line1\nline2`."
         let payload = try renderAll(markdown)

@@ -203,6 +203,32 @@ final class EditorTests: XCTestCase {
         assertZeroTextKit1Fallbacks(controller, context: "after redo")
     }
 
+    /// Galley 1.1 needed about 20 seconds to open this paragraph and as long again for one letter.
+    func testAParagraphThatIsTooSlowToParseOpensAsPlainTextAndTakesKeys() {
+        let slow = String(repeating: "**a __b ", count: 2_000)
+        let before = "Before **bold**.\n\n"
+        let hosted = HostedEditor()
+        defer {
+            hosted.tearDown()
+        }
+        let start = ContinuousClock.now
+        hosted.controller.loadDocument(text: "\(before)\(slow)\n\nAfter\n")
+        hosted.refreshLayout()
+        hosted.controller.textView.insertText("x", replacementRange: NSRange(location: before.utf16.count, length: 0))
+        hosted.refreshLayout()
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(10))
+
+        let text = hosted.controller.textView.string
+        XCTAssertEqual(text, "\(before)x\(slow)\n\nAfter\n")
+        // Away from the caret, so that only what the parser found hides markers.
+        hosted.controller.setSelection(NSRange(location: text.utf16.count, length: 0))
+        hosted.refreshLayout()
+        XCTAssertEqual(
+            concealedRanges(in: hosted.controller).map { (text as NSString).substring(with: $0) }, ["**", "**"],
+            "only the markers of the first paragraph are hidden"
+        )
+    }
+
     func testDisabledAutomaticSubstitutions() throws {
         let hosted = HostedEditor(chromeMode: .monospaceWriter)
         defer { hosted.tearDown() }
