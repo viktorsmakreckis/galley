@@ -200,6 +200,32 @@ final class ListShiftEditingTests: XCTestCase {
         assertShiftTab("99. a\n    - x¦\n100. b\n\n    code", "99. a\n- x¦\n1. b\n\n    code")
     }
 
+    func testAnItemThatStartsWithCodeIsAnItem() {
+        assertTab("- a\n- ```\n  x\n  ```\n- b¦", "- a\n- ```\n  x\n  ```\n  - b¦")
+        assertTab("- ```swift\n  x\n  ```\n- b¦", "- ```swift\n  x\n  ```\n  - b¦")
+        assertTab("1. a\n2. ~~~\n   x\n   ~~~\n3. b¦\n4. c", "1. a\n2. ~~~\n   x\n   ~~~\n   1. b¦\n3. c")
+        assertTab("> - ```\n>   x\n>   ```\n> - b¦", "> - ```\n>   x\n>   ```\n>   - b¦")
+        assertTab("- <div>\n  x\n  </div>\n- b¦", "- <div>\n  x\n  </div>\n  - b¦")
+        // The item itself moves with its code, and gets its number.
+        assertTab("- a\n- ```¦\n  \tx\n     \n  ```\n- b", "- a\n  - ```¦\n    \tx\n       \n    ```\n- b")
+        assertShiftTab("1. a\n   1. ```¦\n      x\n      ```\n2. b", "1. a\n2. ```¦\n   x\n   ```\n3. b")
+        assertShiftTab("1. a\n   1. x¦\n2. ```\n   y\n   ```\n3. b", "1. a\n2. x¦\n3. ```\n   y\n   ```\n4. b")
+        assertTab("- a\n-     code¦\n\n      more", "- a\n  -     code¦\n\n        more")
+    }
+
+    func testAMarkerInCodeIsCode() {
+        assertNotAList("- ```\n  - x¦\n  ```\n- b")
+        assertNotAList("- a\n  ```\n  - ```¦\n  ```\n- b")
+        assertNotAList("    - x¦")
+        assertTab("- a\n- ```¦\n  - x\n  1. y\n  ```\n- b", "- a\n  - ```¦\n    - x\n    1. y\n    ```\n- b")
+    }
+
+    func testAnItemThatStaysInItsListKeepsItsNumber() {
+        assertShiftTab("  5. a¦", "5. a¦")
+        // With a shorter number the code would be inside the item.
+        assertShiftTab("  100. a¦\n\n    code", "100. a¦\n\n    code")
+    }
+
     func testCodeTakenOverKeepsItsText() {
         // `1. b` ends further left than `1000000. b` did, so it takes the code in.
         assertShiftTab(

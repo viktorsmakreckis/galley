@@ -99,6 +99,7 @@ private struct RandomList {
     private let fence: String
     private let hasTasks: Bool
     private let padsMarkers: Bool
+    private let hasItemsThatStartWithCode: Bool
 
     init(using random: inout SplitMix64) {
         func oneIn(_ count: Int) -> Bool {
@@ -111,6 +112,7 @@ private struct RandomList {
         fence = oneIn(3) ? "~~~" : "```"
         hasTasks = oneIn(4)
         padsMarkers = indent != .tabs && oneIn(4)
+        hasItemsThatStartWithCode = oneIn(3)
         let spacesInBlankLines = oneIn(3)
 
         addList(depth: 0, indent: "", using: &random)
@@ -170,8 +172,14 @@ private struct RandomList {
         case .tabs: outer + (width > 4 ? "\t\t" : "\t")
         case .uneven: outer + aligned + String(repeating: " ", count: Int.random(in: 0...1, using: &random))
         }
-        let task = hasTasks ? ["", "[ ] ", "[x] "].randomElement(using: &random)! : ""
-        lines.append(outer + marker + String(repeating: " ", count: padding) + task + name)
+        let start = outer + marker + String(repeating: " ", count: padding)
+        if hasItemsThatStartWithCode, Int.random(in: 0..<3, using: &random) == 0 {
+            lines.append(start + fence + ["", "swift"].randomElement(using: &random)!)
+            addCode("y" + name, first: name, indent: inner)
+        } else {
+            let task = hasTasks ? ["", "[ ] ", "[x] "].randomElement(using: &random)! : ""
+            lines.append(start + task + name)
+        }
         let addsBlocks = Int.random(in: 0..<2, using: &random) == 0
         if addsBlocks {
             addBlock(name, indent: inner, using: &random)
@@ -182,6 +190,11 @@ private struct RandomList {
         if addsBlocks, Bool.random(using: &random) {
             addBlock("z" + name, indent: inner, using: &random)
         }
+    }
+
+    /// Everything in a block of code but its first fence.
+    private mutating func addCode(_ name: String, first: String, indent: String) {
+        lines += [indent + first, indent + "\t- " + name + "k", "", indent + "  " + name + "e", indent + fence]
     }
 
     private mutating func addBlock(_ name: String, indent: String, using random: inout SplitMix64) {
@@ -195,8 +208,8 @@ private struct RandomList {
         case 3:
             lines += [name + "l"]
         case 4:
-            lines += ["", indent + fence, indent + name + "f", indent + "\t- " + name + "k", ""]
-            lines += [indent + "  " + name + "e", indent + fence]
+            lines += ["", indent + fence]
+            addCode(name, first: name + "f", indent: indent)
         case 5:
             lines += ["", indent + "    " + name + "c", "", indent + "    \t1. " + name + "k", ""]
         case 6:
@@ -218,7 +231,7 @@ private struct Outline {
         var ordinal: Int?
         var list: Int?
         var isIndentedCode = false
-        /// The line that holds its first name.
+        /// The line that holds its first name, or the marker of an item.
         var line = 0
 
         var item: String? {
@@ -266,7 +279,11 @@ private struct Outline {
                 }
             }
             piece.line = lines.firstIndex { $0.names.contains(name) }!
-            piece.isIndentedCode = isCode && !(piece.line > 0 && lines[piece.line - 1].isFence)
+            let isBelowFence = isCode && piece.line > 0 && lines[piece.line - 1].isFence
+            piece.isIndentedCode = isCode && !isBelowFence
+            if isBelowFence, piece.item != nil {
+                piece.line -= 1
+            }
             pieces.append(piece)
         }
     }
@@ -276,8 +293,10 @@ private struct Outline {
         pieces.filter { $0.item != nil && !$0.path.dropFirst().contains(Self.quote) }.map { $0.item! }
     }
 
+    /// The end of the line that holds the marker.
     private func caret(in item: String) -> Int {
-        (markdown as NSString).range(of: " \(item)\n").location + 2
+        let line = pieces.first { $0.item == item }!.line
+        return markdown.components(separatedBy: "\n")[...line].joined(separator: "\n").utf16.count
     }
 
     func items(in selection: UTF16Range) -> [String] {
@@ -379,7 +398,7 @@ private struct Outline {
                         items.insert(item)
                     }
                 } else if after.pieces.contains(where: {
-                    $0.names.contains(piece.names[0]) && $0.path.count > piece.path.count
+                    $0.names.contains(piece.names[0]) && $0.path.count > newPath.count
                 }) {
                     // A quote below a list parts it from the next one as well.
                     var level = piece.path
@@ -527,7 +546,8 @@ private struct ListLine {
     }
 
     var isFence: Bool {
-        text == "```" || text == "~~~"
+        let content = text.drop { "-*+.) ".contains($0) }
+        return content.hasPrefix("```") || content.hasPrefix("~~~")
     }
 
     static func names(in text: String) -> [String] {

@@ -132,11 +132,18 @@ extension MarkdownEditAssistant {
         let depth = quoteDepth ?? prefix.containers.prefix { $0.marker.isQuote }.count
         guard let item = MarkdownListItem(line: line, prefix: prefix, quoteDepth: depth),
               prefix.isContentBlank || !source.continuesParagraph(line),
-              source.literalBlockQuoteDepth(on: line) == nil
+              !isInLiteralBlock(item)
         else {
             return nil
         }
         return item
+    }
+
+    /// Whether the marker is a line of code, HTML or frontmatter. In `- ``` ` the block starts inside the item.
+    private func isInLiteralBlock(_ item: MarkdownListItem) -> Bool {
+        source.literalBlock(on: item.line).map {
+            $0.startByte < item.line.byteRange.lowerBound + item.markerRange.upperBound
+        } ?? false
     }
 
     /// Items above `item` in document order, starting at the nearest one that cannot be nested.
@@ -153,20 +160,27 @@ extension MarkdownEditAssistant {
     }
 
     /// Whether `item` carries on a list, instead of starting one.
+    /// An item that starts with code does not count, and ends the search when it is not indented.
     func hasItemAbove(_ item: MarkdownListItem) -> Bool {
-        listItems(from: item, .up).contains { _ in true }
+        listItems(from: item, .up, countsItemsThatStartWithCode: false).contains { _ in true }
     }
 
     /// Items of the same list in the given direction, nearest first. Stops at whatever ends the list:
     /// a heading, a rule, a fence, a different quote depth, or a new unindented paragraph.
-    private func listItems(from item: MarkdownListItem, _ direction: ListSearchDirection) -> some Sequence<MarkdownListItem> {
+    private func listItems(
+        from item: MarkdownListItem,
+        _ direction: ListSearchDirection,
+        countsItemsThatStartWithCode: Bool = true
+    ) -> some Sequence<MarkdownListItem> {
         sequence(state: (line: item.line, crossedBlank: false, sawOutsideText: false)) { state in
             while let line = direction == .up ? source.line(before: state.line) : source.line(after: state.line) {
                 state.line = line
                 let prefix = MarkdownLinePrefix(line.units)
                 if let candidate = MarkdownListItem(line: line, prefix: prefix, quoteDepth: item.quoteDepth),
                    candidate.quoteDepth == item.quoteDepth,
-                   source.literalBlockQuoteDepth(on: line) == nil
+                   countsItemsThatStartWithCode
+                   ? !isInLiteralBlock(candidate)
+                   : source.literalBlockQuoteDepth(on: line) == nil
                 {
                     state.crossedBlank = false
                     state.sawOutsideText = false
@@ -394,11 +408,13 @@ private struct ListShiftWalk {
         if literalBlock?.startByte != sourceBlock.startByte {
             let old = containers[oldParent]
             let new = containers[old.successor ?? oldParent]
-            let isCode = sourceBlock.isIndentedCode
+            let startsOnMarkerLine = sourceBlock.startByte < line.byteRange.lowerBound
+            let isAtContentColumn = sourceBlock.isIndentedCode || startsOnMarkerLine
+            let codeIndent = sourceBlock.isIndentedCode ? Self.codeIndent : 0
             literalBlock = LiteralBlock(
                 startByte: sourceBlock.startByte,
-                textColumn: isCode ? old.oldContentColumn + Self.codeIndent : indent.width,
-                newTextColumn: isCode ? new.contentColumn + Self.codeIndent : place(indent.width, from: oldParent),
+                textColumn: isAtContentColumn ? old.oldContentColumn + codeIndent : indent.width,
+                newTextColumn: isAtContentColumn ? new.contentColumn + codeIndent : place(indent.width, from: oldParent),
                 contentColumn: new.contentColumn
             )
         }
@@ -565,11 +581,12 @@ private struct ListShiftWalk {
                 : nil
             return stepBelow ?? assistant.countingStep(around: item, contentColumn: oldColumn)
         }
-        let changesList = isMoved || placed.parent != oldParent
+        // An indented item at the top level can move to the margin and stay in its list.
+        let changesList = placed.parent != oldParent
         placed.changedList = changesList
 
         guard let newSibling, let newNumber = newSibling.number, !(changesList && isBelowText) else {
-            if isMoved || oldSibling != nil || (changesList && isBelowText) {
+            if changesList && (isMoved || isBelowText) || oldSibling != nil {
                 placed.number = 1
                 placed.countingStep = stepWithoutSibling()
             }
