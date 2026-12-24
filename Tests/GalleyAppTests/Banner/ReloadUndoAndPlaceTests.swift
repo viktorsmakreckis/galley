@@ -653,4 +653,16 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         try write(Data("done\n".utf8), to: desk)
         try await waitUntil { editors.allSatisfy { $0.textView.galleyTextStorage.string == "done\n" } }
     }
+
+    // MARK: - Buttons
+
+    func testViewDiffIsTheOnlyFilledButton() async throws {
+        let desk = try await deskWithBanner()
+        desk.editor.presentConflictDiffSheet()
+        let sheet = try XCTUnwrap(desk.editor.activeDiffSheet)
+        let filled = (views(BannerActionButton.self, in: desk.controller.window) + [sheet.closeButton, sheet.keepButton, sheet.reloadButton])
+            .compactMap { $0 as? BannerActionButton }
+            .filter { $0.style == .primaryAmber }
+        XCTAssertEqual(filled.map(\.title), ["View Diff"])
+    }
 }

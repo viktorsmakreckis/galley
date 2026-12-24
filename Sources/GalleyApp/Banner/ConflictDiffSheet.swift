@@ -457,7 +457,7 @@ public final class ConflictDiffSheetController: NSObject, NSTableViewDataSource,
 
         let reloadBtn = BannerActionButton(
             title: "Reload from Disk",
-            style: .primaryAmber,
+            style: .secondarySlate,
             blocksFocus: false,
             target: nil,
             action: nil
