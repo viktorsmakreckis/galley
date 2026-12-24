@@ -615,13 +615,25 @@ SubtreeArray ts_stack_pop_error(Stack *self, StackVersion version) {
   return (SubtreeArray) {.size = 0};
 }
 
+typedef struct {
+  bool (*is_canceled)(void *payload);
+  void *payload;
+} PopAllSession;
+
 forceinline StackAction pop_all_callback(void *payload, const StackIterator *iterator) {
-  (void)payload;
+  PopAllSession *session = payload;
+  if (session->is_canceled(session->payload)) return StackActionStop;
   return iterator->node->link_count == 0 ? StackActionPop : StackActionNone;
 }
 
-StackSliceArray ts_stack_pop_all(Stack *self, StackVersion version) {
-  return stack__iter(self, version, pop_all_callback, NULL, 0);
+StackSliceArray ts_stack_pop_all(
+  Stack *self,
+  StackVersion version,
+  bool (*is_canceled)(void *payload),
+  void *payload
+) {
+  PopAllSession session = {is_canceled, payload};
+  return stack__iter(self, version, pop_all_callback, &session, 0);
 }
 
 typedef struct {

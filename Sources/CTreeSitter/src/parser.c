@@ -110,6 +110,7 @@ struct TSParser {
   uint32_t included_range_difference_index;
   bool has_scanner_error;
   bool canceled_balancing;
+  bool canceled_accept;
   bool has_error;
 };
 
@@ -1096,6 +1097,18 @@ static StackVersion ts_parser__reduce(
     : STACK_VERSION_NONE;
 }
 
+static bool ts_parser__check_progress(TSParser *self, Subtree *lookahead, const uint32_t *position, uint32_t operations);
+
+static bool ts_parser__is_accept_canceled(void *payload) {
+  TSParser *self = payload;
+  if (!self->canceled_accept) {
+    self->canceled_accept = !ts_parser__check_progress(self, NULL, NULL, 1);
+  }
+  return self->canceled_accept;
+}
+
+// Galley: delimiters that never close can leave thousands of paths through the stack, and each
+// one copies the whole tree. That takes seconds, so the progress callback is asked here too.
 static void ts_parser__accept(
   TSParser *self,
   StackVersion version,
@@ -1104,9 +1117,13 @@ static void ts_parser__accept(
   ts_assert(ts_subtree_is_eof(lookahead));
   ts_stack_push(self->stack, version, lookahead, false, 1);
 
-  StackSliceArray pop = ts_stack_pop_all(self->stack, version);
+  StackSliceArray pop = ts_stack_pop_all(self->stack, version, ts_parser__is_accept_canceled, self);
   for (uint32_t i = 0; i < pop.size; i++) {
     SubtreeArray trees = array_get(&pop, i)->subtrees;
+    if (ts_parser__is_accept_canceled(self)) {
+      ts_subtree_array_delete(&self->tree_pool, &trees);
+      continue;
+    }
 
     Subtree root = NULL_SUBTREE;
     for (int64_t j = (int64_t)trees.size - 1; j >= 0; j--) {
@@ -1145,7 +1162,9 @@ static void ts_parser__accept(
     }
   }
 
-  ts_stack_remove_version(self->stack, array_get(&pop, 0)->version);
+  if (pop.size > 0) {
+    ts_stack_remove_version(self->stack, array_get(&pop, 0)->version);
+  }
   ts_stack_halt(self->stack, version);
 }
 
@@ -2048,6 +2067,7 @@ TSParser *ts_parser_new(void) {
   self->has_scanner_error = false;
   self->has_error = false;
   self->canceled_balancing = false;
+  self->canceled_accept = false;
   self->external_scanner_payload = NULL;
   self->operation_count = 0;
   self->old_tree = NULL_SUBTREE;
@@ -2171,6 +2191,7 @@ void ts_parser_reset(TSParser *self) {
   self->has_scanner_error = false;
   self->has_error = false;
   self->canceled_balancing = false;
+  self->canceled_accept = false;
   self->parse_options = (TSParseOptions) {0};
   self->parse_state = (TSParseState) {0};
 }
@@ -2271,6 +2292,9 @@ TSTree *ts_parser_parse(
     // After advancing each version of the stack, re-sort the versions by their cost,
     // removing any versions that are no longer worth pursuing.
     uint32_t min_error_cost = ts_parser__condense_stack(self);
+
+    // The dropped paths can't be brought back, so this parse can't be resumed.
+    if (self->canceled_accept) goto exit;
 
     // If there's already a finished parse tree that's better than any in-progress version,
     // then terminate parsing. Clear the parse stack to remove any extra references to subtrees
