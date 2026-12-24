@@ -186,6 +186,50 @@ final class ListShiftEditingTests: XCTestCase {
         assertShiftTab("- a\n  - x¦\n  5. y", "- a\n- x¦\n  1. y")
     }
 
+    func testTextAfterTheListKeepsItsBytes() {
+        // The code is right of the text of `a`, so `a` takes it in. Its line stays as it is.
+        assertTab("99. a\n100. b¦\n\n    code", "99. a\n    1. b¦\n\n    code")
+        assertTab("99. a\n100. b¦\n\n\tcode", "99. a\n    1. b¦\n\n\tcode")
+        assertTab("99. a\n100. ¦\n\n    code", "99. a\n    1. ¦\n\n    code")
+        assertTab("> 99. a\n> 100. b¦\n>\n>     code", "> 99. a\n>     1. b¦\n>\n>     code")
+        assertTab("99. a\n100. b¦\n     in b\n\n    code\n\ntail", "99. a\n    1. b¦\n         in b\n\n    code\n\ntail")
+        assertTab("- a\n-    b¦\n\n    code", "- a\n  -    b¦\n\n    code")
+        assertTab("- a\n100. b¦\n\n    code", "- a\n  1. b¦\n\n    code")
+        assertTab("- a\n-    b¦\n\n   text", "- a\n  -    b¦\n\n   text")
+        assertTab("- z\n\n  99. a\n  100. b¦\n\n      code", "- z\n\n  99. a\n      1. b¦\n\n      code")
+        assertShiftTab("99. a\n    - x¦\n100. b\n\n    code", "99. a\n- x¦\n1. b\n\n    code")
+    }
+
+    func testCodeTakenOverKeepsItsText() {
+        // `1. b` ends further left than `1000000. b` did, so it takes the code in.
+        assertShiftTab(
+            "- o\n\n  999999. x¦\n  1000000. b\n\n          code",
+            "- o\n\n1. x¦\n   1. b\n\n           code"
+        )
+        // The first four columns make it code. The tab reaches one column further.
+        assertShiftTab(
+            "- a\n  - b¦\n\n     \tcode",
+            "- a\n- b¦\n\n      code"
+        )
+    }
+
+    func testBlankLinesInCodeKeepTheirSpaces() {
+        assertTab("- a\n- b¦\n  ```\n  x\n     \n  \n\n  ```\n  ", "- a\n  - b¦\n    ```\n    x\n       \n  \n\n    ```\n  ")
+        assertShiftTab("- a\n  - b¦\n    ```\n      \n    \n    ```", "- a\n- b¦\n  ```\n    \n  \n  ```")
+        assertTab("- a\n- b¦\n  - ```\n       \n    x\n    ```", "- a\n  - b¦\n    - ```\n         \n      x\n      ```")
+        assertTab("- a\n- b¦\n   \n  text", "- a\n  - b¦\n   \n    text")
+    }
+
+    func testAMovedItemJoinsTheListBelowIt() {
+        assertShiftTab("- a\n  1. x¦\n1. b\n2. c\n3. d", "- a\n1. x¦\n2. b\n3. c\n4. d")
+        assertShiftTab("- a\n  1. x¦\n\n1. b\n2. c", "- a\n1. x¦\n\n2. b\n3. c")
+        assertShiftTab("- a\n  1. x¦\n1. b", "- a\n1. x¦\n2. b")
+        assertShiftTab("- a\n  - b\n    1. x¦\n  1. c\n  2. d", "- a\n  - b\n  1. x¦\n  2. c\n  3. d")
+        assertShiftTab("- a\n  1. x¦\n1. b\n1. c", "- a\n1. x¦\n1. b\n1. c")
+        assertShiftTab("- a\n  ‹1. x\n  2. y›\n1. b\n1. c", "- a\n‹1. x\n1. y›\n1. b\n1. c")
+        assertShiftTab("- a\n  1. w\n  1. x¦\n1. b\n2. c\n3. d", "- a\n  1. w\n1. x¦\n2. b\n3. c\n4. d")
+    }
+
     func testAWiderNumberTakesItsLinesAlong() {
         assertTab("8. a\n   8. p\n   9. q\n9. b¦\n   - c", "8. a\n   8. p\n   9. q\n   10. b¦\n       - c")
         assertShiftTab(
@@ -213,6 +257,14 @@ final class ListShiftEditingTests: XCTestCase {
         // The first tab reaches two columns into the code.
         assertTab("- a\n- b¦\n\n  ```\n\tcode\n  ```", "- a\n  - b¦\n\n    ```\n      code\n    ```")
         assertTab("- a\n\t- x\n- b¦\n\t```\n\t\tcode\n\t```", "- a\n\t- x\n\t- b¦\n\t\t```\n\t\t\tcode\n\t\t```")
+    }
+
+    func testSpacesInABlankLineSayNothingAboutTheIndentation() {
+        assertTab("- a\n- b¦\n\t\n  text", "- a\n  - b¦\n\t\n    text")
+    }
+
+    func testAListAfterTextIsAnotherList() {
+        assertTab("- z\n  1. a\n  2. b¦\n\n  text\n\n  5. c", "- z\n  1. a\n     1. b¦\n\n  text\n\n  5. c")
     }
 
     func testTabsAsIndentation() {

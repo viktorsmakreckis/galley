@@ -76,6 +76,7 @@ struct MarkdownSource {
     struct LiteralBlock {
         let quoteDepth: Int
         let startByte: Int
+        let isIndentedCode: Bool
     }
 
     /// The fenced code, indented code, HTML or frontmatter block that `line` belongs to, or `nil` when its text
@@ -102,7 +103,11 @@ struct MarkdownSource {
                 ? isFence && !Self.endsAbove(line, node)
                 : !Self.endsAbove(line, node) && !(isCodeOrHTML && isTrailingBlank(line, of: node, quoteDepth: quoteDepth))
             if isInside {
-                block = LiteralBlock(quoteDepth: quoteDepth, startByte: Int(ts_node_start_byte(node)))
+                block = LiteralBlock(
+                    quoteDepth: quoteDepth,
+                    startByte: Int(ts_node_start_byte(node)),
+                    isIndentedCode: SyntaxNode.isType(node, "indented_code_block")
+                )
             }
             return false
         }
