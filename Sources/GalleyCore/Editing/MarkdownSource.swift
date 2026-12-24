@@ -296,7 +296,7 @@ struct MarkdownSource {
         guard local > 0, local < line.units.count, line.units[local] >= firstCombiningMark else {
             return clamped..<clamped
         }
-        let character = NSString(string: String(decoding: line.units, as: UTF16.self))
+        let character = NSString(characters: line.units, length: line.units.count)
             .rangeOfComposedCharacterSequence(at: local)
         guard character.location < local else {
             return clamped..<clamped

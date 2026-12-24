@@ -10,9 +10,9 @@ public struct MarkdownEditAssistant {
         source = MarkdownSource(engine: engine)
     }
 
-    /// `splices` must be in ascending order.
+    /// `splices` must be in ascending order. `nil` when there are none or some overlap.
     func plan(_ splices: [TextSplice], selection: Range<Int>) -> MarkdownEditPlan? {
-        guard let first = splices.first, let last = splices.last else {
+        guard let splices = splices.withoutOverlaps, let first = splices.first, let last = splices.last else {
             return nil
         }
         let range = first.range.lowerBound..<last.range.upperBound
