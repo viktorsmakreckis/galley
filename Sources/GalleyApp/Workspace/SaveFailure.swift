@@ -7,6 +7,7 @@ struct SaveFailure: LocalizedError, Equatable {
         case openInAnotherWorkspace
         case nameTakenMeanwhile
         case goneMeanwhile
+        case linkChangedMeanwhile
         case unsupportedCharacter(String, encoding: String)
         case other(String)
     }
@@ -38,6 +39,9 @@ struct SaveFailure: LocalizedError, Equatable {
                 + "Choose Save As again to replace it or to use another name."
         case .goneMeanwhile:
             return "The file was moved or deleted in the meantime. Save again to create it."
+        case .linkChangedMeanwhile:
+            return "A link was changed in the meantime and leads to another file now. "
+                + "Save again to write to that one."
         case .unsupportedCharacter(let character, let encoding):
             return "The file uses the \(encoding) text encoding, which has no “\(character)”."
         case .other(let explanation):
@@ -57,6 +61,14 @@ struct SaveFailure: LocalizedError, Equatable {
             return .nameTakenMeanwhile
         case CoordinatedDocumentIOError.atomicWriteError(.targetMissing):
             return .goneMeanwhile
+        case CoordinatedDocumentIOError.atomicWriteError(.linkChanged):
+            return .linkChangedMeanwhile
+        case CoordinatedDocumentIOError.atomicWriteError(.linksInACircle):
+            return .other("It is a link that leads back to itself")
+        case CoordinatedDocumentIOError.atomicWriteError(.folderMissing(let path)):
+            // The path can hold “..” from a link.
+            let folder = CanonicalFilePath(path: path).path as NSString
+            return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EISDIR, _)):
             return .other("There is already a folder with that name")
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),

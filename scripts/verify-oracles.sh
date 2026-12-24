@@ -74,7 +74,7 @@ fi
 
 cd "$REPO_ROOT"
 
-SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
+SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|SymlinkSaveTests|FindAndFilesTests|DocumentSearchTests"
 # Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
 SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
 TSAN_GATE=(swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP")

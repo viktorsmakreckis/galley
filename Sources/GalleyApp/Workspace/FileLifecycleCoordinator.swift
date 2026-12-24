@@ -246,12 +246,16 @@ final class FileLifecycleCoordinator {
         then finish: @escaping (_ hasStarted: Bool) -> Void
     ) {
         guard session.activeFileURL != nil else {
-            askWhereToSave(document) { fileURL in
-                finish(fileURL.map { self.write(document, to: $0) } ?? false)
+            askWhereToSave(document) { chosenURL in
+                if let chosenURL {
+                    self.write(document, to: chosenURL, then: finish)
+                } else {
+                    finish(false)
+                }
             }
             return
         }
-        finish(write(document))
+        write(document, then: finish)
     }
 
     /// Runs `finish` once, when the saves of `document` have ended, one of them has failed or the user
@@ -300,38 +304,108 @@ final class FileLifecycleCoordinator {
         document.unfinishedSaves += 1
         controller.askWhereToSave(controller, suggestion) { chosenURL in
             document.unfinishedSaves -= 1
-            finish(chosenURL.map(Self.resolvingLink))
+            finish(chosenURL)
         }
     }
 
     /// Saves `document` to `chosenURL`, or to its own file, after the saves it was asked for earlier.
     /// An unfinished composition is not text yet, so nothing is written until the user commits it.
-    @discardableResult
-    private func write(_ document: WarmWorkspaceStack, to chosenURL: URL? = nil) -> Bool {
-        guard !document.editorController.textView.hasMarkedText() else {
-            return false
-        }
+    private func write(
+        _ document: WarmWorkspaceStack,
+        to chosenURL: URL? = nil,
+        then finish: @escaping (_ hasStarted: Bool) -> Void = { _ in }
+    ) {
         let editor = document.editorController
-        let replaceable: ReplaceableFile
-        if let fileURL = chosenURL ?? editor.currentFileURL {
-            do {
-                try editor.checkThatVersionIsChosen(for: fileURL)
-            } catch {
-                report(SaveFailure(fileName: fileURL.lastPathComponent, error: error), about: document)
-                return false
-            }
-            replaceable = editor.replaceableFile(at: fileURL)
-        } else {
-            // The document gets its file from an earlier save.
-            replaceable = ReplaceableFile()
+        guard !editor.textView.hasMarkedText() else {
+            finish(false)
+            return
         }
+        let newFileURL = chosenURL.map(Self.resolvingLink)
+        guard let fileURL = newFileURL ?? editor.currentFileURL else {
+            // The document gets its file from an earlier save.
+            enqueueSave(of: document, to: nil, replacing: ReplaceableFile())
+            finish(true)
+            return
+        }
+        do {
+            try editor.checkThatVersionIsChosen(for: fileURL)
+        } catch {
+            report(SaveFailure(fileName: fileURL.lastPathComponent, error: error), about: document)
+            finish(false)
+            return
+        }
+        let replaceable = editor.replaceableFile(at: fileURL)
+        askWhetherLinkIsMeant(replaceable, chosenURL: chosenURL, for: document) { isMeant in
+            if isMeant {
+                self.enqueueSave(of: document, to: newFileURL, replacing: replaceable)
+            }
+            finish(isMeant)
+        }
+    }
+
+    /// Answers `true` without a question unless a link takes the save out of the open folder. The save
+    /// then writes the file in the question or nothing, even if somebody changes the link meanwhile.
+    private func askWhetherLinkIsMeant(
+        _ replaceable: ReplaceableFile,
+        chosenURL: URL?,
+        for document: WarmWorkspaceStack,
+        then finish: @escaping (Bool) -> Void
+    ) {
+        guard let controller,
+              let session = controller.workspaceCoordinator.workspace(holding: document),
+              let place = replaceable.fileURL.map(CanonicalFilePath.init(url:))
+        else {
+            finish(true)
+            return
+        }
+        guard !session.agreedSavePlaces.contains(place),
+              controller.workspaceCoordinator.linkLeadsOut(to: place, chosenURL: chosenURL, in: session)
+        else {
+            session.agreedSavePlaces.insert(place)
+            finish(true)
+            return
+        }
+        // A sheet about a slow save may be up, and there is no room for a second one.
+        guard wait == nil else {
+            signalIgnoredCommand()
+            finish(false)
+            return
+        }
+        let question = LinkQuestion(
+            fileName: (chosenURL ?? session.activeFileURL ?? place.url).lastPathComponent,
+            realPath: place.path
+        )
+        let wasAsking = isAsking
+        isAsking = true
+        document.unfinishedSaves += 1
+        controller.askAboutLink(controller, question) { isMeant in
+            document.unfinishedSaves -= 1
+            self.isAsking = wasAsking
+            if isMeant {
+                session.agreedSavePlaces.insert(place)
+            }
+            finish(isMeant)
+        }
+    }
+
+    private func enqueueSave(
+        of document: WarmWorkspaceStack,
+        to chosenURL: URL?,
+        replacing replaceable: ReplaceableFile
+    ) {
+        let editor = document.editorController
         document.unfinishedSaves += 1
         let earlierSave = document.lastSave
         document.lastSave = Task { @MainActor in
             await earlierSave?.value
             let wentWell = await self.writeNow(document, to: chosenURL, replacing: replaceable)
-            if let fileURL = editor.currentFileURL {
-                self.controller?.workspaceCoordinator.catchUp(on: fileURL)
+            if let workspaceCoordinator = self.controller?.workspaceCoordinator,
+               let fileURL = editor.currentFileURL
+            {
+                workspaceCoordinator.catchUp(on: fileURL)
+                if let session = workspaceCoordinator.workspace(holding: document) {
+                    workspaceCoordinator.watchLinkedFile(of: session)
+                }
             }
             document.unfinishedSaves -= 1
             if document.unfinishedSaves == 0 {
@@ -345,7 +419,6 @@ final class FileLifecycleCoordinator {
                 self.end(wait, wentWell: wentWell)
             }
         }
-        return true
     }
 
     private func writeNow(
@@ -404,8 +477,7 @@ final class FileLifecycleCoordinator {
         }
     }
 
-    /// The file a symbolic link chosen in the save panel points to. Writing replaces what is at the
-    /// path, which would turn the link into a separate file.
+    /// The file a symbolic link chosen in the save panel leads to. That becomes the document's file.
     private static func resolvingLink(at fileURL: URL) -> URL {
         let isLink = (try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
         return isLink ? CanonicalFilePath(url: fileURL).url : fileURL.standardizedFileURL

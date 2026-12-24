@@ -343,11 +343,15 @@ final class FileLifecycleTests: FileLifecycleTestCase {
     }
 
     func testAFailedSaveKeepsTheDocumentOpen() async throws {
-        let failures: [(String, (Desk) throws -> Void, String)] = [
-            ("read-only folder", { try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: $0.root.path) }, "Permission denied"),
-            ("vanished folder", { try FileManager.default.removeItem(at: $0.root) }, "No such file or directory")
+        let missing: (Desk) -> String = { desk in
+            let folder = CanonicalFilePath(url: desk.root).path as NSString
+            return "The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist"
+        }
+        let failures: [(String, (Desk) throws -> Void, (Desk) -> String)] = [
+            ("read-only folder", { try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: $0.root.path) }, { _ in "Permission denied" }),
+            ("vanished folder", { try FileManager.default.removeItem(at: $0.root) }, missing)
         ]
-        for (name, breakIt, explanation) in failures {
+        for (name, breakIt, explain) in failures {
             for isUntitled in [false, true] {
                 let desk = try makeDesk(notes)
                 if isUntitled {
@@ -365,6 +369,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
                 try await giveWrongFollowUpsTime()
                 XCTAssertEqual(desk.errors.count, 1, name)
                 let failure = try XCTUnwrap(desk.errors.first as? SaveFailure)
+                let explanation = explain(desk)
                 XCTAssertEqual(failure.reason, .other(explanation), name)
                 XCTAssertEqual(failure.recoverySuggestion, "\(explanation). Your text is still in Galley.")
                 XCTAssertEqual(desk.controller.workspaces.count, 1, name)

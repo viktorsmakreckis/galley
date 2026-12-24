@@ -32,8 +32,40 @@ public typealias SaveLocationPrompt = @MainActor (
     _ completion: @escaping (URL?) -> Void
 ) -> Void
 
+public struct LinkQuestion: Sendable, Equatable {
+    public var fileName: String
+    public var realPath: String
+}
+
+/// Completes with `true` when the user wants to save to the file the link leads to.
+public typealias LinkPrompt = @MainActor (
+    _ controller: MainWindowController,
+    _ question: LinkQuestion,
+    _ completion: @escaping (Bool) -> Void
+) -> Void
+
 @MainActor
 enum SavePrompts {
+    static func showLinkSheet(
+        in controller: MainWindowController,
+        question: LinkQuestion,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = windowReadyForSheet(of: controller) else {
+            completion(false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "This is a link to \((question.realPath as NSString).abbreviatingWithTildeInPath). Save there?"
+        alert.informativeText = "“\(question.fileName)” leads out of the open folder. Galley asks this once."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            alert.window.orderOut(nil)
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+
     static func showUnsavedChangesSheet(
         in controller: MainWindowController,
         question: UnsavedChangesQuestion,

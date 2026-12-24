@@ -545,6 +545,75 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: path), "/dev/null")
     }
 
+    func testFollowingLinksFindsTheFileAndChangesNothing() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-link-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("a/b"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = String(cString: realpath(base.path(percentEncoded: false), nil))
+        let links = [
+            "one": "real.md", "two": "one", "gone": "missing.md", "folder": "a/b", "a/b/up": "../real.md",
+            "noFolder": "x/y.md", "self": "self", "left": "right", "right": "left", "viaSelf": "self/x.md"
+        ]
+        for (name, target) in links {
+            try FileManager.default.createSymbolicLink(atPath: "\(root)/\(name)", withDestinationPath: target)
+        }
+        for index in 1...33 {
+            let target = index == 1 ? "real.md" : "chain\(index - 1)"
+            try FileManager.default.createSymbolicLink(atPath: "\(root)/chain\(index)", withDestinationPath: target)
+        }
+        try Data("real".utf8).write(to: URL(fileURLWithPath: "\(root)/real.md"))
+
+        func end(of name: String) throws -> String {
+            try AtomicFileWriter.followingLinks(base.appendingPathComponent(name)).path(percentEncoded: false)
+        }
+        for name in ["real.md", "one", "two", "chain32"] {
+            XCTAssertEqual(try end(of: name), "\(root)/real.md", name)
+        }
+        XCTAssertEqual(try end(of: "gone"), "\(root)/missing.md")
+        XCTAssertEqual(try end(of: "new.md"), "\(root)/new.md")
+        XCTAssertEqual(try end(of: "folder/up"), "\(root)/a/real.md", "“..” starts at the real folder")
+        for name in ["self", "left", "viaSelf", "chain33"] {
+            XCTAssertThrowsError(try end(of: name)) { error in
+                guard case AtomicFileWriterError.linksInACircle = error else {
+                    return XCTFail("\(name): \(error)")
+                }
+            }
+        }
+        for name in ["noFolder", "x/y.md"] {
+            XCTAssertThrowsError(try end(of: name)) { error in
+                guard case AtomicFileWriterError.folderMissing = error else {
+                    return XCTFail("\(name): \(error)")
+                }
+            }
+        }
+        for (name, target) in links {
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: "\(root)/\(name)"), target)
+        }
+    }
+
+    /// What a crash right before the rename leaves behind.
+    func testUntilTheRenameTheOldFileIsWhole() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-crash-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("far"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let link = folder.appendingPathComponent("link.md")
+        let real = folder.appendingPathComponent("far/real.md")
+        try Data("old".utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "far/real.md")
+
+        var isChecked = false
+        _ = try AtomicFileWriter.write(Data("new".utf8), to: AtomicFileWriter.followingLinks(link)) { _ in
+            isChecked = true
+            XCTAssertEqual(try? String(contentsOf: real, encoding: .utf8), "old")
+            XCTAssertEqual(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path), "far/real.md")
+        }
+        XCTAssertTrue(isChecked)
+        XCTAssertEqual(try String(contentsOf: real, encoding: .utf8), "new")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("far").path), ["real.md"])
+    }
+
     func testAtomicFileWriterLifecyclePermissionsXattrsAndCleanup() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-atomic-tests-\(UUID().uuidString)", isDirectory: true)

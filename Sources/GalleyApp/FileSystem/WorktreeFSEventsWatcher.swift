@@ -93,6 +93,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     public let rootPath: CanonicalFilePath
 
+    private let watchesOneFile: Bool
     private let documentIO: CoordinatedDocumentIO
     private let latency: CFTimeInterval
     private let signposts: GalleySignposts
@@ -108,8 +109,11 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private let generationLock = OSAllocatedUnfairLock(initialState: GenerationState())
     private let snapshotLock: OSAllocatedUnfairLock<WorktreeSnapshot>
 
+    /// With `watchesOneFile`, `rootURL` is a document, which doesn't have to exist yet. Nothing around it
+    /// is read or watched.
     public init(
         rootURL: URL,
+        watchesOneFile: Bool = false,
         documentIO: CoordinatedDocumentIO,
         latency: CFTimeInterval = 0.15,
         signposts: GalleySignposts = .shared,
@@ -120,7 +124,16 @@ public final class WorktreeFSEventsWatcher: Sendable {
             throw WorktreeWatcherError.invalidRootURL(rootURL)
         }
 
-        let initialSnapshot = try WorktreeWalker.walk(rootURL: rootURL)
+        let initialSnapshot = watchesOneFile
+            ? WorktreeSnapshot(
+                rootPath: CanonicalFilePath(url: rootURL).path,
+                root: WorktreeNode(name: rootURL.lastPathComponent, relativePath: "", kind: .file),
+                relativePaths: [],
+                skippedCyclicSymlinks: [],
+                ignoreMatcher: GitIgnoreMatcher()
+            )
+            : try WorktreeWalker.walk(rootURL: rootURL)
+        self.watchesOneFile = watchesOneFile
         self.rootPath = CanonicalFilePath(path: initialSnapshot.rootPath)
         self.documentIO = documentIO
         self.latency = latency
@@ -334,7 +347,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let previousSnapshot = snapshotLock.withLock { $0 }
         do {
             let updatedSnapshot: WorktreeSnapshot
-            if batch.requiresFullRescan {
+            if watchesOneFile {
+                updatedSnapshot = previousSnapshot
+            } else if batch.requiresFullRescan {
                 updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path)
             } else {
                 updatedSnapshot = try previousSnapshot.applying(changedPaths: batch.paths)

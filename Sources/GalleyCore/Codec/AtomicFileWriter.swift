@@ -18,6 +18,9 @@ public enum AtomicFileWriterError: Error, Sendable, Equatable {
     case posixError(operation: String, code: Int32, path: String)
     case targetChanged(path: String)
     case targetMissing(path: String)
+    case linksInACircle(path: String)
+    case folderMissing(path: String)
+    case linkChanged(path: String)
 }
 
 public enum AtomicFileWriter: Sendable {
@@ -26,6 +29,58 @@ public enum AtomicFileWriter: Sendable {
         "com.apple.macl"
     ]
     private static let maxXattrRangeRetries = 8
+    /// As many as the kernel follows.
+    private static let maxLinks = 32
+
+    /// The file a save to `destinationURL` has to write: the one at the end of every link, also when it
+    /// doesn't exist yet. `write` replaces what is at its path, so a link there would become a file.
+    public static func followingLinks(_ destinationURL: URL) throws -> URL {
+        let startPath = destinationURL.path(percentEncoded: false)
+        var path = startPath
+        var linksFollowed = 0
+        while let target = try linkTarget(at: path) {
+            linksFollowed += 1
+            guard linksFollowed <= maxLinks else {
+                throw AtomicFileWriterError.linksInACircle(path: startPath)
+            }
+            path = target.hasPrefix("/") ? target : (path as NSString).deletingLastPathComponent + "/" + target
+        }
+
+        // Only the file system knows what “..” means behind a link to a folder.
+        let folderPath = (path as NSString).deletingLastPathComponent
+        guard let folder = Darwin.realpath(folderPath, nil) else {
+            switch errno {
+            case ENOENT, ENOTDIR:
+                throw AtomicFileWriterError.folderMissing(path: folderPath)
+            case ELOOP:
+                throw AtomicFileWriterError.linksInACircle(path: startPath)
+            case let code:
+                throw AtomicFileWriterError.posixError(operation: "realpath", code: code, path: folderPath)
+            }
+        }
+        defer { Darwin.free(folder) }
+        return URL(fileURLWithPath: String(cString: folder), isDirectory: true)
+            .appendingPathComponent((path as NSString).lastPathComponent, isDirectory: false)
+    }
+
+    /// `nil` when there is no link at `path`.
+    private static func linkTarget(at path: String) throws -> String? {
+        var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX))
+        let length = buffer.withUnsafeMutableBytes { rawBuffer in
+            Darwin.readlink(path, rawBuffer.baseAddress?.assumingMemoryBound(to: CChar.self), rawBuffer.count)
+        }
+        guard length < 0 else {
+            return String(decoding: buffer[..<length], as: UTF8.self)
+        }
+        switch errno {
+        case EINVAL, ENOENT, ENOTDIR:
+            return nil
+        case ELOOP:
+            throw AtomicFileWriterError.linksInACircle(path: path)
+        case let code:
+            throw AtomicFileWriterError.posixError(operation: "readlink", code: code, path: path)
+        }
+    }
 
     /// With `replaceable`, the file at `destinationURL` stays as it is unless it is one of those.
     public static func write(
