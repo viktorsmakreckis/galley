@@ -26,11 +26,11 @@ struct MarkdownListItem {
 
     private init(line: SourceLine, prefix: MarkdownLinePrefix, index: Int) {
         let container = prefix.containers[index]
-        let quotes = prefix.containers[..<index].filter(\.marker.isQuote)
+        let outer = prefix.containers[..<index]
         self.line = line
-        quoteDepth = quotes.count
+        quoteDepth = outer.count { $0.marker.isQuote }
         marker = container.marker
-        indent = (quotes.last?.end ?? 0)..<container.markerRange.lowerBound
+        indent = (outer.last { $0.marker.isQuote }?.end ?? 0)..<container.markerRange.lowerBound
         markerRange = container.markerRange
         contentStart = container.end
         let origin = Self.columnWidth(of: line.units[..<indent.lowerBound])
@@ -52,7 +52,7 @@ struct MarkdownListItem {
 
     /// Whether blanks in front of the marker need one more, because the first one after `>` is part of that mark.
     var needsSpaceAfterQuote: Bool {
-        LineIndent(indent, in: line).needsSpaceAfterQuote
+        quoteDepth > 0 && LineIndent(indent, in: line).needsSpaceAfterQuote
     }
 
     /// `contentColumn` once the line begins with `newIndent` and `digits`. A tab after the marker can make it

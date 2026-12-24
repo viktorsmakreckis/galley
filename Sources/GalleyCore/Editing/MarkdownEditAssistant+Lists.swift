@@ -524,10 +524,12 @@ struct ListWalk {
             placed.contentColumn = item.contentColumn(indent: indent, digits: digits)
         }
 
-        let siblingBefore = containers[placed.parent]
-        append(placed, to: oldParent)
         if start == firstItem.line.start {
+            let siblingBefore = containers[placed.parent]
+            append(placed, to: oldParent)
             changeLastItem(on: item.line, siblingBefore: siblingBefore)
+        } else {
+            append(placed, to: oldParent)
         }
 
         let isUnchanged = placed.parent == oldParent && placed.column == item.column
