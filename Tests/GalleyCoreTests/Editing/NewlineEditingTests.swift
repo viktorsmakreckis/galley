@@ -179,7 +179,19 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("Buy\n- milk¦", "Buy\n- milk\n- ¦")
         assertEnter("Buy\n2. ¦\n", "Buy\n¦\n")
         assertEnter("Buy\n* ¦\n", "Buy\n¦\n")
-        assertEnter("1. a\n   2. b¦", "1. a\n   2. b\n   3. ¦")
+    }
+
+    func testANumberAtTheStartOfAWrappedLineNeverChanges() {
+        assertEnter("1. We meet ¦here on\n   3. May", "1. We meet \n2. ¦here on\n   3. May")
+        assertEnter("- We meet here on¦\n  3. May", "- We meet here on\n- ¦\n  3. May")
+        assertEnter("1. a¦\n2. We meet on\n   3. May\n3. c", "1. a\n2. ¦\n3. We meet on\n   3. May\n4. c")
+        assertEnter("> 1. We meet ¦on\n>    9) May", "> 1. We meet \n> 2. ¦on\n>    9) May")
+        assertEnter("1. a¦\n2. We meet on\n   3. May or\n   4. May", "1. a\n2. ¦\n3. We meet on\n   3. May or\n   4. May")
+        assertPlainEnter("1. We meet on\n   3. May¦")
+        // The text ends at a blank line and where a list can start.
+        assertEnter("1. On\n   3. May\n\n   4. b¦", "1. On\n   3. May\n\n   4. b\n   5. ¦")
+        assertEnter("1. On\n   3. May\n   1. b¦", "1. On\n   3. May\n   1. b\n   2. ¦")
+        assertEnter("> On\n3. May¦", "> On\n3. May\n4. ¦")
     }
 
     func testLineEndingsArePreserved() {
@@ -248,9 +260,15 @@ final class NewlineEditingTests: XCTestCase {
         // Right below `a`, it would take in what is there.
         assertEnter("- a¦\n\n  text\n\n  - b", "- a\n  - ¦\n\n  text\n\n  - b")
         assertEnter("- a¦\n\n      code\n\n  - b", "- a\n\n      code\n\n  - ¦\n  - b")
-        assertEnter("- a¦\nwrapped\n  - b", "- a\nwrapped\n  - ¦\n  - b")
         // Right below text, only the number 1 starts a list.
         assertEnter("- a¦\n\n  5. b\n  6. c", "- a\n\n  5. ¦\n  6. b\n  7. c")
+    }
+
+    func testAtTheEndOfAWrappedLineTheChildrenGoWithTheSecondHalf() {
+        assertEnter("- a¦\n  wrapped\n  - b", "- a\n- ¦\n  wrapped\n  - b")
+        assertEnter("- a¦\nwrapped\n  - b", "- a\n- ¦\nwrapped\n  - b")
+        assertEnter("1. a¦\n   wrapped\n   - b\n2. c", "1. a\n2. ¦\n   wrapped\n   - b\n3. c")
+        assertEnter("- | a |¦\n  | --- |\n  | c |\n  - b", "- | a |\n- ¦\n  | --- |\n  | c |\n  - b")
     }
 
     func testReturnTwiceInAParentGivesTheTextBack() {
@@ -291,6 +309,14 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("1. a\n   1. b\n   2. ¦\n2. c", "1. a\n   1. b\n2. ¦\n3. c")
         assertEnter("> - a\n>   - ¦", "> - a\n> - ¦")
         assertEnter("- a\r\n  - ¦\r\n", "- a\r\n- ¦\r\n")
+    }
+
+    func testTheNextLetterIsTheTextOfAnEmptyItemThatMovedOut() {
+        assertEnter("- a\n  -¦ ", "- a\n- ¦")
+        assertEnter("- a\n  - [ ]¦", "- a\n- [ ] ¦")
+        assertEnter("- a\n  - [¦ ]\n- c", "- a\n- [ ] ¦\n- c")
+        assertEnter("1. a\n   1.¦ \n2. c", "1. a\n2. ¦\n3. c")
+        assertEnter("1. a\n   1. [ ]¦\n2. c", "1. a\n2. [ ] ¦\n3. c")
     }
 
     func testANestedEmptyItemWithSiblingsBelowGoesAway() {
@@ -416,6 +442,26 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("---\na:\n  b: 1¦\n---\n", "---\na:\n  b: 1\n  ¦\n---\n")
         assertPlainEnter("```\na¦\n```")
         assertPlainEnter("---\na: 1¦\n---\n")
+    }
+
+    func testCaretInTheBlanksBeforeCode() {
+        assertEnter("> - a\n>   ```\n> ¦  x\n>   ```\n> - b", "> - a\n>   ```\n> \n> ¦  x\n>   ```\n> - b")
+        assertEnter("> a\n>\n> ¦    x", "> a\n>\n> \n> ¦    x")
+        assertEnter("> a\n>\n>  ¦   x", "> a\n>\n>  \n>  ¦   x")
+        assertEnter("> ¦ ```\n>  x\n>  ```", "> \n> ¦ ```\n>  x\n>  ```")
+        assertEnter("- a\n\n   ¦   x", "- a\n\n   \n   ¦   x")
+        // The blank right after `>` is part of the mark.
+        assertEnter("> ```\n>¦ x\n> ```", "> ```\n> \n> ¦x\n> ```")
+        assertEnter("- a\n ¦ - ```\n    x\n    ```", "- a\n\n ¦ - ```\n    x\n    ```")
+        assertPlainEnter("- a\n¦  ```\n  x\n  ```")
+    }
+
+    func testASelectionThatLeavesTheCodeTakesNoIndentationAlong() {
+        assertPlainEnter("a\n\n    x‹\n\n›# h")
+        assertPlainEnter("- a\n\n      x‹\n\n  - ›b")
+        assertPlainEnter("---\na:\n  b: 1‹\n---\n›c")
+        assertEnter("> a\n>\n>     x‹\n>\n> ›b", "> a\n>\n>     x\n> ¦b")
+        assertEnter("a\n\n    x‹\n    y›z", "a\n\n    x\n    ¦z")
     }
 
     func testCodeInAnItemStaysInTheItem() {

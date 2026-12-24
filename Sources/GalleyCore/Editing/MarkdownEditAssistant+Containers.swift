@@ -14,40 +14,40 @@ struct LineContainer {
 extension MarkdownEditAssistant {
     /// The one place that knows what keeps a new line inside its container. Return, Tab and paste ask it.
     ///
-    /// `caret` counts from the start of `line`. `nil` outside lists, quotes and literal text, on a blank line, and
-    /// with the caret at or before the marker or the indentation that belongs to the container.
+    /// `caret` counts from the start of `line`. In the blanks before text or code, the answer is what holds that text, also
+    /// where the caret itself is too far left for it. `nil` means that nothing does: the caret is outside lists, quotes
+    /// and literal text, or not past the marker of the outermost one.
     func container(on line: SourceLine, at caret: Int) -> LineContainer? {
-        if let block = literalBlock(on: line) {
-            let container = container(of: block)
-            let indent = literalIndent(of: line, prefix: MarkdownLinePrefix(line.units), in: block)
-            let isPastIndent = caret >= indent.range.upperBound
-                || caret >= indent.range.lowerBound && indent.width(upTo: caret) >= container.width
-            return isPastIndent ? container : nil
+        let block = literalBlock(on: line)
+        var line = line
+        var caret = caret
+        if block == nil, let paragraph = source.paragraph(continuedBy: line) {
+            // All lines of a paragraph are in the same container, however little they are indented.
+            line = source.line(containingByte: paragraph.lowerBound)
+            caret = line.units.count
         }
-        let prefix = source.prefix(of: line)
-        guard caret >= prefix.contentStart, !prefix.isContentBlank || !prefix.containers.isEmpty else {
-            return nil
+        let prefix = MarkdownLinePrefix(line.units)
+        let containers = prefix.containers.prefix(block.map { markerCount(on: line, prefix: prefix, in: $0) } ?? .max)
+        // `>` can do without a space, a list marker cannot.
+        let outer = containers.prefix { caret >= $0.markerRange.upperBound + ($0.marker.isQuote ? 0 : 1) }
+        if let block, outer.count == containers.count {
+            return container(of: block)
         }
-        // All lines of a paragraph are in the same container, however little they are indented.
-        var first = line
-        while source.continuesParagraph(first), let above = source.line(before: first) {
-            first = above
-        }
-        return container(ofTextOn: first, prefix: source.prefix(of: first))
-    }
 
-    private func container(ofTextOn line: SourceLine, prefix: MarkdownLinePrefix) -> LineContainer? {
-        let quoteDepth = prefix.quoteDepth
-        guard prefix.containers.last.map(\.marker.isQuote) ?? true else {
-            return LineContainer(prefix: prefix.continuation(), quoteDepth: quoteDepth, literal: nil)
+        let quoteDepth = outer.count { $0.marker.isQuote }
+        guard outer.last.map(\.marker.isQuote) ?? true else {
+            return LineContainer(prefix: prefix.continuation(through: outer.count), quoteDepth: quoteDepth, literal: nil)
         }
-        let indent = LineIndent(prefix.contentStart..<MarkdownLinePrefix.skipBlanks(in: line.units, from: prefix.contentStart), in: line)
-        let item = prefix.isContentBlank ? nil : innermostItem(around: line, column: indent.width, quoteDepth: quoteDepth)
+        let start = outer.last?.end ?? 0
+        let indent = LineIndent(start..<MarkdownLinePrefix.skipBlanks(in: line.units, from: start), in: line)
+        // On a blank line, the caret is where the text is going to be.
+        let column = indent.range.upperBound == line.units.count ? indent.width(upTo: caret) : indent.width
+        let item = innermostItem(around: line, column: column, quoteDepth: quoteDepth)
         guard item != nil || quoteDepth > 0 else {
             return nil
         }
         let blanks = indent.split(at: item?.contentColumn ?? 0).outer
-        return LineContainer(prefix: prefix.continuation() + blanks, quoteDepth: quoteDepth, literal: nil)
+        return LineContainer(prefix: prefix.continuation(through: outer.count) + blanks, quoteDepth: quoteDepth, literal: nil)
     }
 
     /// The literal text that `line` belongs to, or that it opens while the grammar does not see a block yet.
@@ -61,6 +61,7 @@ extension MarkdownEditAssistant {
                 kind: .fencedCode,
                 quoteDepth: prefix.quoteDepth,
                 startByte: line.byteRange.lowerBound + prefix.contentStart,
+                endByte: line.byteRange.upperBound,
                 closingFenceByte: nil
             )
             : nil
@@ -114,12 +115,21 @@ extension MarkdownEditAssistant {
     /// The innermost list item that holds something at `column` on `line`.
     func innermostItem(around line: SourceLine, column: Int, quoteDepth: Int) -> MarkdownListItem? {
         let narrowestNestedColumn = 2
-        var line = line
+        var next = source.line(before: line)
         // Everything between the item and `line` has to be inside the item as well.
         var column = column
-        while column >= narrowestNestedColumn, let above = source.line(before: line) {
-            line = above
+        while column >= narrowestNestedColumn, let above = next {
+            next = source.line(before: above)
             let prefix = MarkdownLinePrefix(above.units)
+            let indent = textIndent(of: above, prefix: prefix, quoteDepth: quoteDepth)
+            if prefix.itemIndex != nil, let indent, indent.width >= column {
+                // Whether this is an item or text, it holds nothing at `column`.
+                continue
+            }
+            if let block = source.block(continuedBy: above) {
+                next = source.line(containingByte: block.lowerBound)
+                continue
+            }
             if let item = listItem(on: above, prefix: prefix, quoteDepth: quoteDepth), item.quoteDepth == quoteDepth {
                 if let inner = item.withItemsOnItsLine(prefix: prefix).last(where: { $0.contentColumn <= column }) {
                     return inner
@@ -127,14 +137,11 @@ extension MarkdownEditAssistant {
                 column = min(column, item.column)
                 continue
             }
-            let indent = textIndent(of: above, prefix: prefix, quoteDepth: quoteDepth)
-            if indent?.range.upperBound == above.units.count || source.continuesParagraph(above) {
-                continue
-            }
             guard let indent else {
                 return nil
             }
-            column = min(column, indent.width)
+            let isBlank = indent.range.upperBound == above.units.count
+            column = isBlank ? column : min(column, indent.width)
         }
         return nil
     }
@@ -144,13 +151,17 @@ extension MarkdownEditAssistant {
         var line = line
         while let below = source.line(after: line) {
             line = below
+            if let block = source.block(continuedBy: below) {
+                line = source.line(containingByte: block.upperBound - 1)
+                continue
+            }
             let prefix = MarkdownLinePrefix(below.units)
             if let item = listItem(on: below, prefix: prefix, quoteDepth: quoteDepth), item.quoteDepth == quoteDepth {
                 return item.column >= column ? item : nil
             }
-            let indent = textIndent(of: below, prefix: prefix, quoteDepth: quoteDepth)
-            let isInside = indent.map { $0.range.upperBound == below.units.count || $0.width >= column } ?? false
-            guard isInside || source.continuesParagraph(below) else {
+            guard let indent = textIndent(of: below, prefix: prefix, quoteDepth: quoteDepth),
+                  indent.range.upperBound == below.units.count || indent.width >= column
+            else {
                 return nil
             }
         }

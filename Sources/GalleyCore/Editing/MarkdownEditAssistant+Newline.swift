@@ -15,14 +15,12 @@ extension MarkdownEditAssistant {
     ///
     /// Pass the `openStyles` of the last toggle, as for `toggle`.
     public func insertNewline(selection: UTF16Range, openStyles: OpenStyles = OpenStyles()) -> MarkdownEditPlan? {
-        let original = selection
         let selection = source.snapped(selection)
         let line = source.line(at: selection.lowerBound)
         let caret = selection.lowerBound - line.start
         let newline = Array(source.lineEnding(near: line).string.utf16)
-        if literalBlock(on: line) != nil {
-            let prefix = container(on: line, at: caret).flatMap { literalPrefix(on: line, upTo: caret, in: $0) } ?? []
-            return prefix.isEmpty ? nil : breakLine(replacing: selection, with: newline + prefix)
+        if let block = literalBlock(on: line) {
+            return breakLiteral(block, on: line, selection: selection, newline: newline)
         }
 
         let prefix = source.prefix(of: line)
@@ -38,7 +36,7 @@ extension MarkdownEditAssistant {
         if selection.isEmpty, prefix.isContentBlank,
            caret > prefix.containers[innermostGroup].markerRange.lowerBound
         {
-            if let item, let plan = leaveEmptyItem(item, prefix: prefix, newline: newline, selection: original) {
+            if let item, let plan = leaveEmptyItem(item, prefix: prefix, newline: newline, caret: caret) {
                 return plan
             }
             let indent = prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound]
@@ -63,7 +61,10 @@ extension MarkdownEditAssistant {
             return breakLine(replacing: start..<rest.start, with: ended.text + newline + prefix.continuation())
         }
         let lastLine = source.line(at: ended.range.upperBound)
-        if rest.start == lastLine.end,
+        let nextLine = source.line(after: lastLine)
+        let isEndOfText = rest.start == lastLine.end
+            && nextLine.map { source.continuesParagraph($0) || source.continuesTable($0) } != true
+        if isEndOfText,
            let child = itemBelow(lastLine, inside: item.contentColumn, quoteDepth: item.quoteDepth)
         {
             return insertItem(above: child, in: item, breaking: TextSplice(start..<rest.start, ended.text), newline: newline)
@@ -75,20 +76,44 @@ extension MarkdownEditAssistant {
 
     private static let emptyCheckbox = Array("[ ] ".utf16)
 
-    /// What the new line starts with in code, HTML or frontmatter.
-    private func literalPrefix(on line: SourceLine, upTo caret: Int, in container: LineContainer) -> [UInt16]? {
-        guard let block = container.literal else {
+    /// Return in code, HTML or frontmatter.
+    private func breakLiteral(
+        _ block: MarkdownSource.LiteralBlock,
+        on line: SourceLine,
+        selection: Range<Int>,
+        newline: [UInt16]
+    ) -> MarkdownEditPlan? {
+        let prefix = MarkdownLinePrefix(line.units)
+        let markerCount = markerCount(on: line, prefix: prefix, in: block)
+        let caret = selection.lowerBound - line.start
+        guard let container = container(on: line, at: caret), container.literal != nil else {
+            // In front of the marker or in it.
+            return selection.isEmpty && markerCount > 0
+                ? plan([.insert(newline, at: line.start, pushesSelection: true)], selection: selection)
+                : nil
+        }
+        let indent = literalIndent(of: line, prefix: prefix, in: block)
+        // The first blank after `>` is part of the mark.
+        let start = max(caret, indent.range.lowerBound)
+        let lastLine = source.line(at: selection.upperBound)
+        let staysInBlock = lastLine.start == line.start || literalBlock(on: lastLine)?.startByte == block.startByte
+
+        let isInIndent = start < indent.range.upperBound
+        // HTML has no indentation of its own that matters. A blank line of code can be too short to stay in its item.
+        let keepsIndent = isInIndent || block.kind != .html && indent.width >= container.width || container.width == 0
+        var newPrefix = container.prefix
+        if !staysInBlock {
+            // What is left of the last line is not code, so only the quotes go on.
+            newPrefix = block.quoteDepth > 0 ? prefix.continuation(through: markerCount) : []
+        } else if keepsIndent {
+            let blanks = block.kind == .html && !isInIndent ? [] : indent.units.prefix(start - indent.range.lowerBound)
+            newPrefix = prefix.continuation(through: markerCount) + blanks
+        }
+        guard !newPrefix.isEmpty else {
             return nil
         }
-        let prefix = MarkdownLinePrefix(line.units)
-        let indent = literalIndent(of: line, prefix: prefix, in: block)
-        let isInIndent = caret < indent.range.upperBound
-        // HTML has no indentation of its own that matters. A blank line of code can be too short to stay in its item.
-        guard isInIndent || block.kind != .html && indent.width >= container.width || container.width == 0 else {
-            return container.prefix
-        }
-        let blanks = block.kind == .html && !isInIndent ? [] : indent.units.prefix(max(0, caret - indent.range.lowerBound))
-        return prefix.continuation(through: markerCount(on: line, prefix: prefix, in: block)) + blanks
+        let range = line.start + start..<max(line.start + start, selection.upperBound)
+        return breakLine(replacing: range, with: newline + newPrefix)
     }
 
     /// Return on an empty item, or `nil` when it ends its list.
@@ -96,7 +121,7 @@ extension MarkdownEditAssistant {
         _ item: MarkdownListItem,
         prefix: MarkdownLinePrefix,
         newline: [UInt16],
-        selection: UTF16Range
+        caret: Int
     ) -> MarkdownEditPlan? {
         let line = item.line
         func itemBelow(inside column: Int) -> MarkdownListItem? {
@@ -120,10 +145,18 @@ extension MarkdownEditAssistant {
         if itemBelow(inside: parent.contentColumn) != nil, let above = source.line(before: line) {
             return removeItem(item, from: first, replacing: above.end..<line.end)
         }
-        guard case .edit(let plan) = shiftListItems(.outdent, selection: selection) else {
+        var splices = splices(of: .shift(.outdent), from: first)
+        guard !splices.isEmpty else {
             return nil
         }
-        return plan
+        // The next letter has to become the text of the item, so the caret goes behind the marker and one space.
+        let marker = prefix.checkbox ?? prefix.containers[prefix.containers.count - 1].markerRange
+        if marker.upperBound == line.units.count {
+            let next = splices.firstIndex { $0.range.lowerBound > line.end } ?? splices.endIndex
+            splices.insert(.insert([.space], at: line.end, pushesSelection: true), at: next)
+        }
+        let caret = min(max(caret, marker.upperBound + 1), line.units.count) + line.start
+        return plan(splices, selection: caret..<caret)
     }
 
     private func removeItem(_ item: MarkdownListItem, from first: MarkdownListItem, replacing range: Range<Int>) -> MarkdownEditPlan? {
@@ -178,13 +211,12 @@ extension MarkdownEditAssistant {
         var line = source.line(at: breaking.range.upperBound)
         while let next = source.line(after: line), next.start < child.line.start {
             line = next
-            let indent = textIndent(of: next, quoteDepth: child.quoteDepth)
-            let isInsideBlock = source.literalBlock(on: next).map { $0.startByte < next.byteRange.lowerBound } ?? false
-            if indent?.range.upperBound == next.units.count || isInsideBlock {
+            if let block = source.block(continuedBy: next) {
+                line = source.line(containingByte: block.upperBound - 1)
                 continue
             }
-            if source.continuesParagraph(next) {
-                isRightBelow = isRightBelow && (indent?.width ?? 0) >= parent.contentColumn
+            let indent = textIndent(of: next, quoteDepth: child.quoteDepth)
+            if indent?.range.upperBound == next.units.count {
                 continue
             }
             isRightAboveChild = false

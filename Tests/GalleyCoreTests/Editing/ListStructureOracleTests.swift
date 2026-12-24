@@ -79,7 +79,7 @@ final class ListStructureOracleTests: XCTestCase {
             }
             for _ in 0..<4 {
                 let item = before.randomItems(several: false, using: &random)[0]
-                let start = document.selection(from: item.line, to: item.line)
+                let start = document.randomCaret(atTheEndOf: item.line, using: &random)
                 let end = document.pressingReturn(start)
                 tally.edits += 1
                 let problems = try ReturnedOutline(before: before, document: document, item: item).problems(after: end)
@@ -113,6 +113,86 @@ final class ListStructureOracleTests: XCTestCase {
                 problems.append("\(after.lineCount - before.lineCount) new lines")
             }
             _ = tally.count(problems, seed: seed, "Return", start, end)
+        }
+        tally.report()
+    }
+
+    /// Return in front of the text of a line of code, with the caret in any of its blanks.
+    func testReturnInTheBlanksBeforeCodeMovesNothing() throws {
+        var tally = Tally()
+        for seed in Self.seeds {
+            var random = SplitMix64(seed: seed)
+            guard let (document, before) = try RandomList.readable(using: &random),
+                  let line = before.linesOfCode.randomElement(using: &random),
+                  let start = document.carets(inTheBlanksOf: line).randomElement(using: &random)
+            else {
+                continue
+            }
+            let end = document.pressingReturn(start)
+            tally.edits += 1
+            let after = try document.typing("", in: end, linesAdded: 1, from: line - 1).outline()
+            _ = tally.count(after.differences(from: before.places), seed: seed, "Return", start, end)
+        }
+        tally.report()
+    }
+
+    /// Return over a selection from a line of code to a later line. What is left of that line stays what it was.
+    func testReturnOverASelectionFromCodeKeepsTheRest() throws {
+        var tally = Tally()
+        for seed in Self.seeds {
+            var random = SplitMix64(seed: seed)
+            guard let (document, before) = try RandomList.readable(using: &random),
+                  let code = before.codeLines.filter(\.isIndented).randomElement(using: &random),
+                  let last = before.namedLines.filter({ $0.line > code.line && document.unnamed[$0.line] == nil }).prefix(4).randomElement(using: &random)
+            else {
+                continue
+            }
+            let start = document.selection(from: code.line, toStartOf: last.name)
+            let end = document.pressingReturn(start)
+            tally.edits += 1
+            // Its marker is gone, so only a second reader knows what the rest is now.
+            let after = try Outline(end.text.replacingOccurrences(of: "\r\n", with: "\n"), usesTabs: false)
+            let isNewCode = !before.places[last.name]!.isCode && after.places[last.name]?.isCode != false
+            let problems = isNewCode ? ["\(last.name) is code now"] : []
+            _ = tally.count(problems, seed: seed, "Return", start, end)
+        }
+        tally.report()
+    }
+
+    /// A paragraph that starts with the prefix of the container has to land where the text of the line is. On a blank
+    /// line, that is where a word typed at the caret would be.
+    func testTheContainerHoldsAnotherParagraphAtAnyCaret() throws {
+        var tally = Tally()
+        for seed in Self.seeds {
+            var random = SplitMix64(seed: seed)
+            guard let (document, before) = try RandomList.readable(using: &random) else {
+                continue
+            }
+            for _ in 0..<4 {
+                guard let (line, start) = document.randomCaretInAContainer(using: &random) else {
+                    continue
+                }
+                let assistant = start.assistant()
+                let caret = start.selection.lowerBound.rawValue
+                let sourceLine = assistant.source.line(at: caret)
+                let container = assistant.container(on: sourceLine, at: caret - sourceLine.start)
+                let prefix = container.map { String(decoding: $0.prefix, as: UTF16.self) } ?? ""
+                // A blank line in code belongs to the line above. Elsewhere, a word typed at the caret shows what holds it.
+                let isInCode = container?.literal != nil
+                let name = before.namedLines.last { $0.line == line || isInCode && $0.line < line }?.name
+                let blankLine = prefix.contains(">") ? String(prefix.reversed().drop { " \t".contains($0) }.reversed()) : ""
+                let new = [name == nil ? "n1" : "", blankLine, prefix + "n0"].joined(separator: document.ending)
+                let end = (name == nil ? start : document.selection(from: line, to: line)).typing(new)
+                let after = try document.typing("", in: end, linesAdded: 2, from: line).outline().places
+                guard let expected = name.map({ before.places[$0] }) ?? after["n1"], name != nil || !expected.isCode else {
+                    continue
+                }
+                tally.edits += 1
+                let problems = after["n0"] == expected ? [] : [
+                    "n0 is in \(after["n0"]?.path ?? []), not in \(expected.path). The prefix is \(prefix.debugDescription)"
+                ]
+                _ = tally.count(problems, seed: seed, "Paste", start, end)
+            }
         }
         tally.report()
     }
@@ -171,6 +251,8 @@ private struct RandomList {
     private let hasEmptyItems: Bool
     private let hasWideNumbers: Bool
     private let ending: String
+    /// The indentation of text with a line that the grammar reads as an item. It misreads code further down as well.
+    private var misreadIndents: Set<String> = []
 
     /// `nil` for a list that comes out as something else than it was meant to be, such as `- - a`. Also when that only
     /// happens while its empty items are empty: below `a`, the line `1.` is text, and so is `2. b` after it.
@@ -270,11 +352,12 @@ private struct RandomList {
             if isEmpty {
                 unnamed[lines.count] = name
             }
-            lines.append(start + task + (isEmpty ? "" : name))
+            let isTrimmed = isEmpty && !task.isEmpty && Bool.random(using: &random)
+            lines.append(start + (isTrimmed ? String(task.dropLast()) : task) + (isEmpty ? "" : name))
         }
         let addsBlocks = Int.random(in: 0..<2, using: &random) == 0
         if addsBlocks, !isEmpty {
-            addBlock(name, indent: inner, using: &random)
+            addBlock(name, indent: inner, isBelowText: !startsWithCode, using: &random)
         }
         let hasChildren = depth < 3 && Bool.random(using: &random)
         if hasChildren {
@@ -282,7 +365,7 @@ private struct RandomList {
         }
         // A blank line right below an empty item ends it.
         if addsBlocks, hasChildren || !isEmpty, Bool.random(using: &random) {
-            addBlock("z" + name, indent: inner, using: &random)
+            addBlock("z" + name, indent: inner, isBelowText: false, using: &random)
         }
     }
 
@@ -291,18 +374,33 @@ private struct RandomList {
         lines += [indent + first, indent + "\t- " + name + "k", "", indent + "  " + name + "e", indent + fence]
     }
 
-    private mutating func addBlock(_ name: String, indent: String, using random: inout SplitMix64) {
+    /// What a wrapped line can start with and still be text: a number that starts no list right below text, a bullet too
+    /// far to the right, or a sign without a space.
+    private static let startsOfWrappedLines = ["", "", "", "3. ", "9) ", "31. ", "    - ", "-"]
+
+    private mutating func addBlock(_ name: String, indent: String, isBelowText: Bool, using random: inout SplitMix64) {
+        let startOfWrapped = Self.startsOfWrappedLines.randomElement(using: &random)!
+        let wrapped = startOfWrapped + name + "v"
+        func misreads(_ start: String) -> Bool {
+            ["3. ", "9) "].contains(start)
+        }
         // Text right below an empty item would become a part of that one.
         let isBelowEmptyItem = unnamed[lines.count - 1] != nil
         switch Int.random(in: 0..<8, using: &random) {
-        case 2 where isBelowEmptyItem, 3 where isBelowEmptyItem:
+        case 2 where isBelowEmptyItem, 3 where isBelowEmptyItem, 5 where misreadIndents.contains(indent):
             break
         case 0:
-            lines += ["", indent + name + "p", indent + name + "v", ""]
+            lines += ["", indent + name + "p", indent + wrapped, ""]
+            if misreads(startOfWrapped) {
+                misreadIndents.insert(indent)
+            }
         case 1:
             lines += ["", indent + name + "p"]
         case 2:
-            lines += [indent + name + "v"]
+            lines += [indent + (isBelowText ? wrapped : name + "v")]
+            if misreads(startOfWrapped) {
+                misreadIndents.insert(indent)
+            }
         case 3:
             lines += [name + "l"]
         case 4:
@@ -333,7 +431,7 @@ private struct ListDocument {
     func outline() throws -> Outline {
         var lines = lines
         for (line, name) in unnamed {
-            lines[line] += name
+            lines[line] += lines[line].hasSuffix("]") ? " " + name : name
         }
         return try Outline(lines.joined(separator: "\n"), usesTabs: usesTabs)
     }
@@ -356,6 +454,51 @@ private struct ListDocument {
         let ends = [first, last].map { lines[...$0].joined(separator: ending).utf16.count }
         let range = NSRange(location: ends[0], length: ends[1] - ends[0])
         return MarkedText(text: text, selection: UTF16Range(nsRange: range)!)
+    }
+
+    /// From the end of a line to the start of a word further down.
+    func selection(from first: Int, toStartOf name: String) -> MarkedText {
+        let lower = selection(from: first, to: first).selection.lowerBound.rawValue
+        let upper = (text as NSString).range(of: "\\b\(name)\\b", options: .regularExpression).location
+        return MarkedText(text: text, selection: UTF16Range(nsRange: NSRange(location: lower, length: upper - lower))!)
+    }
+
+    /// The end of the line. In an item without text, any place behind its marker.
+    func randomCaret(atTheEndOf line: Int, using random: inout SplitMix64) -> MarkedText {
+        let behindMarker = lines[line].drop { !"-*+.)".contains($0) }.count - 1
+        return caret(before: unnamed[line] == nil ? 0 : Int.random(in: 0...behindMarker, using: &random), unitsFromTheEndOf: line)
+    }
+
+    private func caret(before count: Int, unitsFromTheEndOf line: Int) -> MarkedText {
+        selection(from: line, to: line).selecting(selection(from: line, to: line).selection.lowerBound.rawValue - count)
+    }
+
+    /// Every caret between the marks of the quotes and items that `line` starts with and its text.
+    func carets(inTheBlanksOf line: Int) -> [MarkedText] {
+        let units = Array(lines[line].utf16)
+        let start = MarkdownLinePrefix(units).containers.prefix { $0.marker.isQuote }.last?.markerRange.upperBound ?? 0
+        return (start...MarkdownLinePrefix.skipBlanks(in: units, from: start)).map {
+            caret(before: units.count - $0, unitsFromTheEndOf: line)
+        }
+    }
+
+    /// A caret behind the marker of a random line, in the blanks in front of its text or at its end. Right below text, a
+    /// word in a blank line goes on with that text, so only other blank lines count.
+    func randomCaretInAContainer(using random: inout SplitMix64) -> (line: Int, caret: MarkedText)? {
+        let line = Int.random(in: 1..<lines.count, using: &random)
+        let prefix = MarkdownLinePrefix(Array(lines[line].utf16))
+        let isBlank = prefix.isContentBlank && prefix.itemIndex == nil
+        let above = MarkdownLinePrefix(Array(lines[line - 1].utf16))
+        let isBelowText = !above.isContentBlank || above.itemIndex != nil
+        guard unnamed[line] == nil, isBlank ? !isBelowText : !ListLine.names(in: lines[line]).isEmpty else {
+            return nil
+        }
+        let caret = if let item = prefix.containers.last, !item.marker.isQuote {
+            caret(before: prefix.units.count - Int.random(in: item.markerRange.upperBound + 1...item.end, using: &random), unitsFromTheEndOf: line)
+        } else {
+            (carets(inTheBlanksOf: line) + [selection(from: line, to: line)]).randomElement(using: &random)!
+        }
+        return (line, caret)
     }
 
     func pressingReturn(_ start: MarkedText) -> MarkedText {
@@ -500,8 +643,19 @@ private struct Outline {
         return shape
     }
 
-    var codeLines: [(name: String, line: Int)] {
-        pieces.filter(\.isCode).flatMap(\.names).map { name in (name, lines.firstIndex { $0.names.contains(name) }!) }
+    var codeLines: [(name: String, line: Int, isIndented: Bool)] {
+        pieces.filter(\.isCode).flatMap { piece in
+            piece.names.map { name in (name, lines.firstIndex { $0.names.contains(name) }!, piece.isIndentedCode) }
+        }
+    }
+
+    /// Lines of code and fences, without those that start an item.
+    var linesOfCode: [Int] {
+        codeLines.map(\.line) + lines.indices.filter { lines[$0].isFence && !lines[$0].text.contains(" ") && lines[$0].number.isEmpty }
+    }
+
+    var namedLines: [(name: String, line: Int)] {
+        lines.enumerated().compactMap { index, line in line.names.first.map { ($0, index) } }
     }
 
     /// Names on the lines that go on with the text of `item`.
@@ -785,7 +939,8 @@ private struct ReturnedOutline {
         let parent = Array(item.path.dropLast())
         let isEmpty = document.unnamed[item.line] != nil
         let isNested = parent.last.map { $0 != Outline.quote } ?? false
-        let hasChildren = before.items.contains { $0.path.dropLast() == item.path }
+        // In the middle of the text, the children go with the second half.
+        let hasChildren = before.items.contains { $0.path.dropLast() == item.path } && before.wrappedNames(of: item).isEmpty
         let hasSiblingBelow = before.items.contains { $0.line > item.line && $0.path.dropLast() == parent }
         let caretLine = document.caretLine(in: end)
         let added = document.lineCount(of: end) - document.lineCount(of: MarkedText(text: document.text, selection: .zero))
@@ -799,7 +954,7 @@ private struct ReturnedOutline {
         if hasSiblingBelow {
             return try problemsWithItemRemoved(at: caretLine, added: added, after: end)
         }
-        let moved = document.typing("", in: end, linesAdded: added, from: item.line)
+        let moved = try withoutItem(typing: item.name, linesAdded: added, after: end)
         return try moved.endingProblems + before.shifted(.outdent, items: [item.name]).problems(in: moved.outline())
     }
 
@@ -819,12 +974,6 @@ private struct ReturnedOutline {
             expected[Self.word] = expected[item.name]
         } else if hasChildren {
             expected[Self.word] = Outline.Place(path: item.path + [Self.word], isCode: false)
-            if line == item.line + 1 {
-                // The rest of the text goes where the caret goes.
-                for name in before.wrappedNames(of: item) {
-                    expected[name]!.path.append(Self.word)
-                }
-            }
         } else {
             expected[Self.word] = Outline.Place(path: item.path.dropLast() + [Self.word], isCode: false)
             for (name, place) in expected where name != item.name && place.path.contains(item.name) {
@@ -895,10 +1044,11 @@ private struct ListLine {
         indent = line.prefix { " \t>".contains($0) }
         let rest = line.dropFirst(indent.count)
         let digits = rest.prefix(while: \.isNumber)
-        let isMarker = [".", ")"].contains(rest.dropFirst(digits.count).first)
+        names = Self.names(in: line)
+        let isWrapped = names.first?.hasSuffix("v") == true
+        let isMarker = !isWrapped && [".", ")"].contains(rest.dropFirst(digits.count).first)
         number = isMarker ? digits : ""
         text = isMarker ? rest.dropFirst(digits.count) : rest
-        names = Self.names(in: line)
     }
 
     var width: Int {

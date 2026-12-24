@@ -37,26 +37,33 @@ extension MarkdownEditAssistant {
     }
 
     func extent(of item: MarkdownListItem) -> MarkdownItemExtent {
-        var lines: [SourceLine] = []
-        var countWithoutTrailingBlanks = 0
-        while let next = source.line(after: lines.last ?? item.line) {
-            let indent = textIndent(of: next, quoteDepth: item.quoteDepth)
-            let isBlank = indent?.range.upperBound == next.units.count
+        var extent = MarkdownItemExtent(item: item, lastLine: item.line)
+        var line = item.line
+        while let next = source.line(after: line) {
+            line = next
+            let prefix = MarkdownLinePrefix(next.units)
+            let indent = textIndent(of: next, prefix: prefix, quoteDepth: item.quoteDepth)
+            if indent?.range.upperBound == next.units.count {
+                continue
+            }
             let isIndented = indent.map { $0.width >= item.contentColumn } ?? false
-            guard isBlank || isIndented || source.continuesParagraph(next) else {
+            if isIndented {
+                extent.indent = extent.indent ?? indent
+            }
+            let isInside = isIndented && prefix.itemIndex != nil
+            if !isInside, let block = source.block(continuedBy: next) {
+                line = source.line(containingByte: block.upperBound - 1)
+            } else if !isIndented {
                 break
             }
-            lines.append(next)
-            if !isBlank {
-                countWithoutTrailingBlanks = lines.count
-            }
+            extent.lastLine = line
         }
-        return MarkdownItemExtent(item: item, linesBelow: Array(lines.prefix(countWithoutTrailingBlanks)))
+        return extent
     }
 
     /// The first line below that is not blank.
     fileprivate func lineBelow(_ extent: MarkdownItemExtent) -> SourceLine? {
-        var line = extent.linesBelow.last ?? extent.item.line
+        var line = extent.lastLine
         while let next = source.line(after: line) {
             line = next
             let indent = textIndent(of: next, quoteDepth: extent.item.quoteDepth)
@@ -84,9 +91,7 @@ extension MarkdownEditAssistant {
             parent = candidate
         }
         let usesTabs = item.line.units[item.indent].contains(.tab)
-            || extent(of: item).linesBelow.lazy.filter { !$0.isBlank }
-                .compactMap { textIndent(of: $0, quoteDepth: item.quoteDepth) }
-                .first { $0.width >= item.contentColumn }?.units.first == .tab
+            || extent(of: item).indent?.units.first == .tab
         return usesTabs ? .tabs : .aligned
     }
 
@@ -135,8 +140,7 @@ extension MarkdownEditAssistant {
     func listItem(on line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int?) -> MarkdownListItem? {
         let depth = quoteDepth ?? prefix.containers.prefix { $0.marker.isQuote }.count
         guard let item = MarkdownListItem(line: line, prefix: prefix, quoteDepth: depth),
-              prefix.isContentBlank || !source.continuesParagraph(line),
-              !isInLiteralBlock(item)
+              !source.continuesParagraph(line), !isInLiteralBlock(item)
         else {
             return nil
         }
@@ -150,15 +154,16 @@ extension MarkdownEditAssistant {
         } ?? false
     }
 
-    /// Items above `item` in document order, starting at the nearest one that cannot be nested.
+    /// The nearest item above `item` and all that hold it, outermost first. No other item above has a say in what
+    /// becomes of `item`.
     fileprivate func itemsAbove(_ item: MarkdownListItem) -> [MarkdownListItem] {
         var items: [MarkdownListItem] = []
-        for candidate in listItems(from: item, .up) {
-            items.append(candidate)
-            let narrowestNestedColumn = 2
-            if candidate.column < narrowestNestedColumn {
-                break
-            }
+        var next = listItems(from: item, .up).first { _ in true }
+        while let above = next {
+            items.append(above)
+            let startsQuote = textIndent(of: above.line, quoteDepth: item.quoteDepth) == nil
+            next = startsQuote ? nil : innermostItem(around: above.line, column: above.column, quoteDepth: item.quoteDepth)
+                .flatMap { listItem(on: $0.line, quoteDepth: item.quoteDepth) }
         }
         return items.reversed()
     }
@@ -175,11 +180,18 @@ extension MarkdownEditAssistant {
         _ direction: ListSearchDirection
     ) -> some Sequence<MarkdownListItem> {
         sequence(state: (line: item.line, crossedBlank: false, sawOutsideText: false)) { state in
-            while let line = direction == .up ? source.line(before: state.line) : source.line(after: state.line) {
+            while var line = direction == .up ? source.line(before: state.line) : source.line(after: state.line) {
+                if let paragraph = source.paragraph(continuedBy: line) {
+                    line = source.line(containingByte: direction == .up ? paragraph.lowerBound : paragraph.upperBound - 1)
+                    guard direction == .up else {
+                        state.line = line
+                        continue
+                    }
+                }
                 state.line = line
                 let prefix = MarkdownLinePrefix(line.units)
-                if let candidate = MarkdownListItem(line: line, prefix: prefix, quoteDepth: item.quoteDepth),
-                   candidate.quoteDepth == item.quoteDepth, !isInLiteralBlock(candidate)
+                if let candidate = listItem(on: line, prefix: prefix, quoteDepth: item.quoteDepth),
+                   candidate.quoteDepth == item.quoteDepth
                 {
                     state.crossedBlank = false
                     state.sawOutsideText = false
@@ -206,6 +218,12 @@ extension MarkdownEditAssistant {
                 }
                 state.sawOutsideText = !isNestedText
                 state.crossedBlank = false
+                if isNestedText, let block = source.block(continuedBy: line) {
+                    // The first line of a block can start an item, as in "- ```".
+                    state.line = direction == .down
+                        ? source.line(containingByte: block.upperBound - 1)
+                        : source.line(after: source.line(containingByte: block.lowerBound)) ?? line
+                }
             }
             return nil
         }
@@ -339,11 +357,34 @@ struct ListWalk {
     }
 
     mutating func run() {
-        var line: SourceLine? = (assistant.itemsAbove(firstItem).first ?? firstItem).line
+        let above = assistant.itemsAbove(firstItem)
+        for item in above {
+            _ = visit(item)
+        }
+        var line = above.last.map { assistant.source.line(after: $0.line) } ?? firstItem.line
         while let current = line, visit(current) {
             let skipsReplacedText = direction == nil && current.start == firstItem.line.start
-            line = assistant.source.line(after: skipsReplacedText ? lastLine : current)
+            line = assistant.source.line(after: skipsReplacedText ? lastLine : lastLineToKeep(from: current))
         }
+    }
+
+    /// The end of the text or code that goes on with `line`, when all of it keeps its bytes. Otherwise `line`.
+    private func lastLineToKeep(from line: SourceLine) -> SourceLine {
+        let isItem = containers[open[open.count - 1]].item?.line.start == line.start
+        guard !isItem, !selected.contains(line.start), open.allSatisfy(keepsItsText),
+              let block = assistant.source.block(continuedBy: line)
+        else {
+            return line
+        }
+        return assistant.source.line(containingByte: block.upperBound - 1)
+    }
+
+    private func keepsItsText(_ container: Int) -> Bool {
+        let old = containers[container]
+        guard let successor = old.successor.map({ containers[$0] }) else {
+            return !old.movesItsText
+        }
+        return old.shift == 0 && successor.contentColumn == old.oldContentColumn && !successor.lastItemIsOpen
     }
 
     /// Returns `false` when nothing further down can change.

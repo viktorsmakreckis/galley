@@ -258,7 +258,7 @@ final class ListShiftEditingTests: XCTestCase {
     }
 
     func testAWiderNumberTakesItsLinesAlong() {
-        assertTab("8. a\n   8. p\n   9. q\n9. b¦\n   - c", "8. a\n   8. p\n   9. q\n   10. b¦\n       - c")
+        assertTab("8. a\n\n   8. p\n   9. q\n9. b¦\n   - c", "8. a\n\n   8. p\n   9. q\n   10. b¦\n       - c")
         assertShiftTab(
             "8. a\n   - x¦\n   - y\n9. b\n\n       code\n\n   more\nlazy",
             "8. a\n- x¦\n   - y\n1. b\n\n       code\n\n   more\nlazy"
@@ -301,6 +301,14 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("- a\n\t- x\n- b¦\n\n  more", "- a\n\t- x\n\t- b¦\n\n\t  more")
     }
 
+    func testAWrappedLineThatStartsWithANumberStaysText() {
+        assertTab("1. a\n2. It was on¦\n   3. May\n3. c", "1. a\n   1. It was on¦\n      3. May\n2. c")
+        assertShiftTab("- a\n  - It was on¦\n    3. May\n  - c", "- a\n- It was on¦\n  3. May\n  - c")
+        assertTab("- It was on\n  3. May\n- b¦", "- It was on\n  3. May\n  - b¦")
+        // Below an item that has no text yet, it is an item.
+        assertTab("1. a\n   1. \n   2. b¦", "1. a\n   1. \n      1. b¦")
+    }
+
     func testBulletsLeaveNumbersAlone() {
         assertTab("- a\n- b¦\n\n5. five\n7. seven", "- a\n  - b¦\n\n5. five\n7. seven")
     }
@@ -316,6 +324,7 @@ final class ListShiftEditingTests: XCTestCase {
         assertNotAList("- a\n\n  later¦")
         assertNotAList("- a\n  ```\n  code¦\n  ```")
         assertNotAList("It was\n1986. A great year¦")
+        assertNotAList("- It was on\n  3. May¦")
         assertNotAList("- a\n¦")
         assertNotAList("```\n- code¦\n```")
         assertNotAList("---\n- a¦\n---\n")

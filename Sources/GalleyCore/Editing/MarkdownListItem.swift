@@ -24,6 +24,12 @@ struct MarkdownListItem {
         self.init(line: line, prefix: prefix, index: index)
     }
 
+    /// The first marker on `line` that is not a quote.
+    init?(outermostOn line: SourceLine) {
+        let prefix = MarkdownLinePrefix(line.units)
+        self.init(line: line, prefix: prefix, quoteDepth: prefix.containers.prefix { $0.marker.isQuote }.count)
+    }
+
     private init(line: SourceLine, prefix: MarkdownLinePrefix, index: Int) {
         let container = prefix.containers[index]
         let outer = prefix.containers[..<index]
@@ -70,6 +76,11 @@ struct MarkdownListItem {
         number == nil ? markerRange.lowerBound..<markerRange.lowerBound : markerRange.dropLast()
     }
 
+    /// Right below text, only a bullet or the number 1 starts a list.
+    var isTextBelowText: Bool {
+        (number ?? 1) != 1
+    }
+
     var number: Int? {
         guard case .ordered(let number, _) = marker else {
             return nil
@@ -104,12 +115,14 @@ enum ListIndentStyle: Equatable {
 /// A list item with everything in it: wrapped lines, later paragraphs, code, tables, quotes and child items.
 struct MarkdownItemExtent {
     let item: MarkdownListItem
-    /// The lines below the marker line, without blank lines after the last one.
-    let linesBelow: [SourceLine]
+    /// The last line that is not blank.
+    var lastLine: SourceLine
+    /// In front of the first text below that lines up with the item.
+    var indent: LineIndent?
 
     /// From the start of the marker line to the end of the last line, without its line ending.
     var range: Range<Int> {
-        item.line.start..<(linesBelow.last ?? item.line).end
+        item.line.start..<lastLine.end
     }
 }
 

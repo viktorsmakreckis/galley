@@ -22,8 +22,15 @@ struct SourceLine {
 /// Line-level and block-level reads over a `DualGrammarEngine`, in UTF-16 document offsets.
 ///
 /// Lines end at LF, CRLF or a lone CR, as they do on screen. `UTF8UTF16Bridge` rows end at LF only.
+///
+/// Good for one state of the document. After an edit, make a new one.
 struct MarkdownSource {
     let engine: DualGrammarEngine
+    private let memo = Memo()
+
+    init(engine: DualGrammarEngine) {
+        self.engine = engine
+    }
 
     func line(at offset: Int) -> SourceLine {
         line(containingByte: byteOffset(at: offset))
@@ -82,6 +89,8 @@ struct MarkdownSource {
         let quoteDepth: Int
         /// On the first line of the block, after everything that holds it.
         let startByte: Int
+        /// The grammar adds blank lines, and the indentation and `>` of the line below. See `block(continuedBy:)`.
+        let endByte: Int
         /// `nil` when the block has no fences, or its last one is missing.
         let closingFenceByte: Int?
     }
@@ -115,6 +124,7 @@ struct MarkdownSource {
                     kind: isFence ? .fencedCode : isFrontmatter ? .frontmatter : isIndentedCode ? .indentedCode : .html,
                     quoteDepth: quoteDepth,
                     startByte: Int(ts_node_start_byte(node)),
+                    endByte: Int(ts_node_end_byte(node)),
                     closingFenceByte: isFence ? Self.closingFence(of: node).map { Int(ts_node_start_byte($0)) } : nil
                 )
             }
@@ -129,7 +139,11 @@ struct MarkdownSource {
         if SyntaxNode.isType(block, "fenced_code_block"), let fence = closingFence(of: block) {
             return ts_node_end_byte(fence) <= line.byteRange.lowerBound
         }
-        return ts_node_start_byte(block) < line.byteRange.lowerBound && ts_node_end_byte(block) < line.byteRange.upperBound
+        return startsAbove(line, block) && ts_node_end_byte(block) < line.byteRange.upperBound
+    }
+
+    private static func startsAbove(_ line: SourceLine, _ block: TSNode) -> Bool {
+        ts_node_start_byte(block) < line.byteRange.lowerBound
     }
 
     private static func closingFence(of block: TSNode) -> TSNode? {
@@ -141,13 +155,34 @@ struct MarkdownSource {
     private func isTrailingBlank(_ line: SourceLine, of block: TSNode, quoteDepth: Int) -> Bool {
         var next: SourceLine? = line
         while let line = next, !Self.endsAbove(line, block), line.byteRange.lowerBound < ts_node_end_byte(block) {
-            let quotes = MarkdownLinePrefix(line.units).containers.prefix(quoteDepth).prefix { $0.marker.isQuote }
-            guard line.units[(quotes.last?.end ?? 0)...].allSatisfy(\.isBlank) else {
+            guard Self.isBlank(line, quoteDepth: quoteDepth) else {
                 return false
             }
             next = self.line(after: line)
         }
         return true
+    }
+
+    private static func isBlank(_ line: SourceLine, quoteDepth: Int) -> Bool {
+        let quotes = MarkdownLinePrefix(line.units).containers.prefix(quoteDepth).prefix { $0.marker.isQuote }
+        return line.units[(quotes.last?.end ?? 0)...].allSatisfy(\.isBlank)
+    }
+
+    /// The paragraph, or the code, HTML or frontmatter, that starts above `line` and goes on with it, up to the end of
+    /// its last line that is not blank, in bytes. Nothing in there starts an item, so a walk over lines can skip it.
+    /// `nil` for a blank line.
+    func block(continuedBy line: SourceLine) -> Range<Int>? {
+        if let paragraph = paragraph(continuedBy: line) {
+            return paragraph
+        }
+        guard !line.isBlank, let block = literalBlock(on: line), block.startByte < line.byteRange.lowerBound else {
+            return nil
+        }
+        var last = self.line(containingByte: block.closingFenceByte ?? endOfLastLine(endingAt: block.endByte) - 1)
+        while last.start > line.start, Self.isBlank(last, quoteDepth: block.quoteDepth), let above = self.line(before: last) {
+            last = above
+        }
+        return block.startByte..<max(last.byteRange.upperBound, line.byteRange.upperBound)
     }
 
     /// The runs of inline Markdown (paragraph text, heading text, table cells) that touch `range`.
@@ -205,51 +240,175 @@ struct MarkdownSource {
         return MarkdownLinePrefix(line.units, readsListMarkers: false)
     }
 
-    /// Whether the text on `line` goes on with a paragraph that starts above it.
+    /// Whether `line` goes on with a paragraph that starts above it. A marker at its start is text then, and no item.
     func continuesParagraph(_ line: SourceLine) -> Bool {
-        var start: Int?
-        forEachBlock(in: line.byteRange) { node in
-            guard SyntaxNode.isType(node, "paragraph") else {
-                return start == nil
-            }
-            if start == nil, ts_node_start_byte(node) < line.byteRange.lowerBound, !Self.endsAbove(line, node) {
-                start = Int(ts_node_start_byte(node))
-            }
-            return false
-        }
-        return start.map { !startsItem(line, belowEmptyItemAfter: $0) } ?? false
+        paragraph(continuedBy: line) != nil
     }
 
-    /// Whether `line` is a list item below an empty one that the grammar takes for more text of the paragraph at
-    /// `start`, as in `a⏎1.⏎2. b`. Once the empty item has text, both are items.
-    private func startsItem(_ line: SourceLine, belowEmptyItemAfter start: Int) -> Bool {
-        guard MarkdownListItem(line: line, prefix: MarkdownLinePrefix(line.units)) != nil else {
-            return false
+    /// The paragraph that starts above `line` and goes on with it, up to the end of its last line, in bytes.
+    ///
+    /// The tree tells, but for two things:
+    /// - Right below text, only a bullet or the number 1 starts a list. The grammar knows that for `31. b`, but takes
+    ///   `3. b` for an item.
+    /// - An empty item right below text is text as well, and so is `2. b` below it. Here they are the items that they
+    ///   become with the next letter.
+    func paragraph(continuedBy line: SourceLine) -> Range<Int>? {
+        guard !line.isBlank else {
+            return nil
         }
-        let searchLimit = 200
-        var lines = [line]
-        while lines.count < searchLimit, let above = self.line(before: lines[lines.count - 1]), above.byteRange.lowerBound > start {
-            lines.append(above)
+        let start = line.byteRange.lowerBound
+        if memo.paragraph?.range.contains(start) != true {
+            memo.paragraph = findParagraph(continuedBy: line)
         }
-        var lastItem: MarkdownListItem?
-        for current in lines.reversed() {
-            let prefix = MarkdownLinePrefix(current.units)
-            guard let item = MarkdownListItem(line: current, prefix: prefix) else {
-                continue
+        return memo.paragraph?.part(continuedAt: start)
+    }
+
+    /// Saves reading a long paragraph again for each of its lines.
+    private final class Memo {
+        var paragraph: Paragraph?
+    }
+
+    private struct Paragraph {
+        var range: Range<Int>
+        /// Items in the text of the paragraph, the first of them empty.
+        let items: [Item]
+
+        struct Item {
+            let startByte: Int
+            let quoteDepth: Int
+            let contentColumn: Int
+        }
+
+        /// The text above the first item, or one of the items, if it starts above the line at `offset`.
+        func part(continuedAt offset: Int) -> Range<Int>? {
+            // The number of items that start at or above `offset`.
+            var (low, high) = (0, items.count)
+            while low < high {
+                let middle = (low + high) / 2
+                (low, high) = items[middle].startByte <= offset ? (middle + 1, high) : (low, middle)
             }
-            // Right below text, only a bullet or the number 1 starts a list.
-            let canStartList = (item.number ?? 1) == 1
-            let isItem = lastItem.map { last in
-                item.quoteDepth == last.quoteDepth && (item.column < last.contentColumn
-                    || canStartList && item.column < last.contentColumn + MarkdownEditAssistant.codeIndent)
-            } ?? (canStartList && prefix.isContentBlank)
-            if isItem {
-                lastItem = item
-            } else if current.start == line.start {
+            let start = low > 0 ? items[low - 1].startByte : range.lowerBound
+            let end = low < items.count ? items[low].startByte : range.upperBound
+            return start < offset && offset < end ? start..<end : nil
+        }
+    }
+
+    private func findParagraph(continuedBy line: SourceLine) -> Paragraph? {
+        var paragraph: Paragraph?
+        forEachBlock(in: line.byteRange) { node in
+            guard paragraph == nil else {
                 return false
             }
+            if SyntaxNode.isType(node, "list") {
+                paragraph = self.paragraph(takenForList: node)
+                if paragraph?.range.contains(line.byteRange.lowerBound) != true {
+                    paragraph = nil
+                }
+                return paragraph == nil
+            }
+            guard SyntaxNode.isType(node, "paragraph") else {
+                return true
+            }
+            if Self.startsAbove(line, node), !Self.endsAbove(line, node) {
+                paragraph = self.paragraph(at: node)
+            }
+            return false
         }
-        return lastItem?.line.start == line.start
+        return paragraph
+    }
+
+    private func paragraph(at node: TSNode) -> Paragraph {
+        let range = Int(ts_node_start_byte(node))..<endOfLastLine(endingAt: Int(ts_node_end_byte(node)))
+        return Paragraph(range: range, items: items(in: range))
+    }
+
+    /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
+    private func endOfLastLine(endingAt end: Int) -> Int {
+        let line = line(containingByte: end)
+        return end < line.byteRange.upperBound ? line.byteRange.lowerBound : end
+    }
+
+    /// The paragraph that goes on where the grammar sees a list that starts with another number than 1.
+    private func paragraph(takenForList list: TSNode) -> Paragraph? {
+        let above = ts_node_prev_named_sibling(list)
+        guard !ts_node_is_null(above), SyntaxNode.isType(above, "paragraph") else {
+            return nil
+        }
+        var line = line(containingByte: Int(ts_node_start_byte(list)))
+        guard endOfLastLine(endingAt: Int(ts_node_end_byte(above))) == line.byteRange.lowerBound,
+              let first = MarkdownListItem(outermostOn: line), first.isTextBelowText
+        else {
+            return nil
+        }
+        var paragraph = paragraph(at: above)
+        if let item = paragraph.items.last, first.column < item.contentColumn {
+            return nil
+        }
+        let end = endOfLastLine(endingAt: Int(ts_node_end_byte(list)))
+        while let next = self.line(after: line), next.byteRange.lowerBound < end,
+              MarkdownListItem(outermostOn: next)?.isTextBelowText ?? continues("paragraph", next)
+        {
+            line = next
+        }
+        paragraph.range = paragraph.range.lowerBound..<line.byteRange.upperBound
+        return paragraph
+    }
+
+    func continuesTable(_ line: SourceLine) -> Bool {
+        continues("pipe_table", line)
+    }
+
+    private func continues(_ type: StaticString, _ line: SourceLine) -> Bool {
+        var isInside = false
+        forEachBlock(in: line.byteRange) { node in
+            let isBlock = SyntaxNode.isType(node, type)
+            isInside = isInside || isBlock && Self.startsAbove(line, node) && !Self.endsAbove(line, node)
+            return !isBlock && !isInside
+        }
+        return isInside
+    }
+
+    /// The items in the text of a paragraph that are text only because the first of them is empty.
+    private func items(in paragraph: Range<Int>) -> [Paragraph.Item] {
+        let bytes = UTF8ByteOffset(exact: paragraph.lowerBound)
+            .flatMap { UTF8ByteRange(location: $0, length: paragraph.count) }
+            .flatMap(engine.buffer.bytes(in:)) ?? []
+        let lines = bytes.split { $0 == 0x0A || $0 == 0x0D }.dropFirst().drop { !Self.isEmptyItem($0) }
+        guard !lines.isEmpty else {
+            return []
+        }
+        let textLine = line(containingByte: paragraph.lowerBound)
+        let textStart = MarkdownLinePrefix.skipBlanks(
+            in: textLine.units,
+            from: MarkdownLinePrefix(textLine.units).containers.last?.end ?? 0
+        )
+        let textColumn = MarkdownListItem.columnWidth(of: textLine.units[..<textStart])
+
+        var items: [Paragraph.Item] = []
+        for line in lines {
+            // Up to the text, all is ASCII.
+            let start = paragraph.lowerBound + line.startIndex
+            let ascii = SourceLine(start: start, units: line.map(UInt16.init), ending: nil, byteRange: start..<start + line.count)
+            guard let item = MarkdownListItem(outermostOn: ascii) else {
+                continue
+            }
+            let isItem = items.last.map { last in
+                item.quoteDepth == last.quoteDepth && (item.column < last.contentColumn
+                    || !item.isTextBelowText && item.column < last.contentColumn + MarkdownEditAssistant.codeIndent)
+            } ?? (!item.isTextBelowText && item.origin + item.column < textColumn + MarkdownEditAssistant.codeIndent)
+            if isItem {
+                items.append(.init(startByte: start, quoteDepth: item.quoteDepth, contentColumn: item.contentColumn))
+            }
+        }
+        return items
+    }
+
+    private static func isEmptyItem(_ line: ArraySlice<UInt8>) -> Bool {
+        let blanks = Array(" \t".utf8)
+        let marker = line.drop { blanks.contains($0) || $0 == UInt8(ascii: ">") }
+        let delimiter = marker.drop { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        let delimiters = delimiter.startIndex == marker.startIndex ? "-*+" : ".)"
+        return delimiter.first.map(delimiters.utf8.contains) == true && delimiter.dropFirst().allSatisfy(blanks.contains)
     }
 
     private func forEachBlock(in bytes: Range<Int>, _ body: (TSNode) -> Bool) {
