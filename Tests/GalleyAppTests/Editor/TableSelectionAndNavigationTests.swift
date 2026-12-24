@@ -40,6 +40,13 @@ private extension EditorHarness {
         )!
     }
 
+    /// Selects what the menu will be about, like a press of the right button, and leaves the menu closed.
+    func askForMenu(at point: NSPoint) {
+        _ = textView.menu(for: event(.rightMouseDown, point, clicks: 1, []))
+        finishEvent()
+        layout()
+    }
+
     /// Goes through AppKit's own loop, which follows the pointer until the button is up.
     func drag(_ points: [NSPoint], clicks: Int = 1, _ modifiers: NSEvent.ModifierFlags = []) {
         XCTAssertTrue(Self.waitUntilQueueKeepsPlace(of: event(.leftMouseUp, points[0], clicks: clicks, modifiers)))
@@ -296,6 +303,46 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         editor.drag([editor.start(of: "two")], .shift)
         XCTAssertFalse(editor.isOpen("charlie"))
         XCTAssertFalse(editor.isOpen("alpha"))
+    }
+
+    func testTheMenuIsAboutTheWordsUnderThePointer() {
+        let editor = openEditor(table)
+        defer { editor.window.close() }
+        editor.select(NSRange(location: 0, length: 0))
+        editor.drag([editor.start(of: "alpha one"), editor.end(of: "alpha one")])
+        editor.askForMenu(at: editor.middle(of: "alpha"))
+        XCTAssertEqual(editor.selected, "alpha one", "on the selected words")
+
+        editor.askForMenu(at: editor.middle(of: "bravo"))
+        XCTAssertEqual(editor.selected, "bravo", "on a word that was not selected")
+        editor.textView.delete(nil)
+        XCTAssertEqual(editor.text, table.replacingOccurrences(of: "bravo", with: ""))
+    }
+
+    func testTheMenuOverSeveralRowsKeepsTheirSelection() {
+        let editor = openEditor(table)
+        defer { editor.window.close() }
+        editor.select(NSRange(location: 0, length: 0))
+        editor.drag([editor.start(of: "text |"), editor.end(of: "bravo two")])
+        let rows = editor.selected
+        XCTAssertTrue(rows.contains("\n"), rows)
+        for word in ["see", "bravo"] {
+            editor.askForMenu(at: editor.middle(of: word))
+            XCTAssertEqual(editor.selected, rows, word)
+        }
+        // This word stands in one of the two rows, but in front of the selection.
+        editor.askForMenu(at: editor.middle(of: "alpha"))
+        XCTAssertEqual(editor.selected, "alpha")
+    }
+
+    /// Paste must not replace a word that the pointer is not on.
+    func testTheMenuInABlankPartOfACellIsAboutThatPlace() {
+        let editor = openEditor(table)
+        defer { editor.window.close() }
+        editor.select(NSRange(location: 0, length: 0))
+        let end = editor.end(of: "charlie")
+        editor.askForMenu(at: NSPoint(x: end.x + 12, y: end.y))
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: NSMaxRange(editor.range("charlie")), length: 0))
     }
 
     func testAClickFarAwayClosesTheOpenRow() {

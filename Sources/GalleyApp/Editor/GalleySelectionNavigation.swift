@@ -98,11 +98,40 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
         enclosing point: CGPoint,
         inContainerAt location: any NSTextLocation
     ) -> NSTextSelection? {
-        guard let press = repeatedPress(at: point) ?? press(at: point), let character = textRange(press.character) else {
+        guard let press = repeatedPress(at: point) ?? press(at: point) else {
             return super.textSelection(for: granularity, enclosing: point, inContainerAt: location)
         }
-        let selection = NSTextSelection(range: character, affinity: .downstream, granularity: .character)
-        return trimmed([textSelection(for: granularity, enclosing: selection)]).first
+        return selection(for: granularity, around: press)
+    }
+
+    private func selection(for granularity: NSTextSelection.Granularity, around press: Press) -> NSTextSelection? {
+        textRange(press.character).flatMap {
+            let selection = NSTextSelection(range: $0, affinity: .downstream, granularity: .character)
+            return trimmed([textSelection(for: granularity, enclosing: selection)]).first
+        }
+    }
+
+    /// What a menu opened in a finished row is about: the selected text under the pointer, the word there, or a caret
+    /// in the blank part of a cell. AppKit finds the text for a menu without asking this object.
+    func rangeForMenu(at point: CGPoint, selected: [NSRange]) -> NSRange? {
+        guard let press = press(at: point), let fragment = layoutManager?.textLayoutFragment(for: point) as? GalleyLayoutFragment else {
+            return nil
+        }
+        let isOnText = fragment.boxes(ofText: press.character, at: fragment.layoutFragmentFrame.origin)
+            .contains { $0.minX <= point.x && point.x <= $0.maxX }
+        let pointed = selected.first {
+            isOnText
+                ? NSLocationInRange(press.character.lowerBound, $0)
+                : $0.location < press.caret && press.caret < NSMaxRange($0)
+        }
+        if let pointed {
+            return pointed
+        }
+        guard isOnText, let word = selection(for: .word, around: press)?.textRanges.first else {
+            return NSRange(location: press.caret, length: 0)
+        }
+        let start = offset(of: word.location)
+        return NSRange(location: start, length: offset(of: word.endLocation) - start)
     }
 
     /// Takes hidden Markdown off the end of selected text, such as the `**` after a bold word.

@@ -35,6 +35,8 @@ public final class GalleyTextView: NSTextView {
     private var selectionAnchor: Int?
     private var isFocused = false
     private var pressedTarget: PointerTarget?
+    /// While AppKit builds a menu for a finished row, it can only select this.
+    private var rangesForMenu: [NSValue]?
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
     private var showsLinkCursor = false
@@ -204,7 +206,7 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        super.setSelectedRanges(rangesForMenu ?? ranges, affinity: affinity, stillSelecting: stillSelecting)
         selectionNavigation.forgetColumn()
         updateTableSelection()
     }
@@ -898,6 +900,20 @@ public final class GalleyTextView: NSTextView {
         documentState.isSelectingWithMouse = false
         onAtomicSelectionChange?(selectedRange())
         caret?.alphaValue = 1
+    }
+
+    /// AppKit selects the line break of a finished row, wherever in the row the menu opens. Cut would then join two rows.
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let point = containerPoint(for: convert(event.locationInWindow, from: nil))
+        let selected = selectedRanges
+        if let range = selectionNavigation.rangeForMenu(at: point, selected: selected.map(\.rangeValue)) {
+            let pointed = NSValue(range: range)
+            let ranges = selected.contains(pointed) ? selected : [pointed]
+            setSelectedRanges(ranges, affinity: selectionAffinity, stillSelecting: false)
+            rangesForMenu = ranges
+        }
+        defer { rangesForMenu = nil }
+        return super.menu(for: event)
     }
 
     public override func moveUp(_ sender: Any?) {
