@@ -106,6 +106,7 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         var position = editor.placeToKeep
+        let goesBack = previewOrigin != nil
         if let origin = previewOrigin {
             previewOrigin = nil
             moveSelection(to: origin.selection)
@@ -117,6 +118,9 @@ public final class FindController: FindBarViewDelegate {
             // Focus goes first, because hiding a view that has it hands it to the window.
             textView.window?.makeFirstResponder(textView)
             bar.isHidden = true
+        }
+        if goesBack {
+            editor.markSectionOfPageUnlessCaretIsOnIt()
         }
         highlight([])
     }
@@ -314,6 +318,7 @@ public final class FindController: FindBarViewDelegate {
         previewOrigin = nil
         moveSelection(to: origin.selection)
         editor.restore(origin.position)
+        editor.markSectionOfPageUnlessCaretIsOnIt()
     }
 
     private func stepNow(_ direction: FindDirection) {

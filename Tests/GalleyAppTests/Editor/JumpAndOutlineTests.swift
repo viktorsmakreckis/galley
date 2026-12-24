@@ -435,6 +435,23 @@ final class JumpAndOutlineTests: XCTestCase {
 
     // MARK: - The marked row
 
+    func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {
+        // In the last one AppKit stops a little above the end, so the caret is not on the page.
+        for path in ["README.md", "docs/v1.2/SPEC.md", "docs/v1.2/PLAN.md"] {
+            let file = Self.repositoryFile(path)
+            for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+                let reader = try open(file, mode)
+                reader.textView.moveToEndOfDocument(nil)
+                reader.finishEvent()
+                XCTAssertEqual(
+                    reader.controller.activeSymbolIndex,
+                    reader.symbols.count - 1,
+                    "\(file.lastPathComponent), \(mode)"
+                )
+            }
+        }
+    }
+
     private func assertTheMarkedRowFollowsTheText(in file: URL, _ mode: EditorChromeMode) throws {
         let reader = try open(file, mode)
         let name = "\(file.lastPathComponent), \(mode)"
@@ -520,6 +537,29 @@ final class JumpAndOutlineTests: XCTestCase {
         XCTAssertNotEqual(reader.controller.activeSymbolIndex, 6)
         reader.click(6)
         XCTAssertEqual(reader.controller.activeSymbolIndex, 6, "the caret was there already")
+    }
+
+    func testEscapeInFindMarksTheSectionThatItWasOpenedOn() throws {
+        let reader = try open(Self.harbours(20))
+        reader.click(3)
+        reader.finishEvent()
+        reader.turnWheel(by: 4_000)
+        reader.finishEvent()
+        let marked = try XCTUnwrap(reader.controller.activeSymbolIndex)
+        XCTAssertGreaterThan(marked, 3)
+        let find = reader.editor.find
+        for query in [reader.symbols[15].title, "nowhere in this text"] {
+            find.open()
+            find.bar.query = query
+            find.findBarQueryDidChange(find.bar)
+            let deadline = Date(timeIntervalSinceNow: 5)
+            repeat {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+            } while !find.isUpToDate && Date() < deadline
+            find.close()
+            reader.finishEvent()
+            XCTAssertEqual(reader.controller.activeSymbolIndex, marked, query)
+        }
     }
 
     func testTypingLeavesTheOutlineWhereTheReaderScrolledIt() throws {

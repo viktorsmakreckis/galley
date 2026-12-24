@@ -23,6 +23,7 @@ public final class GalleyTextView: NSTextView {
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
     internal var heightForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
     internal var onScrollToEnd: (() -> Void)?
+    internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
@@ -788,7 +789,23 @@ public final class GalleyTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    public override func scrollPageUp(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageUp(sender)
+    }
+
+    public override func scrollPageDown(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageDown(sender)
+    }
+
+    public override func scrollToBeginningOfDocument(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollToBeginningOfDocument(sender)
+    }
+
     public override func scrollToEndOfDocument(_ sender: Any?) {
+        onScrollByKey?()
         guard let onScrollToEnd else {
             return super.scrollToEndOfDocument(sender)
         }

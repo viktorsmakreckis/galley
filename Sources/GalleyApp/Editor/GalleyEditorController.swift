@@ -170,7 +170,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
     /// Called after the page has moved.
     var onDidScroll: (() -> Void)?
-    private enum Movable { case caret, page }
+    private enum Movable {
+        case caret, page
+        /// After Page Down, for example, and in a text that was just opened: the page counts once the caret is not on it.
+        case caretWhileOnPage
+    }
     /// What a person moved last. The outline marks the section of that.
     private var lastMoved = Movable.caret
     private var pendingPostEditDirtyRanges: [NSRange] = []
@@ -276,6 +280,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.onScrollToEnd = { [weak self] in
             self?.scrollToEnd()
+        }
+        editorView.onScrollByKey = { [weak self] in
+            if self?.lastMoved == .caret {
+                self?.lastMoved = .caretWhileOnPage
+            }
         }
         layoutDelegate.onDidDrawFragment = { [weak self] in
             self?.completeEditToFrameInterval()
@@ -855,7 +864,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         stopJump()
         restored = nil
-        lastMoved = .caret
+        lastMoved = .caretWhileOnPage
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         layoutVisibleViewport()
@@ -1752,7 +1761,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// The section that the outline marks starts on this line or above it. `nil` as long as the page has no layout.
     var markedLine: DocumentLineIndex? {
-        let offset = lastMoved == .caret ? textView.selectedRange().location : lineStart(atPageY: Self.headingReach)
+        let offset = lastMoved == .page ? lineStart(atPageY: Self.headingReach) : textView.selectedRange().location
         return offset.flatMap { UTF16CodeUnitOffset(exact: $0) }.flatMap { documentState.engine.bridge.lineIndex(for: $0) }
     }
 
@@ -1786,13 +1795,23 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Lays nothing out, because that can move the text on the page.
     private var isCaretOnPage: Bool {
-        guard let caret = makeTextRange(for: NSRange(location: textView.selectedRange().location, length: 0)),
+        // At the very end there is no paragraph. The one before it holds that line.
+        let character = min(textView.selectedRange().location, max(0, textView.galleyTextStorage.length - 1))
+        guard let caret = makeTextRange(for: NSRange(location: character, length: 0)),
               let paragraph = textView.galleyTextLayoutManager.textLayoutFragment(for: caret.location)
         else {
             return false
         }
         let page = scrollView.contentView.bounds.offsetBy(dx: 0, dy: -textView.textContainerOrigin.y)
         return paragraph.layoutFragmentFrame.minY < page.maxY && page.minY < paragraph.layoutFragmentFrame.maxY
+    }
+
+    /// For a page that went back to where the reader had it. The caret can be somewhere else.
+    func markSectionOfPageUnlessCaretIsOnIt() {
+        if !isCaretOnPage {
+            lastMoved = .page
+            reportScroll()
+        }
     }
 
     private func handleScrollByHand(hasMoved: Bool) {
@@ -2374,8 +2393,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard syncPhase == .idle, !isJumping, !isKeepingTextInPlace else {
             return
         }
-        // Page Down, for example.
-        if !isCaretOnPage {
+        if lastMoved == .caretWhileOnPage, !isCaretOnPage {
             lastMoved = .page
         }
         reportScroll()
