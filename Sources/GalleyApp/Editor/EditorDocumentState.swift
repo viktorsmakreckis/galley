@@ -374,11 +374,10 @@ public final class EditorDocumentState {
             extraDirtyRanges.append(shifted)
         }
 
+        // Not clipped to the plan. Text further down keeps its layout, so nothing else would style it again.
         for changedBlock in editResult.changedBlockRanges {
-            if let changedUTF16 = engine.bridge.utf16Range(for: changedBlock.byteRange, in: engine.buffer),
-               let clipped = clip(changedUTF16, to: newPlan.viewportUTF16Range)
-            {
-                extraDirtyRanges.append(clipped)
+            if let changedUTF16 = engine.bridge.utf16Range(for: changedBlock.byteRange, in: engine.buffer) {
+                extraDirtyRanges.append(changedUTF16)
             }
         }
 

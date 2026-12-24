@@ -148,7 +148,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private var openRequestGeneration: UInt64 = 0
 
     private var isUpdatingSelectionProgrammatically = false
-    private var isPruningOffscreenFragments = false
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -796,6 +795,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         isUpdatingSelectionProgrammatically = true
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         isUpdatingSelectionProgrammatically = false
+        // The caret was at the end of the new text for a moment, and AppKit laid out the empty last line in the
+        // style of typed text. It would get another height and indent after the next edit.
+        if let lastCharacter = makeTextRange(for: NSRange(location: max(0, storage.length - 1), length: 1)) {
+            textView.galleyTextLayoutManager.invalidateLayout(for: lastCharacter)
+        }
 
         syncPhase = .idle
 
@@ -1233,15 +1237,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let storage = textView.galleyTextStorage
         if storage.length > 0 {
-            let viewportUTF16 = documentState.currentPlan.viewportUTF16Range
-            let loc = min(viewportUTF16.lowerBound.rawValue, storage.length)
-            let len = min(viewportUTF16.length, storage.length - loc)
             let previousPhase = syncPhase
             syncPhase = .refreshingAttributes
             storage.beginEditing()
-            if len > 0 {
-                storage.edited(.editedAttributes, range: NSRange(location: loc, length: len), changeInLength: 0)
-            }
+            storage.edited(.editedAttributes, range: NSRange(location: 0, length: storage.length), changeInLength: 0)
             storage.endEditing()
             syncPhase = previousPhase
 
@@ -1525,6 +1524,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         flushPendingPostEditDirtyRanges()
         let layoutManager = textView.galleyTextLayoutManager
         textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            textView.layOutShortDocument()
             layoutManager.textViewportLayoutController.layoutViewport()
 
             let visibleRect = textView.visibleRect
@@ -2112,58 +2112,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         else {
             return
         }
-        let orderedHigh = max(startLine, endLine)
-        documentState.updateViewportLines(startLine...orderedHigh)
-        pruneOffscreenLayoutFragmentsIfNeeded(visibleStartLine: startLine, visibleEndLine: orderedHigh)
-    }
-
-    private func pruneOffscreenLayoutFragmentsIfNeeded(
-        visibleStartLine: DocumentLineIndex,
-        visibleEndLine: DocumentLineIndex
-    ) {
-        guard !isPruningOffscreenFragments, syncPhase == .idle else {
-            return
-        }
-        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
-        let lineHeight = max(1.0, theme.bodyParagraphStyle.minimumLineHeight)
-        let visibleLines = max(1, Int(ceil(scrollView.contentSize.height / lineHeight)))
-        let softBudget = max(48, 2 * visibleLines)
-        guard layoutManagerDelegate.activeLayoutFragmentCount > softBudget else {
-            return
-        }
-
-        let lineCount = documentState.engine.bridge.lineCount
-        guard lineCount > 0 else {
-            return
-        }
-        let keepLowRaw = max(0, visibleStartLine.rawValue - 6)
-        let keepHighRaw = min(lineCount - 1, visibleEndLine.rawValue + 6)
-        guard let keepLowIdx = DocumentLineIndex(exact: keepLowRaw),
-              let keepHighIdx = DocumentLineIndex(exact: keepHighRaw),
-              let keepLowRange = documentState.engine.bridge.lineUTF16Range(for: keepLowIdx),
-              let keepHighRange = documentState.engine.bridge.lineUTF16Range(for: keepHighIdx)
-        else {
-            return
-        }
-
-        let keepUTF16 = keepLowRange.lowerBound.rawValue...max(keepLowRange.lowerBound.rawValue, keepHighRange.upperBound.rawValue)
-        let offscreenRanges = layoutManagerDelegate.offscreenActiveRanges(
-            keepingUTF16Range: keepUTF16,
-            in: textView.galleyContentStorage
-        )
-        guard !offscreenRanges.isEmpty else {
-            return
-        }
-
-        isPruningOffscreenFragments = true
-        defer { isPruningOffscreenFragments = false }
-
-        let savedScrollY = scrollView.contentView.bounds.origin.y
-        let layoutManager = textView.galleyTextLayoutManager
-        for range in offscreenRanges {
-            layoutManager.invalidateLayout(for: range)
-        }
-        restoreScrollY(savedScrollY)
+        documentState.updateViewportLines(startLine...max(startLine, endLine))
     }
 
     private func totalLineFragmentCountIfLaidOut(in range: NSRange) -> Int? {

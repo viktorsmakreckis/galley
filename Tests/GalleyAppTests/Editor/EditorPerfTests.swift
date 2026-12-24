@@ -724,8 +724,10 @@ final class EditorPerfTests: XCTestCase {
             XCTAssertLessThanOrEqual(perStepSummary.maxMilliseconds, 16.67)
         }
         XCTAssertGreaterThan(finalActiveFragments, 0)
-        XCTAssertLessThanOrEqual(finalActiveFragments, fragmentCeiling)
-        XCTAssertLessThanOrEqual(maxActiveFragmentsAfterScroll, fragmentCeiling)
+        // Lines that were on screen stay laid out. Taking their layout away would move the text under the reader.
+        let scrolledLines = Int((CGFloat(stepsPerTrial) * stepDeltaY * CGFloat(visibleLines) / clipView.bounds.height).rounded(.up))
+        XCTAssertLessThanOrEqual(finalActiveFragments, fragmentCeiling + scrolledLines)
+        XCTAssertLessThanOrEqual(maxActiveFragmentsAfterScroll, fragmentCeiling + scrolledLines)
         XCTAssertEqual(controller.textView.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(controller.textView.unsupportedAttributeAddedCount, 0)
         XCTAssertTrue(controller.textView.hasEmptyRenderingAttributes())

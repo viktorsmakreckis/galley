@@ -453,6 +453,27 @@ public final class GalleyTextView: NSTextView {
         onDidDrawFrame?()
     }
 
+    /// Documents up to this length stay laid out in full. TextKit then never has to guess where a paragraph stands,
+    /// and its search for one cannot run forever.
+    static let fullLayoutLimit = 100_000
+
+    func layOutShortDocument() {
+        guard galleyTextStorage.length <= Self.fullLayoutLimit, !inLiveResize else {
+            return
+        }
+        galleyTextLayoutManager.ensureLayout(for: galleyTextLayoutManager.documentRange)
+    }
+
+    public override func layout() {
+        layOutShortDocument()
+        super.layout()
+    }
+
+    public override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        needsLayout = true
+    }
+
     public override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         let currentWidth = galleyTextContainer.size.width

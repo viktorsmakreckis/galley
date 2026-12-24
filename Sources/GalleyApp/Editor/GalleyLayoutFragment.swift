@@ -1266,59 +1266,6 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
         }
     }
 
-    internal func offscreenActiveRanges(
-        keepingUTF16Range keepRange: ClosedRange<Int>,
-        in contentManager: NSTextContentManager
-    ) -> [NSTextRange] {
-        let docStart = contentManager.documentRange.location
-        var spans: [(start: Int, end: Int, startLoc: any NSTextLocation, endLoc: any NSTextLocation)] = []
-
-        for fragment in liveFragments.allObjects {
-            guard fragment.state == .layoutAvailable else {
-                continue
-            }
-            let range = fragment.textElement?.elementRange ?? fragment.rangeInElement
-            let start = contentManager.offset(from: docStart, to: range.location)
-            let end = contentManager.offset(from: docStart, to: range.endLocation)
-            guard start != NSNotFound, end != NSNotFound, start >= 0, end >= start else {
-                continue
-            }
-            if end <= keepRange.lowerBound || start >= keepRange.upperBound {
-                spans.append((start, end, range.location, range.endLocation))
-            }
-        }
-
-        guard !spans.isEmpty else {
-            return []
-        }
-        spans.sort { $0.start < $1.start }
-
-        var merged: [NSTextRange] = []
-        var runStart = spans[0].startLoc
-        var runEnd = spans[0].endLoc
-        var runEndOffset = spans[0].end
-
-        for span in spans.dropFirst() {
-            if span.start <= runEndOffset + 4_096 {
-                if span.end > runEndOffset {
-                    runEnd = span.endLoc
-                    runEndOffset = span.end
-                }
-            } else {
-                if let range = NSTextRange(location: runStart, end: runEnd) {
-                    merged.append(range)
-                }
-                runStart = span.startLoc
-                runEnd = span.endLoc
-                runEndOffset = span.end
-            }
-        }
-        if let range = NSTextRange(location: runStart, end: runEnd) {
-            merged.append(range)
-        }
-        return merged
-    }
-
     public nonisolated func textLayoutManager(
         _ textLayoutManager: NSTextLayoutManager,
         textLayoutFragmentFor location: any NSTextLocation,
