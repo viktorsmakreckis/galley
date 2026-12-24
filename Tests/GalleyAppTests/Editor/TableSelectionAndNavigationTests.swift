@@ -60,6 +60,7 @@ private extension EditorHarness {
 
     var selected: String { (text as NSString).substring(with: textView.selectedRange()) }
     var caret: Int { textView.selectedRange().location }
+    var caretAlpha: CGFloat? { textView.subviews.first { $0 is NSTextInsertionIndicator }?.alphaValue }
 
     func isOpen(_ needle: String) -> Bool { !fragment(of: needle).isRenderedTableRow }
 
@@ -216,12 +217,11 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         let editor = openEditor(table)
         let point = editor.middle(of: "two")
         var wasOpenBefore: Bool?
-        let color = editor.textView.insertionPointColor
-        var colorBefore: NSColor?
+        var caretBefore: CGFloat?
         let timer = Timer(timeInterval: 0.02, repeats: false) { _ in
             MainActor.assumeIsolated {
                 wasOpenBefore = editor.isOpen("two")
-                colorBefore = editor.textView.insertionPointColor
+                caretBefore = editor.caretAlpha
                 let up = editor.event(.leftMouseUp, at: point)
                 NSApp.postEvent(up, atStart: false)
             }
@@ -230,17 +230,16 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         editor.textView.mouseDown(with: editor.event(.leftMouseDown, at: point))
         editor.layout()
         XCTAssertEqual(wasOpenBefore, false)
-        XCTAssertEqual(colorBefore, .clear)
+        XCTAssertEqual(caretBefore, 0)
         XCTAssertTrue(editor.isOpen("two"))
         XCTAssertEqual(editor.textView.selectedRange().length, 0)
         XCTAssertTrue((0...3).contains(editor.caret - editor.range("two").location))
-        XCTAssertEqual(editor.textView.insertionPointColor, color)
+        XCTAssertEqual(editor.caretAlpha, 1)
     }
 
     /// The window can lose the focus with the button down. AppKit then gets the mouse up later, or none in the row.
     func testALostFocusWhileTheButtonIsDownLeavesNothingBehind() {
         let editor = openEditor(table)
-        let color = editor.textView.insertionPointColor
         let timer = Timer(timeInterval: 0.02, repeats: false) { _ in
             MainActor.assumeIsolated {
                 editor.window.isKey = false
@@ -251,7 +250,7 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         RunLoop.current.add(timer, forMode: .eventTracking)
         editor.textView.mouseDown(with: editor.event(.leftMouseDown, at: editor.middle(of: "two")))
         editor.layout()
-        XCTAssertEqual(editor.textView.insertionPointColor, color)
+        XCTAssertEqual(editor.caretAlpha, 1)
         XCTAssertFalse(editor.isOpen("two"))
         XCTAssertTrue(editor.selected.hasPrefix("Some words before"), editor.selected)
         editor.window.isKey = true

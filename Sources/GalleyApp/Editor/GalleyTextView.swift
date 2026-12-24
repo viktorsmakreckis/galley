@@ -888,16 +888,16 @@ public final class GalleyTextView: NSTextView {
         }
         let point = containerPoint(for: convert(event.locationInWindow, from: nil))
         selectionNavigation.press(at: point, clickCount: event.clickCount)
-        if selectionNavigation.isPressOnFinishedRow {
-            // The row opens when the button is up. Before that, the caret would stand at the left edge of the row.
-            insertionPointColor = .clear
-        }
+        // The row opens when the button is up. Before that, the caret would stand at the left edge of the row.
+        // A clear `insertionPointColor` fades in, so the caret would still flash there.
+        let caret = selectionNavigation.isPressOnFinishedRow ? subviews.first { $0 is NSTextInsertionIndicator } : nil
+        caret?.alphaValue = 0
         documentState.isSelectingWithMouse = true
         // Follows the pointer and returns when the button is up.
         super.mouseDown(with: event)
         documentState.isSelectingWithMouse = false
         onAtomicSelectionChange?(selectedRange())
-        insertionPointColor = GalleyEditorTheme.theme(for: documentState.chromeMode).insertionPointColor
+        caret?.alphaValue = 1
     }
 
     public override func moveUp(_ sender: Any?) {
