@@ -371,6 +371,27 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.text, "more mine # A\n")
     }
 
+    func testAVersionThatComesBeforeTheReloadedOneIsOnThePageIsShown() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await startSlowReload(desk)
+        disk.letGo()
+        // The main thread is busy. By the time it can show what was read, the watcher has already seen the next version.
+        usleep(100_000)
+        try write(Data("third\n".utf8), to: desk)
+        let documentIO = desk.editor.documentIO
+        let path = CanonicalFilePath(url: desk.url("notes/a.md"))
+        let watcher = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = try? documentIO.evaluateExternalChangeSync(for: path)
+            watcher.signal()
+        }
+        XCTAssertEqual(watcher.wait(timeout: .now() + 10), .success)
+        XCTAssertNotEqual(desk.text, "theirs again\n", "the reload came too early for this test")
+        try await waitUntil("the third version never came up") {
+            desk.text == "third\n" || desk.editor.conflictBannerState.details?.diskText == "third\n"
+        }
+    }
+
     func testACompositionDuringAReloadStays() async throws {
         let desk = try makeDesk(notes)
         let disk = try await startSlowReload(desk)

@@ -893,6 +893,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             contents: DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
         )
         reload(snapshot, isSilent: false)
+        // A version that came after the one just read was compared with the text from before, and nobody saw it.
+        if let newer = try? await documentIO.evaluateExternalChange(at: fileURL),
+           documentLoadGeneration == capturedLoadGeneration,
+           scrollView.documentView != nil
+        {
+            handleWatcherEvent(.documentReloaded(url: fileURL, outcome: newer.outcome, state: newer.state))
+        }
         return snapshot
     }
 
