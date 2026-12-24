@@ -25,8 +25,8 @@ struct Shot {
         }
     }
 
-    /// Paragraphs under each other on an empty ground, each as if nothing could cut it off.
-    init(of fragments: [GalleyLayoutFragment], appearance: NSAppearance, scale: Int = 2) {
+    /// Paragraphs under each other on an empty ground, each as if nothing could cut it off. `y` is where they start.
+    init(of fragments: [GalleyLayoutFragment], from y: CGFloat = 0, appearance: NSAppearance, scale: Int = 2) {
         let margin: CGFloat = 80
         let size = NSSize(
             width: 1_000 + 2 * margin,
@@ -39,7 +39,7 @@ struct Shot {
             context.cgContext.translateBy(x: margin, y: size.height - margin)
             context.cgContext.scaleBy(x: 1, y: -1)
             appearance.performAsCurrentDrawingAppearance {
-                var y: CGFloat = 0
+                var y = y
                 for fragment in fragments {
                     fragment.draw(at: CGPoint(x: fragment.layoutFragmentFrame.minX, y: y), in: context.cgContext)
                     y += fragment.layoutFragmentFrame.height
