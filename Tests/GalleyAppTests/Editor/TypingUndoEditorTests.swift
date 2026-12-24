@@ -241,6 +241,26 @@ final class TypingUndoEditorTests: XCTestCase {
         XCTAssertEqual(editor.marked, "ab¦new\n")
     }
 
+    /// An edit with an undo step of its own that NSTextView knows nothing about and that leaves the caret alone.
+    func testAnEditNextToTheTextViewEndsTheStep() {
+        let editor = openEditor("\nend")
+        type("ab", in: editor)
+        let storage = editor.textView.galleyTextStorage
+        editor.textView.undoManager!.registerUndo(withTarget: storage) { storage in
+            storage.replaceCharacters(in: NSRange(location: 3, length: 3), with: "end")
+        }
+        storage.replaceCharacters(in: NSRange(location: 3, length: 3), with: "END")
+        editor.finishEvent()
+        type("c", in: editor)
+        XCTAssertEqual(editor.text, "abc\nEND")
+        editor.undo()
+        XCTAssertEqual(editor.text, "ab\nEND")
+        editor.undo()
+        XCTAssertEqual(editor.text, "ab\nend")
+        editor.undo()
+        XCTAssertEqual(editor.text, "\nend")
+    }
+
     // MARK: - Compositions and predictions
 
     func testADeadKeyStaysInTheStepAndCanStartASentence() {
