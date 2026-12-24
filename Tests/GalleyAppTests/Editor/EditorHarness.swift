@@ -63,9 +63,13 @@ final class EditorHarness {
         window.displayIfNeeded()
     }
 
-    func range(_ needle: String) -> NSRange {
+    /// Fails the test and gives the start of the text when the needle is missing. A trap would end the whole run.
+    func range(_ needle: String, file: StaticString = #filePath, line: UInt = #line) -> NSRange {
         let range = (text as NSString).range(of: needle)
-        precondition(range.location != NSNotFound, "'\(needle)' is not in the text")
+        guard range.location != NSNotFound else {
+            XCTFail("'\(needle)' is not in the text", file: file, line: line)
+            return NSRange(location: 0, length: 0)
+        }
         return range
     }
 
@@ -121,15 +125,48 @@ final class EditorHarness {
     /// Sent to the view under the pointer, because `NSWindow.sendEvent` drops plain clicks while the test
     /// process is inactive. The mouse up waits in the queue first, because NSTextView tracks a plain click
     /// until it sees one.
-    func click(_ point: NSPoint, _ modifiers: NSEvent.ModifierFlags = [], releaseAt release: NSPoint? = nil) {
-        NSApp.postEvent(event(.leftMouseUp, at: release ?? point, modifiers), atStart: true)
+    func click(
+        _ point: NSPoint,
+        _ modifiers: NSEvent.ModifierFlags = [],
+        releaseAt release: NSPoint? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         let down = event(.leftMouseDown, at: point, modifiers)
-        let view = window.contentView!.superview!.hitTest(down.locationInWindow)!
+        guard let view = window.contentView?.superview?.hitTest(down.locationInWindow) else {
+            XCTFail("no view at \(point)", file: file, line: line)
+            return
+        }
+        let up = event(.leftMouseUp, at: release ?? point, modifiers)
+        guard waitUntilQueueKeepsPlace(of: up) else {
+            XCTFail("the mouse up does not come out of the queue where it went in", file: file, line: line)
+            return
+        }
+        NSApp.postEvent(up, atStart: true)
         view.mouseDown(with: down)
         if let up = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) {
             view.mouseUp(with: up)
         }
         layout()
+    }
+
+    /// Until the window server has a new window, some milliseconds after `orderBack`, macOS 26 hands an event back from
+    /// the queue as if that window were in the top left corner of the screen. The mouse up would then land somewhere
+    /// else than the mouse down. Nobody can click a window that early.
+    private func waitUntilQueueKeepsPlace(of event: NSEvent) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while Date() < deadline {
+            NSApp.postEvent(event, atStart: true)
+            let queued = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true)
+            if let place = queued?.locationInWindow,
+               abs(place.x - event.locationInWindow.x) < 0.01,
+               abs(place.y - event.locationInWindow.y) < 0.01
+            {
+                return true
+            }
+            usleep(1_000)
+        }
+        return false
     }
 
     func pressCommand(_ isDown: Bool) {
