@@ -172,6 +172,7 @@ public enum MainMenuBuilder {
             )
             pasteItem.keyEquivalentModifierMask = [.command]
             editMenu.addItem(pasteItem)
+            editMenu.addItem(makeCommandItem(.pasteAsIs))
 
             let selectAllItem = NSMenuItem(
                 title: "Select All",

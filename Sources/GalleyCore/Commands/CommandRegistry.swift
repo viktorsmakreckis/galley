@@ -421,6 +421,13 @@ public struct CommandRegistry: Sendable, Equatable {
                 )
             ),
             makeDescriptor(
+                id: .pasteAsIs,
+                title: "Paste as Is",
+                category: .clipboard,
+                defaultChord: makeChord("v", [.command, .shift, .option]),
+                enablementRule: editing
+            ),
+            makeDescriptor(
                 id: .toggleBold,
                 title: "Bold",
                 category: .editing,

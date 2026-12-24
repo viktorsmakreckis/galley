@@ -648,6 +648,8 @@ public final class CommandPaletteValidationEngine {
                 return livePathReferencePreview
             }
             return "Copy repo-relative path and active heading anchor"
+        case .pasteAsIs:
+            return "Paste without fitting the text into the list, quote or code block"
         case .toggleBold:
             return "Turn ** on or off for the selection or at the caret"
         case .toggleItalic:

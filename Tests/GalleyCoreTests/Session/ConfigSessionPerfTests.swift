@@ -59,6 +59,7 @@ final class ConfigSessionPerfTests: XCTestCase {
             (.copyMarkdown, "Cmd+Opt+C"),
             (.copyRenderedRichText, "Cmd+Ctrl+C"),
             (.copyPathAndHeadingReference, "Cmd+Shift+Ctrl+C"),
+            (.pasteAsIs, "Cmd+Shift+Ctrl+V"),
             (.toggleBold, "Cmd+Opt+B"),
             (.toggleItalic, "Cmd+Opt+I"),
             (.toggleStrikethrough, "Cmd+Opt+X"),

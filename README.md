@@ -63,6 +63,7 @@ Galley defines these default shortcuts:
 | `Cmd+C` | Copy raw Markdown source |
 | `Cmd+Shift+C` | Copy rendered rich text as HTML, RTF, and plain-text fallback |
 | `Cmd+Shift+Opt+C` | Copy repo-relative path and heading anchor |
+| `Cmd+Shift+Opt+V` | Paste as Is, without fitting the text into the list, quote or code block |
 | `Cmd+Shift+\` | Toggle document outline |
 | `Cmd+Shift+M` | Toggle between Technical IDE and Monospace Writer modes |
 | `Cmd+1` through `Cmd+9` | Switch to Workspace 1 through 9 |

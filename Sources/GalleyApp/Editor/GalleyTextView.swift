@@ -40,6 +40,7 @@ public final class GalleyTextView: NSTextView {
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
     private var showsLinkCursor = false
+    private var isDropping = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
     private var pointerTrackingArea: NSTrackingArea?
@@ -412,10 +413,21 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func paste(_ sender: Any?) {
+        pasteText(asIs: false, actionName: "Paste")
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard !hasMarkedText() else {
-            return
+            return false
         }
-        super.paste(sender)
+        isDropping = true
+        defer { isDropping = false }
+        return super.performDragOperation(sender)
+    }
+
+    /// Services come through here as well, and their text already has the prefixes it needs.
+    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        isDropping && dropText(from: pboard) || super.readSelection(from: pboard, type: type)
     }
 
     @objc public func saveDocument(_ sender: Any?) {
@@ -545,7 +557,8 @@ public final class GalleyTextView: NSTextView {
             return isEditorClipboardActive() && !hasMarkedText()
         case #selector(followLink(_:)):
             return isEditorClipboardActive() && !hasMarkedText() && linkAtCaret != nil
-        case #selector(toggleBold(_:)),
+        case #selector(pasteAsIs(_:)),
+             #selector(toggleBold(_:)),
              #selector(toggleItalic(_:)),
              #selector(toggleStrikethrough(_:)),
              #selector(toggleInlineCode(_:)),
