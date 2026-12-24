@@ -51,7 +51,23 @@ extension GalleyTextView {
         }
     }
 
+    private func pasteOverColumn(actionName: String) {
+        guard !hasMarkedText(), pasteboard.insertableText != nil else {
+            return
+        }
+        breakUndoCoalescing()
+        if readSelection(from: pasteboard) {
+            undoManager?.setActionName(actionName)
+        }
+        breakUndoCoalescing()
+    }
+
     func pasteText(asIs: Bool, actionName: String) {
+        guard selectedRanges.count == 1 else {
+            // Option-drag selects a column. AppKit replaces all of it, not only its first part.
+            pasteOverColumn(actionName: actionName)
+            return
+        }
         guard !hasMarkedText(), let selection, let text = pasteboard.insertableText,
               let plan = editAssistant.paste(text, selection: selection, asIs: asIs)
         else {

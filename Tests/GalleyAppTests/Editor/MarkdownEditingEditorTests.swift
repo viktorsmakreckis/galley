@@ -202,6 +202,25 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    func testAPasteReplacesEveryPartOfAColumn() {
+        for asIs in [false, true] {
+            let before = "gull one\ntern two\n"
+            let editor = makeEditor("¦" + before)
+            editor.textView.setSelectedRanges(
+                [NSRange(location: 0, length: 4), NSRange(location: 9, length: 4)].map { NSValue(range: $0) },
+                affinity: .downstream,
+                stillSelecting: false
+            )
+            XCTAssertEqual(editor.textView.selectedRanges.count, 2)
+            paste("boat", asIs: asIs, in: editor)
+            XCTAssertEqual(editor.text, "boat one\n two\n")
+            XCTAssertEqual(editor.controller.documentState.engine.buffer.fullString(), editor.text)
+            XCTAssertEqual(editor.textView.undoManager?.undoActionName, asIs ? "Paste as Is" : "Paste")
+            editor.undo()
+            XCTAssertEqual(editor.text, before)
+        }
+    }
+
     func testTextWithoutAPlainVersionIsStillPasted() {
         let contents: [(NSPasteboard.PasteboardType, String, String)] = [
             (.rtf, "{\\rtf1 one\\par two}", "- one\n  two¦\n"),
