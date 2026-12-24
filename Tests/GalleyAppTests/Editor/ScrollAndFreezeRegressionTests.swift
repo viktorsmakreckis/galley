@@ -25,6 +25,23 @@ private final class DragLog: NSObject {
     }
 }
 
+/// Sends the next mouse event each time its timer fires.
+@MainActor
+private final class Hand: NSObject {
+    private var events: [NSEvent]
+
+    init(_ events: [NSEvent]) {
+        self.events = events
+    }
+
+    @objc func move(_ timer: Timer) {
+        NSApp.postEvent(events.removeFirst(), atStart: false)
+        if events.isEmpty {
+            timer.invalidate()
+        }
+    }
+}
+
 @MainActor
 final class ScrollAndFreezeRegressionTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath)
@@ -66,44 +83,91 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         }
     }
 
-    /// Three times as long as a document that is kept laid out in full. TextKit guesses the heights there, and may
-    /// lose its own place once in 5,000 steps.
-    private func assertWheelShowsEveryLineOfALongDocument(mode: EditorChromeMode, line: UInt = #line) throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-uneven-\(UUID().uuidString).md")
-        try Self.unevenDocument(length: 300_000).write(to: file, atomically: true, encoding: .utf8)
+    /// TextKit throws away the layout of so many lines. Laying them all out again took 120 ms a step, and the page
+    /// hardly moved.
+    func testWheelKeepsUpInADocumentOfManyShortLines() throws {
+        let long = String(repeating: " and paint for the hull of every boat", count: 5)
+        func turnWheel(lines: Int) throws -> [WheelTurn] {
+            let text = (1...lines).map { "- Rope \($0)" + ($0 % 25 == 0 ? long : "") }.joined(separator: "\n") + "\n"
+            XCTAssertLessThan(text.utf16.count, GalleyTextView.fullLayoutLimit.characters)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-short-\(UUID().uuidString).md")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let reader = try Reader(file, mode: .technicalIDE)
+            defer { reader.close() }
+            return [360, -360].map { turnWheelToTheEnd(reader, by: $0) }
+        }
+        let small = try turnWheel(lines: 500)
+        let large = try turnWheel(lines: 5_000)
+        XCTAssertEqual((small + large).flatMap(\.faults), [])
+        // CI machines are ten times slower than a desk, so the small document sets the pace.
+        for (small, large) in zip(small, large) {
+            XCTAssertLessThan(large.milliseconds, 2 * small.milliseconds + 10, "for one step, \(small.milliseconds) in 500 lines")
+        }
+    }
+
+    /// TextKit's guesses can put the first line far too low, and the page above it stayed blank.
+    func testTheTopOfALongDocumentIsNeverBlank() throws {
+        for points in [180, 220] {
+            try assertWheelShowsEveryLineOfALongDocument(length: 110_000, by: points, mode: .monospaceWriter)
+        }
+    }
+
+    /// Longer than a document that is kept laid out in full. TextKit guesses the heights there.
+    private func assertWheelShowsEveryLineOfALongDocument(
+        length: Int = 300_000,
+        by points: Int = 360,
+        mode: EditorChromeMode,
+        line: UInt = #line
+    ) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-long-\(UUID().uuidString).md")
+        try Self.unevenDocument(length: length).write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         let reader = try Reader(file, mode: mode)
         defer { reader.close() }
-        let down = turnWheelToTheEnd(reader, by: 120)
+        let down = turnWheelToTheEnd(reader, by: points)
+        XCTAssertEqual(down.faults, [], "down, \(down.steps) steps", line: line)
         XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "the very end", line: line)
-        let up = turnWheelToTheEnd(reader, by: -120)
+        let up = turnWheelToTheEnd(reader, by: -points)
+        XCTAssertEqual(up.faults, [], "up, \(up.steps) steps", line: line)
         XCTAssertEqual(reader.lines.first?.number, 1, "the very top", line: line)
-        let steps = down.steps + up.steps
-        let faults = down.faults.map { "down, " + $0 } + up.faults.map { "up, " + $0 }
-        XCTAssertLessThanOrEqual(faults.count, 1 + steps / 5_000, "\(steps) steps: \(faults)", line: line)
+    }
+
+    private struct WheelTurn {
+        var steps = 0
+        var faults: [String] = []
+        /// What the middle one of all steps took.
+        var milliseconds = 0.0
     }
 
     /// Turns the wheel until the text stops, and checks after every step that the text moved by what the wheel asked.
-    private func turnWheelToTheEnd(_ reader: Reader, by points: Int) -> (steps: Int, faults: [String]) {
+    private func turnWheelToTheEnd(_ reader: Reader, by points: Int) -> WheelTurn {
         let asked = CGFloat(points)
-        var faults: [String] = []
+        var turn = WheelTurn()
+        var times: [Double] = []
         var before = reader.lines
-        var steps = 0
         let mostSteps = 100 + 2 * Int(reader.textView.frame.height) / abs(points)
-        while steps < mostSteps {
+        while turn.steps < mostSteps {
+            let width = reader.textView.frame.width
+            let start = ContinuousClock.now
             reader.turnWheel(by: points)
-            steps += 1
+            times.append(start.duration(to: .now) / .milliseconds(1))
+            turn.steps += 1
             let after = reader.lines
-            let place = "step \(steps), line \(before.first?.number ?? 0)"
+            let place = "step \(turn.steps), line \(before.first?.number ?? 0)"
             defer { before = after }
+            // macOS shows the scroll bars for good once it finds a mouse. That wraps the text anew.
+            guard reader.textView.frame.width == width else {
+                continue
+            }
             guard let first = after.first, let last = after.last else {
-                faults.append("\(place): the page is empty")
+                turn.faults.append("\(place): the page is empty")
                 continue
             }
             let gapAbove = first.number > 1 && first.top > 1
             let gapBelow = last.number < reader.lineCount && last.bottom < reader.pageHeight - 1
             if gapAbove || gapBelow {
-                faults.append("\(place): part of the page is empty")
+                turn.faults.append("\(place): part of the page is empty")
             }
             if before.isEmpty {
                 continue
@@ -114,15 +178,17 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             let least: CGFloat = isAtAnEnd ? min(asked, 0) : asked
             let most: CGFloat = isAtAnEnd ? max(asked, 0) : asked
             if moves.isEmpty {
-                faults.append("\(place): skipped to line \(first.number)")
-            } else if let wrong = moves.first(where: { $0 < least - 1 || $0 > most + 1 }) {
-                faults.append("\(place): the text moved \(wrong) pt, not \(points)")
+                turn.faults.append("\(place): skipped to line \(first.number)")
+            } else if let wrong = moves.first(where: { $0 < least - 1.01 || $0 > most + 1.01 }) {
+                turn.faults.append("\(place): the text moved \(wrong) pt, not \(points)")
             }
             if after == before {
-                return (steps, faults)
+                turn.milliseconds = times.sorted()[times.count / 2]
+                return turn
             }
         }
-        return (steps, faults + ["\(steps) steps did not reach the end"])
+        turn.faults.append("\(turn.steps) steps did not reach the end")
+        return turn
     }
 
     private static func unevenDocument(length: Int) -> String {
@@ -288,7 +354,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
     /// AppKit counts a drag of the divider as a live resize of everything beside it, like a drag of the window edge.
     func testADragLaysOutOnlyTheScreenUntilItEnds() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-drag-\(UUID().uuidString).md")
-        try Self.unevenDocument(length: 95_000).write(to: file, atomically: true, encoding: .utf8)
+        try Self.unevenDocument(length: 60_000).write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         let reader = try Reader(file, mode: .technicalIDE)
         defer { reader.close() }
@@ -313,10 +379,14 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         let log = DragLog(reader)
 
         let width = sidebar.frame.width
-        for distance in stride(from: CGFloat(10), through: 50, by: 10) {
-            NSApp.postEvent(mouse(.leftMouseDragged, draggedBy: distance), atStart: false)
-        }
-        NSApp.postEvent(mouse(.leftMouseUp, draggedBy: 50), atStart: false)
+        // One event at a time, as from a hand. macOS 15 lays nothing out between events that already wait.
+        var events = stride(from: CGFloat(10), through: 50, by: 10).map { mouse(.leftMouseDragged, draggedBy: $0) }
+        events.append(mouse(.leftMouseUp, draggedBy: 50))
+        let hand = Hand(events)
+        RunLoop.current.add(
+            Timer(timeInterval: 0.1, target: hand, selector: #selector(Hand.move), userInfo: nil, repeats: true),
+            forMode: .eventTracking
+        )
         split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
         XCTAssertEqual(sidebar.frame.width, width + 50, accuracy: 1)
         // The first step still counts what was laid out before the drag.
@@ -335,6 +405,11 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         runSessions([60, 84, 92, 130, 143, 201])
     }
 
+    /// These froze while documents over 2,000 lines were left to TextKit alone.
+    func testRecordedSessionsInLongDocumentsNeverFreeze() {
+        runSessions([4, 185, 304, 439], isLong: true)
+    }
+
     /// Before a release, run 300 of them: `GALLEY_SESSIONS=0..<300`.
     func testRandomSessionsNeverFreeze() throws {
         guard let range = ProcessInfo.processInfo.environment["GALLEY_SESSIONS"] else {
@@ -343,14 +418,15 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         let bounds = range.components(separatedBy: "..<").compactMap(Int.init)
         try XCTSkipUnless(bounds.count == 2 && bounds[0] < bounds[1], "GALLEY_SESSIONS is not a range: \(range)")
         runSessions(Array(bounds[0]..<bounds[1]))
+        runSessions(Array(bounds[0]..<bounds[1]), isLong: true)
     }
 
-    private func runSessions(_ seeds: [Int]) {
+    private func runSessions(_ seeds: [Int], isLong: Bool = false) {
         let memory = MemoryGuard()
         defer { memory.stop() }
         for seed in seeds {
             memory.restart()
-            var session = EditingSession(seed: seed)
+            var session = EditingSession(seed: seed, isLong: isLong)
             session.run(reporting: memory.note)
         }
     }

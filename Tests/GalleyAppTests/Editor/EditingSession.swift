@@ -2,7 +2,8 @@ import AppKit
 import Darwin
 @testable import GalleyApp
 
-/// 150 random edits, undos, selections and scrolls in a made-up document of about 200 short paragraphs.
+/// 150 random edits, undos, selections and scrolls in a made-up document of about 200 short paragraphs. With
+/// `isLong` it has about 2,800 lines, more than are kept laid out.
 /// The seed decides all of it, so a session that freezes once freezes again.
 @MainActor
 struct EditingSession {
@@ -27,14 +28,14 @@ struct EditingSession {
     private var length: Int { editor.textView.galleyTextStorage.length }
     private var undoManager: UndoManager { editor.textView.undoManager! }
 
-    init(seed: Int) {
+    init(seed: Int, isLong: Bool = false) {
         self.seed = seed
         var random = SplitMix64(state: UInt64(seed))
         var text = "\n\n## Tide one\n\nBoats here."
         for _ in 0..<(25 + random.below(50)) {
             text += "\n\n" + Self.blocks[random.below(Self.blocks.count)]
         }
-        for index in 0..<(20 + random.below(25)) {
+        for index in 0..<(20 + random.below(25) + (isLong ? 300 : 0)) {
             text += "\n\n\n\n## Tide nr\(index).\n\nBoats here.\n\nRain at the coast."
         }
         self.random = random

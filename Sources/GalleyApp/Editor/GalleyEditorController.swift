@@ -1527,6 +1527,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.effectiveAppearance.performAsCurrentDrawingAppearance {
             textView.layOutShortDocument()
             layoutManager.textViewportLayoutController.layoutViewport()
+            layoutManager.rememberPage()
 
             let visibleRect = textView.visibleRect
             if visibleRect.height > 0 {
@@ -1719,6 +1720,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         changeInLength delta: Int
     ) {
         MainActor.assumeIsolated {
+            textView.galleyTextLayoutManager.hasChanged = true
             handleDidProcessEditing(
                 editedMask: editedMask,
                 editedRange: editedRange

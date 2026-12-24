@@ -96,7 +96,16 @@ final class Reader {
         return lines
     }
 
-    var laidOutLineCount: Int { editor.layoutManagerDelegate.activeLayoutFragmentCount }
+    /// Counts what TextKit holds now. macOS 15 keeps the objects of older layouts in memory for a while.
+    var laidOutLineCount: Int {
+        let layoutManager = textView.galleyTextLayoutManager
+        var count = 0
+        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: []) { fragment in
+            count += fragment.state == .layoutAvailable ? 1 : 0
+            return true
+        }
+        return count
+    }
 
     /// What each finished line of the whole document looks like, as pixels, also far from the screen.
     var pictures: [Int: Data] {
