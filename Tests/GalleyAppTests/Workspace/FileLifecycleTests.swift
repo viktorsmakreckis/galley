@@ -187,6 +187,26 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
+    func testSaveAsKeepsTheLineAtTheTopInBothWorkspaces() async throws {
+        let paragraphs = (1...300).map { "Paragraph \($0) " + String(repeating: "is long enough to wrap. ", count: $0 % 9 + 1) }
+        let desk = try makeDesk(["notes/a.md": paragraphs.joined(separator: "\n\n")])
+        let folder = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        let page = desk.editor.scrollView.contentView
+        page.scroll(to: NSPoint(x: 0, y: 5_000))
+        desk.editor.scrollView.reflectScrolledClipView(page)
+        let position = try XCTUnwrap(desk.editor.readingPosition)
+        XCTAssertGreaterThan(position.character, 1_000)
+
+        desk.saveTo = desk.url("elsewhere.md")
+        desk.press("S", [.command, .shift])
+        try await waitUntil { desk.controller.activeFileURL == desk.url("elsewhere.md") }
+        XCTAssertLessThanOrEqual(desk.editor.drift(from: position), 1)
+
+        desk.controller.window?.setContentSize(NSSize(width: 900, height: 760))
+        try desk.controller.selectWorkspace(id: folder.id)
+        XCTAssertLessThanOrEqual(desk.editor.drift(from: position), 1)
+    }
+
     func testSaveAsOverOtherFiles() async throws {
         let desk = try makeDesk(notes.merging(["other.md": "# Other\n"]) { $1 })
         try FileManager.default.createSymbolicLink(at: desk.url("notes/link.md"), withDestinationURL: desk.url("notes/b.md"))

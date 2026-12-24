@@ -32,6 +32,15 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         addSubview(bar)
     }
 
+    var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        guard let keepTextInPlace, documentView != nil, newSize != frame.size else {
+            return super.setFrameSize(newSize)
+        }
+        keepTextInPlace { super.setFrameSize(newSize) }
+    }
+
     public override func tile() {
         let offset = contentView.bounds.origin
         super.tile()

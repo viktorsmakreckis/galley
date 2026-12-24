@@ -107,8 +107,8 @@ public final class WorkspaceSession {
     public internal(set) var cursorCoordinates: CursorCoordinates
     public internal(set) var activeSymbolIndex: Int?
     public internal(set) var scratchDirty: Bool
-    public internal(set) var scrollSelectionState: WorkspaceScrollSelectionState
     public internal(set) var untitledOriginFolder: URL?
+    internal var placeBeforeUnload: WorkspaceScrollSelectionState?
 
     /// Files the user agreed to save to. Galley asks once when a link leads to one outside the folder.
     var agreedSavePlaces: Set<CanonicalFilePath> = []
@@ -133,8 +133,7 @@ public final class WorkspaceSession {
         wordCount: Int = 0,
         cursorCoordinates: CursorCoordinates = CursorCoordinates(line: 1, column: 1),
         activeSymbolIndex: Int? = nil,
-        scratchDirty: Bool = false,
-        scrollSelectionState: WorkspaceScrollSelectionState = WorkspaceScrollSelectionState()
+        scratchDirty: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -152,7 +151,6 @@ public final class WorkspaceSession {
         self.cursorCoordinates = cursorCoordinates
         self.activeSymbolIndex = activeSymbolIndex
         self.scratchDirty = scratchDirty
-        self.scrollSelectionState = scrollSelectionState
     }
 
     deinit {
@@ -378,18 +376,6 @@ public final class WorkspaceCoordinator {
         workspaces.first { $0.kind.canonicalRootPath == canonicalRootPath }
     }
 
-    public func captureActiveScrollAndSelection() {
-        guard let current = activeWorkspace,
-              case .warm(let stack) = current.residency
-        else {
-            return
-        }
-        current.scrollSelectionState = WorkspaceScrollSelectionState(
-            scrollY: stack.editorController.scrollView.contentView.bounds.origin.y,
-            selectionUTF16Range: stack.editorController.textView.selectedRange()
-        )
-    }
-
     /// A folder that is already open keeps the file it shows, whatever `initialFileURL` says. The
     /// caller has to ask about unsaved edits before it replaces that file.
     @discardableResult
@@ -398,7 +384,6 @@ public final class WorkspaceCoordinator {
         initialFileURL: URL? = nil,
         chromeMode: EditorChromeMode? = .technicalIDE,
         stageFrame: NSRect,
-        window: NSWindow?,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics, wasExisting: Bool) {
@@ -410,7 +395,6 @@ public final class WorkspaceCoordinator {
             let metrics = try selectWorkspace(
                 id: existing.id,
                 stageFrame: stageFrame,
-                window: window,
                 mountAndLayout: mountAndLayout
             )
             existing.worktreeSnapshot = snapshot
@@ -428,8 +412,6 @@ public final class WorkspaceCoordinator {
         let signpostState = signposts.beginInterval(.workspaceSwitch)
         let startInstant = ContinuousClock.now
         defer { signposts.endInterval(.workspaceSwitch, signpostState) }
-
-        captureActiveScrollAndSelection()
 
         let resolvedMode = chromeMode ?? .technicalIDE
         let (stack, evictedId, reusedShell) = acquireStackForNewWorkspace(
@@ -484,8 +466,7 @@ public final class WorkspaceCoordinator {
             wasWarmHit: false,
             evictedWorkspaceId: evictedId,
             reusedPooledShell: reusedShell,
-            durationMilliseconds: Self.milliseconds(since: startInstant),
-            scrollDeltaPoints: 0
+            durationMilliseconds: Self.milliseconds(since: startInstant)
         )
         lastSwitchMetrics = metrics
         return (session, metrics, false)
@@ -496,7 +477,6 @@ public final class WorkspaceCoordinator {
         at fileURL: URL,
         chromeMode: EditorChromeMode? = .monospaceWriter,
         stageFrame: NSRect,
-        window: NSWindow?,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics, wasExisting: Bool) {
@@ -507,7 +487,6 @@ public final class WorkspaceCoordinator {
             let metrics = try selectWorkspace(
                 id: existing.id,
                 stageFrame: stageFrame,
-                window: window,
                 mountAndLayout: mountAndLayout
             )
             if let chromeMode, existing.chromeMode != chromeMode {
@@ -523,8 +502,6 @@ public final class WorkspaceCoordinator {
         let signpostState = signposts.beginInterval(.workspaceSwitch)
         let startInstant = ContinuousClock.now
         defer { signposts.endInterval(.workspaceSwitch, signpostState) }
-
-        captureActiveScrollAndSelection()
 
         let resolvedMode = chromeMode ?? .monospaceWriter
         let (stack, evictedId, reusedShell) = acquireStackForNewWorkspace(
@@ -574,8 +551,7 @@ public final class WorkspaceCoordinator {
             wasWarmHit: false,
             evictedWorkspaceId: evictedId,
             reusedPooledShell: reusedShell,
-            durationMilliseconds: Self.milliseconds(since: startInstant),
-            scrollDeltaPoints: 0
+            durationMilliseconds: Self.milliseconds(since: startInstant)
         )
         lastSwitchMetrics = metrics
         return (session, metrics, false)
@@ -594,8 +570,6 @@ public final class WorkspaceCoordinator {
         let signpostState = signposts.beginInterval(.workspaceSwitch)
         let startInstant = ContinuousClock.now
         defer { signposts.endInterval(.workspaceSwitch, signpostState) }
-
-        captureActiveScrollAndSelection()
 
         let (stack, evictedId, reusedShell) = acquireStackForNewWorkspace(
             chromeMode: chromeMode,
@@ -626,8 +600,7 @@ public final class WorkspaceCoordinator {
             wasWarmHit: false,
             evictedWorkspaceId: evictedId,
             reusedPooledShell: reusedShell,
-            durationMilliseconds: Self.milliseconds(since: startInstant),
-            scrollDeltaPoints: 0
+            durationMilliseconds: Self.milliseconds(since: startInstant)
         )
         lastSwitchMetrics = metrics
         return (session, metrics)
@@ -646,7 +619,6 @@ public final class WorkspaceCoordinator {
     public func selectWorkspace(
         id: WorkspaceID,
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> WorkspaceSwitchMetrics {
         guard let target = workspace(for: id) else {
@@ -664,32 +636,17 @@ public final class WorkspaceCoordinator {
                 wasWarmHit: true,
                 evictedWorkspaceId: nil,
                 reusedPooledShell: false,
-                durationMilliseconds: Self.milliseconds(since: startInstant),
-                scrollDeltaPoints: 0
+                durationMilliseconds: Self.milliseconds(since: startInstant)
             )
             lastSwitchMetrics = metrics
             return metrics
         }
 
-        captureActiveScrollAndSelection()
-
         switch target.residency {
         case .warm(let stack):
             _ = warmCache.touch(id)
-            let expectedScrollY = target.scrollSelectionState.scrollY
             activeWorkspaceId = id
             mountAndLayout(target, stack)
-
-            let clipView = stack.editorController.scrollView.contentView
-            if abs(clipView.bounds.origin.y - expectedScrollY) > 0.01 {
-                _ = WorkspaceScrollRestorer.restore(
-                    editorController: stack.editorController,
-                    window: window,
-                    targetScrollY: expectedScrollY,
-                    selectionUTF16Range: nil
-                )
-            }
-            let scrollDelta = abs(clipView.bounds.origin.y - expectedScrollY)
             stack.lineNumberGutterView.needsDisplay = true
 
             let metrics = WorkspaceSwitchMetrics(
@@ -697,8 +654,7 @@ public final class WorkspaceCoordinator {
                 wasWarmHit: true,
                 evictedWorkspaceId: nil,
                 reusedPooledShell: false,
-                durationMilliseconds: Self.milliseconds(since: startInstant),
-                scrollDeltaPoints: scrollDelta
+                durationMilliseconds: Self.milliseconds(since: startInstant)
             )
             lastSwitchMetrics = metrics
             return metrics
@@ -737,21 +693,14 @@ public final class WorkspaceCoordinator {
             warmCache.insert(stack, for: id, isRehydration: true)
             activeWorkspaceId = id
 
-            mountAndLayout(target, stack)
-            let p5 = ContinuousClock.now
-
-            let restoredY = WorkspaceScrollRestorer.restore(
-                editorController: stack.editorController,
-                window: window,
-                targetScrollY: dehydratedState.scrollY,
-                selectionUTF16Range: dehydratedState.selectionUTF16Range
-            )
+            var p5 = p4
+            editorController.keepingText(at: dehydratedState.place.position) {
+                mountAndLayout(target, stack)
+                p5 = .now
+                editorController.setSelection(dehydratedState.place.selectionUTF16Range)
+            }
+            target.placeBeforeUnload = dehydratedState.place
             let p6 = ContinuousClock.now
-            let scrollDelta = abs(restoredY - dehydratedState.scrollY)
-            target.scrollSelectionState = WorkspaceScrollSelectionState(
-                scrollY: restoredY,
-                selectionUTF16Range: stack.editorController.textView.selectedRange()
-            )
             updateCursorMetadata(for: target, stack: stack)
             stack.lineNumberGutterView.needsDisplay = true
 
@@ -792,8 +741,7 @@ public final class WorkspaceCoordinator {
                 wasWarmHit: false,
                 evictedWorkspaceId: evictedId,
                 reusedPooledShell: true,
-                durationMilliseconds: Self.milliseconds(since: startInstant),
-                scrollDeltaPoints: scrollDelta
+                durationMilliseconds: Self.milliseconds(since: startInstant)
             )
             lastSwitchMetrics = metrics
             return metrics
@@ -811,9 +759,9 @@ public final class WorkspaceCoordinator {
                 undoController: WorkspaceUndoController()
             )
 
-            let resolvedTargetScrollY: CGFloat
+            let showsSavedFile: Bool
             do {
-                resolvedTargetScrollY = try hydrateFromPendingRestore(
+                showsSavedFile = try hydrateFromPendingRestore(
                     pendingState,
                     into: target,
                     stack: stack
@@ -841,17 +789,13 @@ public final class WorkspaceCoordinator {
 
             mountAndLayout(target, stack)
 
-            let restoredY = WorkspaceScrollRestorer.restore(
-                editorController: stack.editorController,
-                window: window,
-                targetScrollY: resolvedTargetScrollY,
-                selectionUTF16Range: nil
-            )
-            let scrollDelta = abs(restoredY - resolvedTargetScrollY)
-            target.scrollSelectionState = WorkspaceScrollSelectionState(
-                scrollY: restoredY,
-                selectionUTF16Range: stack.editorController.textView.selectedRange()
-            )
+            if showsSavedFile {
+                if let position = pendingState.position {
+                    editorController.restore(position)
+                } else if let offset = pendingState.persisted.activeFile?.verticalScrollOffset {
+                    editorController.restore(verticalScrollOffset: offset)
+                }
+            }
             updateCursorMetadata(for: target, stack: stack)
             stack.lineNumberGutterView.needsDisplay = true
 
@@ -860,8 +804,7 @@ public final class WorkspaceCoordinator {
                 wasWarmHit: false,
                 evictedWorkspaceId: evictedId,
                 reusedPooledShell: reusedShell,
-                durationMilliseconds: Self.milliseconds(since: startInstant),
-                scrollDeltaPoints: scrollDelta
+                durationMilliseconds: Self.milliseconds(since: startInstant)
             )
             lastSwitchMetrics = metrics
             return metrics
@@ -872,7 +815,6 @@ public final class WorkspaceCoordinator {
     public func selectWorkspace(
         atZeroBasedIndex index: Int,
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> WorkspaceSwitchMetrics {
         guard let target = workspace(atZeroBasedIndex: index) else {
@@ -881,7 +823,6 @@ public final class WorkspaceCoordinator {
         return try selectWorkspace(
             id: target.id,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout
         )
     }
@@ -889,7 +830,6 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func selectPreviousWorkspace(
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> WorkspaceSwitchMetrics? {
         guard workspaces.count >= 2 else {
@@ -900,7 +840,6 @@ public final class WorkspaceCoordinator {
         return try selectWorkspace(
             atZeroBasedIndex: previousIndex,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout
         )
     }
@@ -908,7 +847,6 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func selectNextWorkspace(
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> WorkspaceSwitchMetrics? {
         guard workspaces.count >= 2 else {
@@ -919,7 +857,6 @@ public final class WorkspaceCoordinator {
         return try selectWorkspace(
             atZeroBasedIndex: nextIndex,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout
         )
     }
@@ -928,7 +865,6 @@ public final class WorkspaceCoordinator {
     public func closeWorkspace(
         id: WorkspaceID,
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void,
         onEmptyWorkspaces: () -> Void
     ) throws -> WorkspaceSession? {
@@ -956,7 +892,6 @@ public final class WorkspaceCoordinator {
         _ = try selectWorkspace(
             id: nextWorkspace.id,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout
         )
         return closing
@@ -994,7 +929,6 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func closeActiveWorkspace(
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void,
         onEmptyWorkspaces: () -> Void
     ) throws -> WorkspaceSession? {
@@ -1004,7 +938,6 @@ public final class WorkspaceCoordinator {
         return try closeWorkspace(
             id: activeWorkspaceId,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout,
             onEmptyWorkspaces: onEmptyWorkspaces
         )
@@ -1024,31 +957,19 @@ public final class WorkspaceCoordinator {
             let persistedActiveFile: PersistedActiveFile?
             switch workspace.residency {
             case .warm(let stack):
-                if let fileURL = workspace.activeFileURL {
-                    let rawY: CGFloat
-                    if stack.editorController.scrollView.superview != nil {
-                        rawY = stack.editorController.scrollView.contentView.bounds.origin.y
-                    } else {
-                        rawY = workspace.scrollSelectionState.scrollY
-                    }
-                    let scrollY = max(0.0, Double(rawY.isFinite ? rawY : 0))
-                    persistedActiveFile = PersistedActiveFile(
-                        path: CanonicalFilePath(url: fileURL).path,
-                        verticalScrollOffset: scrollY
+                persistedActiveFile = workspace.activeFileURL.flatMap {
+                    PersistedActiveFile(
+                        path: CanonicalFilePath(url: $0).path,
+                        verticalScrollOffset: verticalScrollOffset(of: workspace, in: stack.editorController)
                     )
-                } else {
-                    persistedActiveFile = nil
                 }
 
             case .dehydrated(let state):
-                if let fileURL = workspace.activeFileURL {
-                    let scrollY = max(0.0, Double(state.scrollY.isFinite ? state.scrollY : 0))
-                    persistedActiveFile = PersistedActiveFile(
-                        path: CanonicalFilePath(url: fileURL).path,
-                        verticalScrollOffset: scrollY
+                persistedActiveFile = workspace.activeFileURL.flatMap {
+                    PersistedActiveFile(
+                        path: CanonicalFilePath(url: $0).path,
+                        verticalScrollOffset: state.place.verticalScrollOffset
                     )
-                } else {
-                    persistedActiveFile = nil
                 }
 
             case .pendingRestore(let pending):
@@ -1089,7 +1010,6 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func restoreSession(
         stageFrame: NSRect,
-        window: NSWindow?,
         mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
     ) throws -> SessionRestoreOutcome {
         let loadResult = sessionStore.load()
@@ -1121,11 +1041,6 @@ public final class WorkspaceCoordinator {
                 continue
             }
 
-            let targetScrollY = CGFloat(persisted.activeFile?.verticalScrollOffset ?? 0.0)
-            let pendingState = PendingSessionRestoreState(
-                persisted: persisted,
-                targetScrollY: targetScrollY
-            )
             let activeFileURL = persisted.activeFile.map { URL(fileURLWithPath: $0.path).standardizedFileURL }
             let fallbackTitle = activeFileURL?.lastPathComponent
                 ?? URL(fileURLWithPath: persisted.rootPath).lastPathComponent
@@ -1133,16 +1048,12 @@ public final class WorkspaceCoordinator {
             let session = WorkspaceSession(
                 id: persisted.id,
                 kind: kind,
-                residency: .pendingRestore(pendingState),
+                residency: .pendingRestore(PendingSessionRestoreState(persisted: persisted)),
                 activeFileURL: activeFileURL,
                 fallbackDocumentTitle: fallbackTitle,
                 chromeMode: kind.defaultChromeMode,
                 isSidebarOutlineVisible: true,
-                isFloatingOutlineVisible: false,
-                scrollSelectionState: WorkspaceScrollSelectionState(
-                    scrollY: targetScrollY,
-                    selectionUTF16Range: NSRange(location: 0, length: 0)
-                )
+                isFloatingOutlineVisible: false
             )
             workspaces.append(session)
         }
@@ -1169,7 +1080,6 @@ public final class WorkspaceCoordinator {
         _ = try selectWorkspace(
             id: desiredActiveId,
             stageFrame: stageFrame,
-            window: window,
             mountAndLayout: mountAndLayout
         )
 
@@ -1286,13 +1196,11 @@ public final class WorkspaceCoordinator {
 
         let editor = stack.editorController
         let engine = editor.documentState.engine
-        let scrollY: CGFloat
-        if editor.scrollView.superview != nil {
-            scrollY = editor.scrollView.contentView.bounds.origin.y
-        } else {
-            scrollY = session.scrollSelectionState.scrollY
-        }
-        let selection = editor.textView.selectedRange()
+        let place = WorkspaceScrollSelectionState(
+            position: editor.readingPosition,
+            selectionUTF16Range: editor.textView.selectedRange(),
+            verticalScrollOffset: verticalScrollOffset(of: session, in: editor)
+        )
 
         warmCache.shellPool.detachForDehydration(
             editorController: editor,
@@ -1309,26 +1217,31 @@ public final class WorkspaceCoordinator {
             wordCount: session.wordCount,
             bufferSyncState: editor.bufferSyncState,
             conflictBannerState: editor.conflictBannerState,
-            scrollY: scrollY,
-            selectionUTF16Range: selection,
+            place: place,
             chromeMode: session.chromeMode,
             scratchDirty: session.scratchDirty,
             undoController: stack.undoController,
             needsExternalReloadEvaluation: false
         )
 
-        session.scrollSelectionState = WorkspaceScrollSelectionState(
-            scrollY: scrollY,
-            selectionUTF16Range: selection
-        )
         session.residency = .dehydrated(dehydrated)
     }
 
+    /// TextKit guesses the text above taller each time an unloaded text comes back. A relaunch starts from the first
+    /// guess, so the session file keeps that offset until the reader moves.
+    func verticalScrollOffset(of session: WorkspaceSession, in editor: GalleyEditorController) -> CGFloat {
+        if let place = session.placeBeforeUnload, place.position == editor.readingPosition {
+            return place.verticalScrollOffset
+        }
+        return editor.verticalScrollOffset
+    }
+
+    /// Returns whether it opened the file that was on screen before, and not another one from the folder.
     private func hydrateFromPendingRestore(
         _ pending: PendingSessionRestoreState,
         into session: WorkspaceSession,
         stack: WarmWorkspaceStack
-    ) throws -> CGFloat {
+    ) throws -> Bool {
         switch session.kind {
         case .directory(let rootURL):
             let snapshot = try WorktreeWalker.walk(rootURL: rootURL)
@@ -1336,16 +1249,14 @@ public final class WorkspaceCoordinator {
             session.worktreeSnapshot = snapshot
             session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: canonicalRootURL)
 
-            var resolvedScrollY: CGFloat = 0
             if let persistedFile = pending.persisted.activeFile,
                FileManager.default.fileExists(atPath: persistedFile.path)
             {
                 let fileURL = URL(fileURLWithPath: persistedFile.path).standardizedFileURL
                 try loadFile(fileURL, into: session, stack: stack)
-                resolvedScrollY = pending.targetScrollY
+                return true
             } else if let fallbackURL = StartupTarget.selectInitialFile(in: snapshot) {
                 try loadFile(fallbackURL, into: session, stack: stack)
-                resolvedScrollY = 0
             } else {
                 session.activeFileURL = nil
                 session.activeRelativePath = nil
@@ -1354,19 +1265,18 @@ public final class WorkspaceCoordinator {
                 stack.editorController.loadDocument(text: "", stabilize: true)
                 stack.undoController.bind(to: stack.editorController, resetHistory: true)
                 refreshSessionMetadata(for: session, stack: stack)
-                resolvedScrollY = 0
             }
-            return resolvedScrollY
+            return false
 
         case .standaloneFile(let fileURL):
             try loadFile(fileURL, into: session, stack: stack)
-            return pending.targetScrollY
+            return true
 
         case .scratch:
             stack.editorController.loadDocument(text: "", stabilize: true)
             stack.undoController.bind(to: stack.editorController, resetHistory: true)
             refreshSessionMetadata(for: session, stack: stack)
-            return 0
+            return false
         }
     }
 
@@ -1389,7 +1299,6 @@ public final class WorkspaceCoordinator {
         } else {
             session.activeRelativePath = nil
         }
-        session.scrollSelectionState = WorkspaceScrollSelectionState()
 
         stack.undoController.bind(to: stack.editorController, resetHistory: true)
         refreshSessionMetadata(for: session, stack: stack)

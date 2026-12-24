@@ -1,0 +1,390 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+/// One line on screen. A long paragraph has several.
+private struct ScreenLine: CustomStringConvertible {
+    let start: Int
+    let end: Int
+    /// Below the top edge of the editor, which stays where it is when a bar opens.
+    let top: CGFloat
+
+    var description: String { "characters \(start) to \(end) at \(top) pt" }
+}
+
+private extension Reader {
+    var screenLines: [ScreenLine] {
+        let layoutManager = textView.galleyTextLayoutManager
+        let storage = textView.galleyContentStorage
+        guard let viewport = layoutManager.textViewportLayoutController.viewportRange else {
+            return []
+        }
+        let page = editor.scrollView.contentView
+        let above = textView.textContainerOrigin.y - page.bounds.minY + page.frame.minY
+        var lines: [ScreenLine] = []
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else {
+                return false
+            }
+            let start = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
+            for line in fragment.textLineFragments where fragment.state == .layoutAvailable {
+                let top = fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + above
+                if top < page.frame.maxY, top + line.typographicBounds.height > page.frame.minY {
+                    lines.append(ScreenLine(
+                        start: start + line.characterRange.location,
+                        end: start + NSMaxRange(line.characterRange),
+                        top: top
+                    ))
+                }
+            }
+            return true
+        }
+        return lines
+    }
+
+    /// The first line that starts on the page.
+    var topLine: ScreenLine? {
+        screenLines.first { $0.top >= editor.scrollView.contentView.frame.minY - 0.5 }
+    }
+
+    /// The last line of the text stands at the bottom of the page, above the room that the page leaves there.
+    var isAtTheEnd: Bool {
+        let page = editor.scrollView.contentView
+        guard let last = screenLines.last else {
+            return false
+        }
+        return last.end == textView.galleyTextStorage.length && page.frame.maxY - last.top < 80
+    }
+
+    func scroll(to share: CGFloat) {
+        let page = editor.scrollView.contentView
+        for _ in 0..<4 {
+            page.scroll(to: NSPoint(x: 0, y: ((textView.frame.height - page.bounds.height) * share).rounded()))
+            editor.scrollView.reflectScrolledClipView(page)
+            finishEvent()
+        }
+        // The wheel is how a person gets there, and it lets TextKit settle its guesses.
+        turnWheel(by: share == 0 ? 0 : 7)
+        turnWheel(by: 0)
+    }
+
+    func setWidth(_ width: CGFloat) {
+        window.setContentSize(NSSize(width: width, height: window.contentLayoutRect.height))
+        finishEvent()
+    }
+}
+
+@MainActor
+final class ReadingPositionTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-place-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    private static let spec = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/v1.1_SPEC.md")
+
+    /// Paragraphs of up to ten lines, in between short ones, tables, lists and code.
+    private static func wrappedDocument(length: Int) -> String {
+        var text = "# Harbour log\n"
+        var day = 0
+        while text.utf16.count < length {
+            day += 1
+            let wind = String(repeating: "The wind turned before noon and the crew of the *Gull* waited for the tide. ", count: 1 + day * 5 % 13)
+            let stores = String(repeating: "Rope, tar and lamp oil came ashore. ", count: 1 + day % 5)
+            let code = String(repeating: "hoist(sail, at: \(day))\n", count: 1 + day % 6)
+            text += """
+
+            ## Day \(day)
+
+            Day \(day) began **quiet**. \(wind)
+
+            - \(stores)
+            - Paint for \(day) hulls.
+
+            | Boat | Stores |
+            |---|---|
+            | Gull \(day) | \(stores) |
+
+            ```swift
+            \(code)```
+
+            """
+        }
+        return text
+    }
+
+    private func write(_ text: String, as name: String) throws -> URL {
+        let file = folder.appendingPathComponent(name)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    /// TextKit guesses the height of most of the last one.
+    private func documents() throws -> [URL] {
+        [
+            Self.spec,
+            try write(Self.wrappedDocument(length: 60_000), as: "wrapped.md"),
+            try write(Self.wrappedDocument(length: 260_000), as: "long.md")
+        ]
+    }
+
+    private func forEachPlace(
+        of files: [URL],
+        shares: [CGFloat] = [0, 0.13, 0.42, 0.71],
+        _ body: (Reader, _ place: String) throws -> Void
+    ) throws {
+        for file in files {
+            for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+                let reader = try Reader(file, mode: mode)
+                defer { reader.close() }
+                for share in shares {
+                    reader.scroll(to: share)
+                    try body(reader, "\(file.lastPathComponent), \(mode), at \(share)")
+                }
+            }
+        }
+    }
+
+    private func assertStays(
+        _ before: ScreenLine?,
+        in reader: Reader,
+        within tolerance: CGFloat = 1,
+        _ moment: String,
+        line: UInt = #line
+    ) {
+        guard let before else {
+            return XCTFail("\(moment): there was no line to keep", line: line)
+        }
+        let lines = reader.screenLines
+        guard let now = lines.first(where: { $0.start <= before.start && before.start < $0.end }) else {
+            let shown = lines.first.map(\.description) ?? "an empty page"
+            return XCTFail("\(moment): \(before) left the screen, which now starts with \(shown)", line: line)
+        }
+        XCTAssertEqual(now.top, before.top, accuracy: tolerance, "\(moment): \(before)", line: line)
+    }
+
+    // MARK: - Width
+
+    func testAnotherWindowWidthKeepsTheLineAtTheTop() throws {
+        try forEachPlace(of: documents()) { reader, place in
+            let before = reader.topLine
+            for width in [CGFloat(1_000), 860, 1_440, 1_280] {
+                reader.setWidth(width)
+                assertStays(before, in: reader, "\(place), \(width) wide")
+            }
+        }
+    }
+
+    /// AppKit counts a drag of the divider as a live resize of everything beside it, like a drag of the window edge.
+    func testDraggingTheDividerKeepsTheLineAtTheTop() throws {
+        for file in try documents() {
+            let reader = try Reader(file, mode: .technicalIDE)
+            defer { reader.close() }
+            for share in [CGFloat(0), 0.13, 0.42, 0.71] {
+                reader.scroll(to: share)
+                let before = reader.topLine
+                let place = "\(file.lastPathComponent), at \(share)"
+                let sidebar = reader.controller.chromeRootView.sidebarContainerView
+                let split = try XCTUnwrap(sidebar.superview as? NSSplitView)
+                let divider = split.convert(NSPoint(x: sidebar.frame.maxX, y: 200), to: nil)
+                let watcher = StageWatcher(reader) { [unowned reader] step in
+                    self.assertStays(before, in: reader, "\(place), step \(step)")
+                }
+                func mouse(_ type: NSEvent.EventType, draggedBy distance: CGFloat) -> NSEvent {
+                    NSEvent.mouseEvent(
+                        with: type,
+                        location: NSPoint(x: divider.x + distance, y: divider.y),
+                        modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: reader.window.windowNumber,
+                        context: nil,
+                        eventNumber: 0,
+                        clickCount: 1,
+                        pressure: 1
+                    )!
+                }
+                for distance in [CGFloat(30), 60, 90, 120, 80, 40, 1] {
+                    NSApp.postEvent(mouse(.leftMouseDragged, draggedBy: distance), atStart: false)
+                }
+                NSApp.postEvent(mouse(.leftMouseUp, draggedBy: 1), atStart: false)
+                split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
+                XCTAssertGreaterThanOrEqual(watcher.steps, 6, place)
+                watcher.stop()
+                reader.finishEvent()
+                assertStays(before, in: reader, "\(place), after the drag")
+            }
+        }
+    }
+
+    /// Text that gets shorter cannot leave its first line where it was. The page then ends with the text.
+    func testTheEndOfTheTextStaysOnThePage() throws {
+        try forEachPlace(of: documents(), shares: [1]) { reader, place in
+            let before = reader.topLine
+            XCTAssertTrue(reader.isAtTheEnd, place)
+            let changes: [(String, () -> Void)] = [
+                ("1440 wide", { reader.setWidth(1_440) }),
+                ("the other view mode", { reader.controller.toggleViewMode(nil) }),
+                ("narrower", { reader.setWidth(1_000) }),
+                ("the first view mode", { reader.controller.toggleViewMode(nil) })
+            ]
+            for (name, change) in changes {
+                change()
+                reader.finishEvent()
+                if !reader.isAtTheEnd {
+                    assertStays(before, in: reader, "\(place), \(name)")
+                }
+            }
+            reader.setWidth(1_280)
+            assertStays(before, in: reader, "\(place), as before")
+        }
+    }
+
+    // MARK: - View mode
+
+    func testTheOtherViewModeAndBackKeepTheLineAtTheTop() throws {
+        try forEachPlace(of: documents()) { reader, place in
+            let before = reader.topLine
+            for turn in ["there", "back"] {
+                reader.controller.toggleViewMode(nil)
+                reader.finishEvent()
+                assertStays(before, in: reader, "\(place), \(turn)")
+            }
+        }
+    }
+
+    // MARK: - Bars
+
+    func testTheFindBarCoversTextWithoutMovingIt() throws {
+        try forEachPlace(of: documents()) { reader, place in
+            let before = reader.screenLines.first { $0.top > 120 }
+            reader.editor.find.open()
+            reader.finishEvent()
+            assertStays(before, in: reader, "\(place), Find open")
+            reader.editor.find.open(showingReplace: true)
+            reader.finishEvent()
+            assertStays(before, in: reader, "\(place), Replace open")
+            reader.editor.find.close()
+            reader.finishEvent()
+            assertStays(before, in: reader, "\(place), Find closed")
+        }
+    }
+
+    /// AppKit arranges the scroll view again on many occasions, such as a switch to Dark.
+    func testArrangingTheOpenBarAgainLeavesTheTextAlone() throws {
+        try forEachPlace(of: [Self.spec], shares: [1]) { reader, place in
+            reader.editor.find.open(showingReplace: true)
+            reader.finishEvent()
+            let before = reader.topLine
+            reader.editor.scrollView.tile()
+            reader.finishEvent()
+            assertStays(before, in: reader, place)
+        }
+    }
+
+    func testTheConflictBannerCoversTextWithoutMovingIt() throws {
+        for file in try documents() {
+            for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+                let reader = try Reader(file, mode: mode)
+                defer { reader.close() }
+                reader.type("x")
+                for share in [CGFloat(0), 0.42, 0.71] {
+                    reader.scroll(to: share)
+                    let before = reader.screenLines.first { $0.top > 120 }
+                    let place = "\(file.lastPathComponent), \(mode), at \(share)"
+                    showConflict(in: reader, file: file)
+                    XCTAssertFalse(reader.editor.conflictBannerView.isHidden)
+                    assertStays(before, in: reader, "\(place), banner open")
+                    reader.editor.keepMyEdits()
+                    reader.finishEvent()
+                    XCTAssertTrue(reader.editor.conflictBannerView.isHidden)
+                    assertStays(before, in: reader, "\(place), banner closed")
+                }
+            }
+        }
+    }
+
+    private func showConflict(in reader: Reader, file: URL) {
+        let onDisk = FileIdentity.sha256(of: Data("# Other\n".utf8))
+        reader.editor.handleWatcherEvent(.documentReloaded(
+            url: file,
+            outcome: .conflictDetected(diskInode: 9, diskSHA256: onDisk, diskText: "# Other\n"),
+            state: .conflict(baseInode: 1, diskInode: 9, diskSHA256: onDisk)
+        ))
+        reader.finishEvent()
+    }
+
+    // MARK: - Workspaces
+
+    func testAnUnloadedWorkspaceComesBackAtTheSameLine() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        try forEachPlace(of: documents(), shares: [0, 0.42, 0.71]) { reader, place in
+            let before = reader.topLine
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            for other in others {
+                try reader.controller.openStandaloneFile(at: other)
+            }
+            XCTAssertTrue(workspace.isDehydrated)
+            _ = try reader.controller.selectWorkspace(id: workspace.id)
+            reader.finishEvent()
+            assertStays(before, in: reader, "\(place), after it was unloaded")
+        }
+    }
+
+    func testAWorkspaceKeepsItsLineWhileTheWindowChangesWithoutIt() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        try forEachPlace(of: documents(), shares: [0, 0.42]) { reader, place in
+            let before = reader.topLine
+            let width = reader.window.contentLayoutRect.width
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            for (count, moment) in [(1, "loaded"), (6, "unloaded")] {
+                for other in others.prefix(count) {
+                    try reader.controller.openStandaloneFile(at: other)
+                }
+                XCTAssertEqual(workspace.isDehydrated, count == 6)
+                reader.setWidth(width == 1_280 && count == 1 ? 900 : 1_280)
+                _ = try reader.controller.selectWorkspace(id: workspace.id)
+                reader.finishEvent()
+                assertStays(before, in: reader, "\(place), \(moment)")
+            }
+        }
+    }
+}
+
+/// Calls back each time the editor gets another width.
+@MainActor
+private final class StageWatcher: NSObject {
+    private let check: (Int) -> Void
+    private(set) var steps = 0
+
+    init(_ reader: Reader, check: @escaping (Int) -> Void) {
+        self.check = check
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(changed),
+            name: NSView.frameDidChangeNotification,
+            object: reader.controller.chromeRootView.editorStageView
+        )
+    }
+
+    func stop() {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func changed() {
+        steps += 1
+        // One step late, so that the last step has been drawn.
+        if steps > 1 {
+            check(steps - 1)
+        }
+    }
+}

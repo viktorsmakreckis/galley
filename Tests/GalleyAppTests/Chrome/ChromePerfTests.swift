@@ -77,11 +77,10 @@ final class ChromePerfTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         let editor = controller.editorController
         let textView = editor.textView
-        let clipView = editor.scrollView.contentView
         let initialSuperview = editor.scrollView.superview
-        let baselineScrollY = clipView.bounds.origin.y
+        let baselinePosition = editor.readingPosition
         let baselineSelection = textView.selectedRange()
-        XCTAssertGreaterThan(baselineScrollY, 10_000.0)
+        XCTAssertGreaterThan(editor.verticalScrollOffset, 10_000.0)
 
         let togglesPerTrial = 10
         var perToggleTotalMs: [Double] = []
@@ -125,8 +124,7 @@ final class ChromePerfTests: XCTestCase {
                 let totalMs = EditorBenchRunner.milliseconds(from: t0.duration(to: t2))
                 let flushMs = EditorBenchRunner.milliseconds(from: t1.duration(to: t2))
 
-                let observedScrollY = clipView.bounds.origin.y
-                let scrollDelta = abs(observedScrollY - baselineScrollY)
+                let scrollDelta = editor.drift(from: baselinePosition)
                 if isMeasured {
                     perToggleTotalMs.append(totalMs)
                     displayFlushMs.append(flushMs)
@@ -147,7 +145,7 @@ final class ChromePerfTests: XCTestCase {
                 if controller.layoutState.mode != expectedMode
                     || editor.documentState.chromeMode != expectedMode
                     || editor.scrollView.superview !== initialSuperview
-                    || scrollDelta > 0.001
+                    || scrollDelta > 1
                     || textView.selectedRange() != baselineSelection
                 {
                     errors += 1
@@ -156,10 +154,6 @@ final class ChromePerfTests: XCTestCase {
                 checksum = EditorBenchRunner.combineChecksum(
                     checksum,
                     with: UInt64(expectedMode == .technicalIDE ? 1 : 2)
-                )
-                checksum = EditorBenchRunner.combineChecksum(
-                    checksum,
-                    with: UInt64(observedScrollY.rounded())
                 )
             }
 
@@ -217,7 +211,7 @@ final class ChromePerfTests: XCTestCase {
         XCTAssertEqual(trialSummary.errorCount, 0)
         XCTAssertEqual(perToggleSummary.errorCount, 0)
         XCTAssertEqual(perToggleSummary.workItemCount, 50)
-        XCTAssertLessThanOrEqual(maxObservedScrollDelta, 0.001)
+        XCTAssertLessThanOrEqual(maxObservedScrollDelta, 1)
         XCTAssertEqual(diagnostics.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(diagnostics.unsupportedAttributeAddedCount, 0)
         XCTAssertTrue(textView.hasEmptyRenderingAttributes())

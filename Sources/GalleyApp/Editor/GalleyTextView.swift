@@ -20,6 +20,7 @@ public final class GalleyTextView: NSTextView {
     internal var onDidDrawFrame: (() -> Void)?
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
+    internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
@@ -491,16 +492,6 @@ public final class GalleyTextView: NSTextView {
         (galleyTextLayoutManager.usageBoundsForTextContainer.maxY + textContainerInset.height * 2).rounded(.up)
     }
 
-    /// The lowest offset with a full page of text. An offset from before a change can be lower, and nothing is there.
-    /// In a document that is not laid out in full, nobody knows the end of the text.
-    var lowestPageTop: CGFloat {
-        layOutShortDocument()
-        guard staysLaidOut, !inLiveResize, let scrollView = enclosingScrollView else {
-            return .greatestFiniteMagnitude
-        }
-        return max(0, heightOfText - scrollView.contentView.bounds.height)
-    }
-
     public override func layout() {
         layOutShortDocument()
         keepingPage { super.layout() }
@@ -640,10 +631,16 @@ public final class GalleyTextView: NSTextView {
         galleyTextLayoutManager.isInLiveResize = true
     }
 
+    /// AppKit scrolls here, to a line of its own choice. The text far from the screen gets the new width only now.
     public override func viewDidEndLiveResize() {
-        super.viewDidEndLiveResize()
-        galleyTextLayoutManager.isInLiveResize = false
-        needsLayout = true
+        func end() {
+            super.viewDidEndLiveResize()
+            galleyTextLayoutManager.isInLiveResize = false
+        }
+        guard let keepTextInPlace else {
+            return end()
+        }
+        keepTextInPlace(end)
     }
 
     public override func setFrameSize(_ newSize: NSSize) {

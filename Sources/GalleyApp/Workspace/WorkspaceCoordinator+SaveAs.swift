@@ -98,9 +98,11 @@ extension WorkspaceCoordinator {
         stack: WarmWorkspaceStack,
         rootURL: URL
     ) -> PendingSessionRestoreState {
-        let scrollY = max(0, stack.editorController.scrollView.contentView.bounds.origin.y)
         let activeFile = session.activeFileURL.flatMap {
-            PersistedActiveFile(path: CanonicalFilePath(url: $0).path, verticalScrollOffset: scrollY)
+            PersistedActiveFile(
+                path: CanonicalFilePath(url: $0).path,
+                verticalScrollOffset: verticalScrollOffset(of: session, in: stack.editorController)
+            )
         }
         return PendingSessionRestoreState(
             persisted: PersistedWorkspace(
@@ -108,7 +110,7 @@ extension WorkspaceCoordinator {
                 rootPath: CanonicalFilePath(url: rootURL).path,
                 activeFile: activeFile
             )!,
-            targetScrollY: scrollY
+            position: stack.editorController.readingPosition
         )
     }
 }

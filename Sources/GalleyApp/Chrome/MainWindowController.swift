@@ -800,7 +800,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 initialFileURL: initialFileURL,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
-                window: window,
                 reusableEmptyStack: placeholder
             ) { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
@@ -832,7 +831,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 at: fileURL,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
-                window: window,
                 reusableEmptyStack: placeholder
             ) { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
@@ -1015,8 +1013,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             id: id,
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1030,8 +1027,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             atZeroBasedIndex: index,
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1044,8 +1040,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectPreviousWorkspace(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1060,8 +1055,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectNextWorkspace(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1082,7 +1076,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let closed = try workspaceCoordinator.closeWorkspace(
             id: id,
             stageFrame: currentStageFrame,
-            window: window,
             mountAndLayout: { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
             },
@@ -1108,7 +1101,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     @discardableResult
     public func saveSession() throws -> SessionSnapshot {
         syncActiveSessionChromeState()
-        workspaceCoordinator.captureActiveScrollAndSelection()
         return try workspaceCoordinator.saveSession()
     }
 
@@ -1128,8 +1120,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
 
         let outcome = try workspaceCoordinator.restoreSession(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1156,39 +1147,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return
         }
 
-        let clipView = editorController.scrollView.contentView
-        let savedScrollY = clipView.bounds.origin.y
-        let savedSelection = editorController.textView.selectedRange()
         let savedFirstResponder = window?.firstResponder
 
-        let t0 = ContinuousClock.now
+        var t1 = ContinuousClock.now
+        var t2 = t1
+        let t0 = t1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         layoutState.mode = newMode
         activeWorkspace?.chromeMode = newMode
-        isUpdatingSplitViewProgrammatically = true
-        chromeRootView.applyLayout(state: layoutState)
-        isUpdatingSplitViewProgrammatically = false
-
-        if abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 {
-            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-            editorController.scrollView.reflectScrolledClipView(clipView)
-        }
-        let t1 = ContinuousClock.now
-
-        editorController.setChromeMode(newMode)
-        let t2 = ContinuousClock.now
-
-        restoreExactScrollYIfNeeded(savedScrollY)
-
-        let storageLength = editorController.textView.galleyTextStorage.length
-        let clampedLoc = min(max(0, savedSelection.location), storageLength)
-        let clampedLen = min(max(0, savedSelection.length), storageLength - clampedLoc)
-        let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
-        if editorController.textView.selectedRange() != clampedSelection {
-            editorController.setSelection(clampedSelection)
-            restoreExactScrollYIfNeeded(savedScrollY)
+        editorController.keepingTextInPlace {
+            isUpdatingSplitViewProgrammatically = true
+            chromeRootView.applyLayout(state: layoutState)
+            isUpdatingSplitViewProgrammatically = false
+            t1 = .now
+            editorController.setChromeMode(newMode)
+            t2 = .now
         }
         let t3 = ContinuousClock.now
 
@@ -2246,43 +2221,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return rawCount - 1
         }
         return max(1, rawCount)
-    }
-
-    private func restoreExactScrollYIfNeeded(_ savedScrollY: CGFloat) {
-        let savedScrollY = min(savedScrollY, editorController.textView.lowestPageTop)
-        let clipView = editorController.scrollView.contentView
-        guard abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 else {
-            return
-        }
-
-        let textView = editorController.textView
-        let requiredHeight = savedScrollY + clipView.bounds.height
-        if textView.frame.height < requiredHeight {
-            let layoutManager = textView.galleyTextLayoutManager
-            let origin = textView.textContainerOrigin
-            let targetRect = CGRect(
-                x: 0,
-                y: max(0, savedScrollY - origin.y),
-                width: max(textView.galleyTextContainer.size.width, 100),
-                height: max(clipView.bounds.height, 100)
-            )
-            layoutManager.ensureLayout(for: targetRect)
-            let usageHeight = layoutManager.usageBoundsForTextContainer.maxY
-                + textView.textContainerInset.height * 2
-            let targetDocHeight = max(requiredHeight, usageHeight)
-            if textView.frame.height < targetDocHeight {
-                textView.setFrameSize(NSSize(width: textView.frame.width, height: targetDocHeight))
-            }
-        }
-
-        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-        editorController.scrollView.reflectScrolledClipView(clipView)
-        editorController.layoutVisibleViewport()
-
-        if abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 {
-            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-            editorController.scrollView.reflectScrolledClipView(clipView)
-        }
     }
 
     private func relativePath(for fileURL: URL, under rootURL: URL) -> String? {
