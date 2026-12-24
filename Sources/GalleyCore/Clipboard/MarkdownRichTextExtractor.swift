@@ -665,17 +665,14 @@ enum MarkdownRichTextExtractor {
             var rows: [[[RichTextInline]]] = []
 
             let count = ts_node_named_child_count(node)
-            let delimiterRow = (0..<count).lazy
-                .map { ts_node_named_child(node, $0) }
-                .first { SyntaxNode.isType($0, "pipe_table_delimiter_row") }
-            guard let delimiterRow else {
+            let children = (0..<count).map { ts_node_named_child(node, $0) }
+            guard let delimiterRow = children.first(where: { SyntaxNode.isType($0, "pipe_table_delimiter_row") }) else {
                 return nil
             }
-            let columnCount = (0..<ts_node_named_child_count(delimiterRow)).count(where: {
+            let columnCount = (0..<ts_node_named_child_count(delimiterRow)).filter {
                 SyntaxNode.isType(ts_node_named_child(delimiterRow, $0), "pipe_table_delimiter_cell")
-            })
-            for idx in 0..<count {
-                let child = ts_node_named_child(node, idx)
+            }.count
+            for child in children {
                 let childStart = Int(ts_node_start_byte(child))
                 if childStart >= selection.upperBound.rawValue {
                     break
