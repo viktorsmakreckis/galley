@@ -2230,11 +2230,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editedRange: NSRange,
         changeInLength delta: Int
     ) {
-        if editedMask.contains(.editedCharacters) {
-            textView.endTypingStep()
+        guard editedMask.contains(.editedCharacters) else {
+            return
         }
-        guard editedMask.contains(.editedCharacters),
-              syncPhase != .replacingDocument,
+        textView.endTypingStep()
+        guard syncPhase != .replacingDocument,
               syncPhase != .refreshingAttributes
         else {
             return
