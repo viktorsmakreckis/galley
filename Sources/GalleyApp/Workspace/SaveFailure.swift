@@ -66,7 +66,9 @@ struct SaveFailure: LocalizedError, Equatable {
         case CoordinatedDocumentIOError.atomicWriteError(.linksInACircle):
             return .other("It is a link that leads back to itself")
         case CoordinatedDocumentIOError.atomicWriteError(.folderMissing(let path)):
-            return .other("The folder “\((path as NSString).abbreviatingWithTildeInPath)” doesn’t exist")
+            // The path can hold “..” from a link.
+            let folder = CanonicalFilePath(path: path).path as NSString
+            return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EISDIR, _)):
             return .other("There is already a folder with that name")
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),

@@ -97,8 +97,11 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
     }
 
     func testLinksThatLeadNowhereFailWithAReasonAndChangeNothing() async throws {
-        for (target, reason) in [("link.md", "leads back to itself"), ("../gone/real.md", "/gone” doesn’t exist")] {
+        for target in ["link.md", "../gone/real.md"] {
             let desk = try makeDesk(["real/real.md": "old\n"])
+            let reason = target == "link.md"
+                ? "It is a link that leads back to itself"
+                : "The folder “\(shownPath(desk, "gone"))” doesn’t exist"
             try link(desk, "notes/link.md", to: "../real/real.md")
             _ = try desk.controller.openStandaloneFile(at: desk.url("notes/link.md"))
             desk.type("new ")
@@ -108,7 +111,7 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
 
             let failure = try XCTUnwrap(desk.errors.first as? SaveFailure, target)
             XCTAssertEqual(desk.errors.count, 1, target)
-            XCTAssertTrue(failure.recoverySuggestion?.contains(reason) == true, "\(failure.recoverySuggestion ?? "")")
+            XCTAssertTrue(failure.recoverySuggestion?.hasPrefix(reason) == true, "\(failure.recoverySuggestion ?? "")")
             XCTAssertEqual(self.target(desk, "notes/link.md"), target)
             XCTAssertEqual(try names(in: desk, "notes"), ["link.md"])
             XCTAssertEqual(try desk.contents("real/real.md"), "old\n")
@@ -404,5 +407,31 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         XCTAssertTrue(session.linkedFileWatcherBox.isWatching(rootPath: file))
         desk.press("w")
         XCTAssertFalse(session.linkedFileWatcherBox.isWatching(rootPath: file))
+    }
+
+    func testOpeningAndClosingFiftyLinkedFilesLeavesNoFileOpen() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n"], watches: true)
+        for index in 0...50 {
+            try FileManager.default.createDirectory(at: desk.url("far"), withIntermediateDirectories: true)
+            try Data("real\n".utf8).write(to: desk.url("far/\(index).md"))
+            try link(desk, "notes/l\(index).md", to: "../far/\(index).md")
+        }
+        let session = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        let openAndClose: (Int) throws -> Void = { index in
+            try desk.controller.openFile(atRelativePath: "l\(index).md")
+            desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+            let file = CanonicalFilePath(url: desk.url("far/\(index).md"))
+            XCTAssertTrue(session.linkedFileWatcherBox.isWatching(rootPath: file))
+            try desk.controller.openFile(atRelativePath: "a.md")
+        }
+        // The first one opens what the app keeps for good.
+        try openAndClose(0)
+        let before = try FileSystemTestSupport.countOpenFileDescriptorsInDevFD()
+        for index in 1...50 {
+            try openAndClose(index)
+        }
+        try await waitUntil("files stay open") {
+            (try? FileSystemTestSupport.countOpenFileDescriptorsInDevFD()) ?? .max <= before
+        }
     }
 }

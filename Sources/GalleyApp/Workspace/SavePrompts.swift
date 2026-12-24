@@ -57,8 +57,7 @@ enum SavePrompts {
         }
         let alert = NSAlert()
         alert.messageText = "This is a link to \((question.realPath as NSString).abbreviatingWithTildeInPath). Save there?"
-        alert.informativeText = "“\(question.fileName)” leads to a file outside the open folder. "
-            + "Galley asks only once."
+        alert.informativeText = "“\(question.fileName)” leads out of the open folder. Galley asks this once."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { response in
