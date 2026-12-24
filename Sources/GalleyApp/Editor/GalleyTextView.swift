@@ -5,7 +5,7 @@ import GalleyCore
 public final class GalleyTextView: NSTextView {
     public let galleyTextStorage: NSTextStorage
     public let galleyContentStorage: NSTextContentStorage
-    public let galleyTextLayoutManager: NSTextLayoutManager
+    public let galleyTextLayoutManager: GalleyTextLayoutManager
     public let galleyTextContainer: NSTextContainer
 
     public private(set) var willSwitchToNSLayoutManagerCount: Int = 0
@@ -57,7 +57,7 @@ public final class GalleyTextView: NSTextView {
         }
         contentStorage.delegate = contentStorageDelegate
 
-        let textLayoutManager = NSTextLayoutManager()
+        let textLayoutManager = GalleyTextLayoutManager()
         textLayoutManager.delegate = layoutManagerDelegate
 
         let initialWidth = max(frameRect.width - GalleyEditorTheme.theme(for: documentState.chromeMode).leftGutterWidth * 2, 120)
@@ -453,6 +453,168 @@ public final class GalleyTextView: NSTextView {
         onDidDrawFrame?()
     }
 
+    /// Documents up to this size stay laid out in full. TextKit then never has to guess where a paragraph stands,
+    /// and its search for one cannot run forever. From about 2,040 lines on, TextKit throws away the layout of lines
+    /// off screen by itself, and laying them out again would take longer with every line.
+    nonisolated static let fullLayoutLimit = (characters: 100_000, lines: 2_000)
+
+    private var staysLaidOut: Bool {
+        galleyTextStorage.length <= Self.fullLayoutLimit.characters
+            && documentState.engine.bridge.lineCount <= Self.fullLayoutLimit.lines
+    }
+
+    func layOutShortDocument() {
+        guard staysLaidOut, !inLiveResize else {
+            return
+        }
+        galleyTextLayoutManager.layOutEverything()
+    }
+
+    public override func layout() {
+        layOutShortDocument()
+        keepingPage { super.layout() }
+        if !staysLaidOut, isBlank {
+            fillPage()
+        }
+        galleyTextLayoutManager.rememberPage()
+    }
+
+    /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
+    func keepingPage(during change: () -> Void) {
+        let line = staysLaidOut ? nil : firstLineOnPage()
+        change()
+        if let line {
+            keepOnPage(line)
+        }
+    }
+
+    private var isBlank: Bool {
+        guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
+            return true
+        }
+        let page = page
+        var isBlank = true
+        galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            isBlank = fragment.state != .layoutAvailable || frame.maxY <= page.lowerBound || frame.minY >= page.upperBound
+            return isBlank && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
+        }
+        return isBlank
+    }
+
+    /// After a jump the guesses can put the lines for this page somewhere else, or no line at all where the page is.
+    /// The page then goes to those lines, or to the line as far through the text as the page is through its height.
+    private func fillPage() {
+        let layoutManager = galleyTextLayoutManager
+        let part = min(max(0, pageTop / max(1, frame.height)), 1)
+        guard let place = layoutManager.textViewportLayoutController.viewportRange?.location
+            ?? layoutManager.location(layoutManager.documentRange.location, offsetBy: Int(part * CGFloat(galleyTextStorage.length)))
+        else {
+            return
+        }
+        layoutManager.ensureLayout(for: NSTextRange(location: place))
+        if let line = layoutManager.textLayoutFragment(for: place) {
+            keepOnPage((line.rangeInElement, 0))
+        }
+    }
+
+    private var pageTop: CGFloat {
+        visibleRect.minY - textContainerOrigin.y
+    }
+
+    private var page: Range<CGFloat> {
+        pageTop..<(pageTop + max(1, visibleRect.height))
+    }
+
+    /// The first line that was on the page before and still is, and how far below the top of the page it starts.
+    private func firstLineOnPage() -> (range: NSTextRange, y: CGFloat)? {
+        guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
+            return nil
+        }
+        let page = page
+        var first: NSTextLayoutFragment?
+        galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            if fragment.state == .layoutAvailable, fragment.layoutFragmentFrame.maxY <= page.lowerBound {
+                return fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
+            }
+            first = fragment
+            return false
+        }
+        if viewport.isEmpty {
+            // Right after a key it is only a place on the page, and the lines above it have to stay too.
+            galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [.reverse]) { fragment in
+                guard fragment.state == .layoutAvailable, fragment.layoutFragmentFrame.maxY > page.lowerBound else {
+                    return false
+                }
+                first = fragment
+                return true
+            }
+        }
+        // A line without layout was just edited, and it has to grow downwards.
+        guard let first, first.state == .layoutAvailable, first.layoutFragmentFrame.minY < page.upperBound else {
+            return nil
+        }
+        return (first.rangeInElement, first.layoutFragmentFrame.minY - page.lowerBound)
+    }
+
+    /// TextKit guesses the height of lines it has not laid out. When lines above the page turn out taller or shorter,
+    /// the text would jump under the reader, so the page moves along with it.
+    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat)) {
+        guard let scrollView = enclosingScrollView else {
+            return
+        }
+        let clipView = scrollView.contentView
+        // Every move shows a few more lines with wrong guesses. Four passes were the most seen.
+        for _ in 0..<10 {
+            galleyTextLayoutManager.ensureLayout(for: line.range)
+            guard let fragment = galleyTextLayoutManager.textLayoutFragment(for: line.range.location),
+                  fragment.state == .layoutAvailable
+            else {
+                return
+            }
+            let shift = fragment.layoutFragmentFrame.minY - pageTop - line.y
+            var page = clipView.constrainBoundsRect(clipView.bounds.offsetBy(dx: 0, dy: shift))
+            page = clipView.backingAlignedRect(page, options: .alignAllEdgesNearest)
+            if shift > 0.01, page.minY - clipView.bounds.minY <= 0.01 {
+                // The line may stand below the old end of the document. A layout pass finds the new one.
+                let height = frame.height
+                super.layout()
+                if frame.height > height {
+                    continue
+                }
+            }
+            // Without a shift the page stays as it is, also while it bounces past an end.
+            guard abs(shift) > 0.01, abs(page.minY - clipView.bounds.minY) > 0.01 else {
+                // macOS 15 sometimes builds the page from other lines, as if two lines stood in one place. And the
+                // guesses can put the first line so low that no line stands at the top of the page.
+                let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange
+                    ?? NSTextRange(location: galleyTextLayoutManager.documentRange.location)
+                guard !viewport.contains(line.range.location) else {
+                    return
+                }
+                let wrong = viewport.union(line.range)
+                galleyTextLayoutManager.invalidateLayout(for: wrong)
+                galleyTextLayoutManager.ensureLayout(for: wrong)
+                super.layout()
+                continue
+            }
+            clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: page.minY))
+            scrollView.reflectScrolledClipView(clipView)
+            super.layout()
+        }
+    }
+
+    public override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        galleyTextLayoutManager.isInLiveResize = true
+    }
+
+    public override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        galleyTextLayoutManager.isInLiveResize = false
+        needsLayout = true
+    }
+
     public override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         let currentWidth = galleyTextContainer.size.width
@@ -462,6 +624,7 @@ public final class GalleyTextView: NSTextView {
         documentState.tableContainerWidth = currentWidth
         if abs(currentWidth - lastNotifiedContainerWidth) >= 1.0 {
             lastNotifiedContainerWidth = currentWidth
+            galleyTextLayoutManager.hasChanged = true
             onContainerWidthDidChange?(currentWidth)
         }
     }
@@ -856,5 +1019,85 @@ public final class GalleyTextView: NSTextView {
         let loc = min(max(0, range.location), length)
         let end = min(max(loc, range.location + max(0, range.length)), length)
         return NSRange(location: loc, length: end - loc)
+    }
+}
+
+/// TextKit looks for the line at a position by guessing heights. After an edit its guesses can contradict the lines it
+/// has laid out, and then the search never ends and the app is frozen. In documents of up to 100,000 characters it gets
+/// the line instead, or a fresh layout without contradictions.
+public final class GalleyTextLayoutManager: NSTextLayoutManager {
+    /// The text or the width changed after everything was last laid out.
+    var hasChanged = true
+    /// Laying out everything for each step of a drag would be slow.
+    var isInLiveResize = false
+    private var lastPage: (any NSTextLocation)?
+
+    public override func ensureLayout(for bounds: CGRect) {
+        let length = offset(from: documentRange.location, to: documentRange.endLocation)
+        guard hasChanged, !isInLiveResize, length <= GalleyTextView.fullLayoutLimit.characters else {
+            super.ensureLayout(for: bounds)
+            return
+        }
+        if let line = laidOutLine(at: max(0, bounds.minY)) {
+            enumerateTextLayoutFragments(from: line, options: [.ensuresLayout]) { fragment in
+                fragment.layoutFragmentFrame.maxY < bounds.maxY
+            }
+        } else {
+            layOutEverything()
+            super.ensureLayout(for: bounds)
+        }
+    }
+
+    /// TextKit forgets its page as soon as it looks for a new one. Call this after a layout pass. In the middle of an
+    /// edit macOS 15 raises an exception.
+    func rememberPage() {
+        lastPage = textViewportLayoutController.viewportRange?.location
+    }
+
+    func layOutEverything() {
+        ensureLayout(for: documentRange)
+        guard hasChanged else {
+            return
+        }
+        hasChanged = false
+        if hasGaps {
+            invalidateLayout(for: documentRange)
+            ensureLayout(for: documentRange)
+        }
+    }
+
+    /// After an edit TextKit sometimes moves the lines below by far too much, and laying them out again does not bring
+    /// them back.
+    private var hasGaps: Bool {
+        var bottom: CGFloat = 0
+        var hasGaps = false
+        enumerateTextLayoutFragments(from: documentRange.location, options: []) { fragment in
+            hasGaps = abs(fragment.layoutFragmentFrame.minY - bottom) > 1
+            bottom = fragment.layoutFragmentFrame.maxY
+            return !hasGaps
+        }
+        return hasGaps
+    }
+
+    /// Goes up or down from the last page, which also lays out what was just edited there. A line further off is not
+    /// worth the walk.
+    private func laidOutLine(at y: CGFloat) -> (any NSTextLocation)? {
+        guard let lastPage, lastPage.compare(documentRange.endLocation) == .orderedAscending else {
+            return nil
+        }
+        var line: (any NSTextLocation)?
+        for options: NSTextLayoutFragment.EnumerationOptions in [[.ensuresLayout], [.ensuresLayout, .reverse]] where line == nil {
+            var linesLeft = 200
+            enumerateTextLayoutFragments(from: lastPage, options: options) { fragment in
+                let frame = fragment.layoutFragmentFrame
+                if frame.minY <= y, y < frame.maxY {
+                    line = fragment.rangeInElement.location
+                    return false
+                }
+                linesLeft -= 1
+                return linesLeft > 0 && options.contains(.reverse) == (frame.minY > y)
+            }
+        }
+        return line
     }
 }

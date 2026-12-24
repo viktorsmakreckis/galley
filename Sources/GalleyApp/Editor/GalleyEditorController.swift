@@ -148,7 +148,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private var openRequestGeneration: UInt64 = 0
 
     private var isUpdatingSelectionProgrammatically = false
-    private var isPruningOffscreenFragments = false
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -796,6 +795,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         isUpdatingSelectionProgrammatically = true
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         isUpdatingSelectionProgrammatically = false
+        // The caret was at the end of the new text for a moment, and AppKit laid out the empty last line in the
+        // style of typed text. It would get another height and indent after the next edit.
+        if let lastCharacter = makeTextRange(for: NSRange(location: max(0, storage.length - 1), length: 1)) {
+            textView.galleyTextLayoutManager.invalidateLayout(for: lastCharacter)
+        }
 
         syncPhase = .idle
 
@@ -1006,11 +1010,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func handleUndoPerformed() {
+        // An undo does not always end in `didChangeText`, and a frame with the old look could come first.
+        flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordUndo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
     }
 
     private func handleRedoPerformed() {
+        flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordRedo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
     }
@@ -1234,21 +1241,17 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let storage = textView.galleyTextStorage
         if storage.length > 0 {
-            let viewportUTF16 = documentState.currentPlan.viewportUTF16Range
-            let loc = min(viewportUTF16.lowerBound.rawValue, storage.length)
-            let len = min(viewportUTF16.length, storage.length - loc)
-            let previousPhase = syncPhase
-            syncPhase = .refreshingAttributes
-            storage.beginEditing()
-            if len > 0 {
-                storage.edited(.editedAttributes, range: NSRange(location: loc, length: len), changeInLength: 0)
-            }
-            storage.endEditing()
-            syncPhase = previousPhase
-
+            // Dropping the layout first makes the switch about 1 ms faster.
             textView.galleyTextLayoutManager.invalidateLayout(
                 for: textView.galleyContentStorage.documentRange
             )
+
+            let previousPhase = syncPhase
+            syncPhase = .refreshingAttributes
+            storage.beginEditing()
+            storage.edited(.editedAttributes, range: NSRange(location: 0, length: storage.length), changeInLength: 0)
+            storage.endEditing()
+            syncPhase = previousPhase
         }
 
         layoutVisibleViewport()
@@ -1526,7 +1529,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         flushPendingPostEditDirtyRanges()
         let layoutManager = textView.galleyTextLayoutManager
         textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            textView.layOutShortDocument()
             layoutManager.textViewportLayoutController.layoutViewport()
+            layoutManager.rememberPage()
 
             let visibleRect = textView.visibleRect
             if visibleRect.height > 0 {
@@ -1719,6 +1724,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         changeInLength delta: Int
     ) {
         MainActor.assumeIsolated {
+            textView.galleyTextLayoutManager.hasChanged = true
             handleDidProcessEditing(
                 editedMask: editedMask,
                 editedRange: editedRange
@@ -1879,32 +1885,33 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let savedSelection = textView.selectedRange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
 
-        let previousPhase = syncPhase
-        syncPhase = .refreshingAttributes
-        for dirty in coalesced {
-            storage.beginEditing()
-            storage.edited(.editedAttributes, range: dirty, changeInLength: 0)
-            storage.endEditing()
-        }
-        syncPhase = previousPhase
-
-        let layoutManager = textView.galleyTextLayoutManager
-        for dirty in coalesced {
-            if let textRange = makeTextRange(for: dirty) {
-                layoutManager.invalidateLayout(for: textRange)
+        textView.keepingPage {
+            let previousPhase = syncPhase
+            syncPhase = .refreshingAttributes
+            // The other way round, macOS 15 sometimes raises an exception, and no edit is styled after that.
+            for dirty in coalesced {
+                if let textRange = makeTextRange(for: dirty) {
+                    textView.galleyTextLayoutManager.invalidateLayout(for: textRange)
+                }
             }
-        }
+            for dirty in coalesced {
+                storage.beginEditing()
+                storage.edited(.editedAttributes, range: dirty, changeInLength: 0)
+                storage.endEditing()
+            }
+            syncPhase = previousPhase
 
-        let clampedLoc = min(max(0, savedSelection.location), storage.length)
-        let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
-        let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
-        if textView.selectedRange() != clampedSelection {
-            isUpdatingSelectionProgrammatically = true
-            textView.setSelectedRange(clampedSelection)
-            isUpdatingSelectionProgrammatically = false
-        }
+            let clampedLoc = min(max(0, savedSelection.location), storage.length)
+            let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
+            let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
+            if textView.selectedRange() != clampedSelection {
+                isUpdatingSelectionProgrammatically = true
+                textView.setSelectedRange(clampedSelection)
+                isUpdatingSelectionProgrammatically = false
+            }
 
-        restoreScrollY(savedScrollY)
+            restoreScrollY(savedScrollY)
+        }
         textView.setNeedsDisplay(textView.visibleRect)
     }
 
@@ -2014,35 +2021,37 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             totalLineFragmentCountIfLaidOut(in: dirty)
         }
 
-        let storage = textView.galleyTextStorage
-        let previousPhase = syncPhase
-        syncPhase = .refreshingAttributes
-        storage.beginEditing()
-        for dirty in dirtyRanges {
-            let loc = min(max(0, dirty.location), storage.length)
-            let len = min(max(0, dirty.length), storage.length - loc)
-            if len > 0 {
-                storage.edited(.editedAttributes, range: NSRange(location: loc, length: len), changeInLength: 0)
+        textView.keepingPage {
+            let storage = textView.galleyTextStorage
+            let previousPhase = syncPhase
+            syncPhase = .refreshingAttributes
+            storage.beginEditing()
+            for dirty in dirtyRanges {
+                let loc = min(max(0, dirty.location), storage.length)
+                let len = min(max(0, dirty.length), storage.length - loc)
+                if len > 0 {
+                    storage.edited(.editedAttributes, range: NSRange(location: loc, length: len), changeInLength: 0)
+                }
             }
-        }
-        storage.endEditing()
-        syncPhase = previousPhase
+            storage.endEditing()
+            syncPhase = previousPhase
 
-        var wrapCountUnchanged = true
-        for (index, dirty) in dirtyRanges.enumerated() {
-            if let textRange = makeTextRange(for: dirty) {
-                textView.galleyTextLayoutManager.ensureLayout(for: textRange)
+            var wrapCountUnchanged = true
+            for (index, dirty) in dirtyRanges.enumerated() {
+                if let textRange = makeTextRange(for: dirty) {
+                    textView.galleyTextLayoutManager.ensureLayout(for: textRange)
+                }
+                if let before = preWrapCounts[index],
+                   let after = totalLineFragmentCountIfLaidOut(in: dirty),
+                   before != after
+                {
+                    wrapCountUnchanged = false
+                }
             }
-            if let before = preWrapCounts[index],
-               let after = totalLineFragmentCountIfLaidOut(in: dirty),
-               before != after
-            {
-                wrapCountUnchanged = false
-            }
-        }
 
-        if wrapCountUnchanged {
-            restoreScrollY(savedScrollY)
+            if wrapCountUnchanged {
+                restoreScrollY(savedScrollY)
+            }
         }
 
         textView.setNeedsDisplay(textView.visibleRect)
@@ -2113,58 +2122,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         else {
             return
         }
-        let orderedHigh = max(startLine, endLine)
-        documentState.updateViewportLines(startLine...orderedHigh)
-        pruneOffscreenLayoutFragmentsIfNeeded(visibleStartLine: startLine, visibleEndLine: orderedHigh)
-    }
-
-    private func pruneOffscreenLayoutFragmentsIfNeeded(
-        visibleStartLine: DocumentLineIndex,
-        visibleEndLine: DocumentLineIndex
-    ) {
-        guard !isPruningOffscreenFragments, syncPhase == .idle else {
-            return
-        }
-        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
-        let lineHeight = max(1.0, theme.bodyParagraphStyle.minimumLineHeight)
-        let visibleLines = max(1, Int(ceil(scrollView.contentSize.height / lineHeight)))
-        let softBudget = max(48, 2 * visibleLines)
-        guard layoutManagerDelegate.activeLayoutFragmentCount > softBudget else {
-            return
-        }
-
-        let lineCount = documentState.engine.bridge.lineCount
-        guard lineCount > 0 else {
-            return
-        }
-        let keepLowRaw = max(0, visibleStartLine.rawValue - 6)
-        let keepHighRaw = min(lineCount - 1, visibleEndLine.rawValue + 6)
-        guard let keepLowIdx = DocumentLineIndex(exact: keepLowRaw),
-              let keepHighIdx = DocumentLineIndex(exact: keepHighRaw),
-              let keepLowRange = documentState.engine.bridge.lineUTF16Range(for: keepLowIdx),
-              let keepHighRange = documentState.engine.bridge.lineUTF16Range(for: keepHighIdx)
-        else {
-            return
-        }
-
-        let keepUTF16 = keepLowRange.lowerBound.rawValue...max(keepLowRange.lowerBound.rawValue, keepHighRange.upperBound.rawValue)
-        let offscreenRanges = layoutManagerDelegate.offscreenActiveRanges(
-            keepingUTF16Range: keepUTF16,
-            in: textView.galleyContentStorage
-        )
-        guard !offscreenRanges.isEmpty else {
-            return
-        }
-
-        isPruningOffscreenFragments = true
-        defer { isPruningOffscreenFragments = false }
-
-        let savedScrollY = scrollView.contentView.bounds.origin.y
-        let layoutManager = textView.galleyTextLayoutManager
-        for range in offscreenRanges {
-            layoutManager.invalidateLayout(for: range)
-        }
-        restoreScrollY(savedScrollY)
+        documentState.updateViewportLines(startLine...max(startLine, endLine))
     }
 
     private func totalLineFragmentCountIfLaidOut(in range: NSRange) -> Int? {
