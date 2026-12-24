@@ -96,7 +96,7 @@ cask "galley" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :sonoma
+  depends_on macos: :sequoia
 
   app "Galley.app"
   binary "#{appdir}/Galley.app/Contents/SharedSupport/galley"
