@@ -346,7 +346,7 @@ final class ReadingPositionTests: XCTestCase {
     /// The wider page ends with the text, so the line from before cannot be at the top. The reader then scrolls away, and
     /// at the end the scroll offset is the same again.
     func testComingBackToTheEndIsANewPlace() throws {
-        for distance in [1, 40, 1_200] {
+        for distance in [2, 40, 1_200] {
             try forEachPlace(of: documentsWithProse(), shares: [1]) { reader, place in
                 reader.setWidth(860)
                 reader.scroll(to: 1)
@@ -363,7 +363,7 @@ final class ReadingPositionTests: XCTestCase {
     }
 
     func testComingBackToTheTopIsANewPlace() throws {
-        for distance in [1, 40, 1_200] {
+        for distance in [2, 40, 1_200] {
             try forEachPlace(of: documentsWithProse(), shares: [0]) { reader, place in
                 reader.editor.find.open()
                 reader.finishEvent()
@@ -393,7 +393,7 @@ final class ReadingPositionTests: XCTestCase {
             reader.textView.textContainerInset = NSSize(width: inset.width, height: inset.height + 17)
             page.scroll(to: NSPoint(x: 0, y: page.bounds.minY + 17))
             XCTAssertEqual(reader.editor.readingPosition, before, "\(place), with the text")
-            page.scroll(to: NSPoint(x: 0, y: page.bounds.minY - 1))
+            page.scroll(to: NSPoint(x: 0, y: page.bounds.minY - 2))
             XCTAssertNotEqual(reader.editor.readingPosition, before, "\(place), without it")
         }
     }

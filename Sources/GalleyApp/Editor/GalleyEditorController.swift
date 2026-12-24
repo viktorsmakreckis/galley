@@ -2152,13 +2152,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let restored, !editorScrollView.isTiling else {
             return
         }
-        // TextKit corrects its guess of the text above by moving the offset and the text together, and AppKit rounds
-        // the offset when the view leaves the window. The line then stays within a pixel. A reader moves it further.
+        // TextKit corrects its guess of the text above by moving the offset and the text together, and AppKit moves the
+        // offset by up to a pixel when the view leaves the window and comes back. A reader moves the line further.
         let character = restored.position.character
-        let pixel = 1 / (textView.window?.backingScaleFactor ?? 2)
+        // Without a window AppKit rounds to whole points when the last screen was not Retina.
+        let pixel = 1 / (textView.window?.backingScaleFactor ?? 1)
         if let start = makeTextRange(for: NSRange(location: character, length: 0))?.location,
            let y = laidOutY(ofLineAt: start, character),
-           abs(y - restored.y) < pixel * 0.75
+           abs(y - restored.y) < pixel * 1.25
         {
             return
         }
