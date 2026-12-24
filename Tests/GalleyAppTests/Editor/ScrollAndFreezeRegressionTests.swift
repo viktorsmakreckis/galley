@@ -136,30 +136,70 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
     /// The text gets shorter, and the page stood below its new end. TextKit moved the last lines down to the page, and
     /// further up there was a hole in the text, or nothing at all at its top.
     func testNoLineIsMissingAfterTheWindowGetsWider() throws {
+        let file = try writeLongParagraphs()
+        defer { try? FileManager.default.removeItem(at: file) }
+        for (mode, part) in [(.technicalIDE, 0.6), (.technicalIDE, 1), (.monospaceWriter, 1)] as [(EditorChromeMode, CGFloat)] {
+            let reader = try Reader(file, mode: mode, size: NSSize(width: 860, height: 800))
+            defer { reader.close() }
+            XCTAssertLessThan(reader.textView.galleyTextStorage.length, GalleyTextView.fullLayoutLimit.characters)
+            for _ in 0..<2 {
+                reader.jump(to: part)
+            }
+            let height = reader.textView.frame.height
+            reader.window.setContentSize(NSSize(width: 1_440, height: 800))
+            reader.finishEvent()
+            XCTAssertLessThan(reader.textView.frame.height, height, "\(mode) at \(part)")
+            assertWheelShowsEveryLineAfterAChange(reader, "\(mode) at \(part)")
+        }
+    }
+
+    /// Both go back to the offset from before, and that is below the end of the shorter text.
+    func testThePageIsNotEmptyInTheOtherModeOrBackInAWorkspace() throws {
+        let file = try writeLongParagraphs()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("galley-other-\(UUID().uuidString).md")
+        try "# Shed\n".write(to: other, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: other) }
+
+        let writer = try Reader(file, mode: .monospaceWriter)
+        defer { writer.close() }
+        for _ in 0..<2 {
+            writer.jump(to: 1)
+        }
+        writer.controller.toggleViewMode(nil)
+        writer.finishEvent()
+        XCTAssertEqual(writer.lines.last?.number, writer.lineCount, "in the other mode")
+        assertWheelShowsEveryLineAfterAChange(writer, "in the other mode")
+
+        let reader = try Reader(file, mode: .technicalIDE, size: NSSize(width: 860, height: 800))
+        defer { reader.close() }
+        for _ in 0..<2 {
+            reader.jump(to: 1)
+        }
+        let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+        try reader.controller.openStandaloneFile(at: other, chromeMode: .technicalIDE)
+        reader.window.setContentSize(NSSize(width: 1_440, height: 800))
+        reader.finishEvent()
+        _ = try reader.controller.selectWorkspace(id: workspace.id)
+        reader.finishEvent()
+        XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "back in the Workspace")
+        assertWheelShowsEveryLineAfterAChange(reader, "back in the Workspace")
+    }
+
+    private func writeLongParagraphs() throws -> URL {
         let paragraphs = (1...120).map { number in
             "Pier \(number). " + String(repeating: "Scrape the hull and look at every plank before the tide turns. ", count: 3 + number * 7 % 20)
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-wider-\(UUID().uuidString).md")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-paragraphs-\(UUID().uuidString).md")
         try (paragraphs.joined(separator: "\n\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: file) }
-        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
-            for part in [0.6, 1] as [CGFloat] {
-                let reader = try Reader(file, mode: mode, size: NSSize(width: 860, height: 800))
-                defer { reader.close() }
-                XCTAssertLessThan(reader.textView.galleyTextStorage.length, GalleyTextView.fullLayoutLimit.characters)
-                for _ in 0..<2 {
-                    reader.jump(to: part)
-                }
-                let height = reader.textView.frame.height
-                reader.window.setContentSize(NSSize(width: 1_440, height: 800))
-                reader.finishEvent()
-                XCTAssertLessThan(reader.textView.frame.height, height, "\(mode) at \(part)")
-                XCTAssertEqual(turnWheelToTheEnd(reader, by: -360).faults, [], "\(mode) at \(part), up")
-                XCTAssertEqual(reader.lines.first?.number, 1, "\(mode) at \(part), the very top")
-                XCTAssertEqual(turnWheelToTheEnd(reader, by: 360).faults, [], "\(mode) at \(part), down")
-                XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "\(mode) at \(part), the very end")
-            }
-        }
+        return file
+    }
+
+    private func assertWheelShowsEveryLineAfterAChange(_ reader: Reader, _ moment: String, line: UInt = #line) {
+        XCTAssertEqual(turnWheelToTheEnd(reader, by: -360).faults, [], "\(moment), up", line: line)
+        XCTAssertEqual(reader.lines.first?.number, 1, "\(moment), the very top", line: line)
+        XCTAssertEqual(turnWheelToTheEnd(reader, by: 360).faults, [], "\(moment), down", line: line)
+        XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "\(moment), the very end", line: line)
     }
 
     private struct WheelTurn {

@@ -480,11 +480,25 @@ public final class GalleyTextView: NSTextView {
         guard let scrollView = enclosingScrollView else {
             return
         }
-        let end = galleyTextLayoutManager.usageBoundsForTextContainer.maxY + textContainerInset.height * 2
-        let height = max(end, scrollView.contentSize.height)
+        let height = max(heightOfText, scrollView.contentSize.height)
         if visibleRect.maxY > height {
             setFrameSize(NSSize(width: frame.width, height: height))
         }
+    }
+
+    /// AppKit rounds up too, but only to a pixel.
+    private var heightOfText: CGFloat {
+        (galleyTextLayoutManager.usageBoundsForTextContainer.maxY + textContainerInset.height * 2).rounded(.up)
+    }
+
+    /// The lowest offset with a full page of text. An offset from before a change can be lower, and nothing is there.
+    /// In a document that is not laid out in full, nobody knows the end of the text.
+    var lowestPageTop: CGFloat {
+        layOutShortDocument()
+        guard staysLaidOut, !inLiveResize, let scrollView = enclosingScrollView else {
+            return .greatestFiniteMagnitude
+        }
+        return max(0, heightOfText - scrollView.contentView.bounds.height)
     }
 
     public override func layout() {
