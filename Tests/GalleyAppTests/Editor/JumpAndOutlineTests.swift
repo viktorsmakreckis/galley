@@ -412,6 +412,27 @@ final class JumpAndOutlineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(plain.spaceBelowText), 24, accuracy: 1)
     }
 
+    private static func repositoryFile(_ path: String) -> URL {
+        releaseSpec.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path)
+    }
+
+    /// On the way to the last heading of these, TextKit first guesses it too low.
+    func testTheRoomIsNoLargerAfterAJumpFromFarAway() throws {
+        for path in ["CHANGELOG.md", "docs/v1.2/SPEC.md"] {
+            for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+                let reader = try open(Self.repositoryFile(path), mode)
+                let heading = reader.symbols.last!
+                reader.click(reader.symbols.count - 1)
+                reader.finishEvent()
+                assertHeight(of: heading, in: reader, "\(path), \(mode), after the click:")
+                for _ in 1...60 {
+                    reader.turnWheel(by: 40)
+                }
+                assertHeight(of: heading, in: reader, "\(path), \(mode), after the wheel:")
+            }
+        }
+    }
+
     // MARK: - The marked row
 
     private func assertTheMarkedRowFollowsTheText(in file: URL, _ mode: EditorChromeMode) throws {

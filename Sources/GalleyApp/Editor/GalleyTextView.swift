@@ -645,11 +645,30 @@ public final class GalleyTextView: NSTextView {
         keepTextInPlace(end)
     }
 
+    private var roomBelowText: CGFloat = 0
+
+    /// What AppKit asked for last.
+    internal var heightWithoutRoom: CGFloat {
+        frame.height - roomBelowText
+    }
+
+    /// Without a height, or with less than the text needs, there is no room.
+    internal func makeRoomBelowText(upTo height: CGFloat?) {
+        let text = heightWithoutRoom
+        let room = max(0, (height ?? 0) - text)
+        if room != roomBelowText {
+            roomBelowText = room
+            super.setFrameSize(NSSize(width: frame.width, height: text + room))
+        }
+    }
+
     /// AppKit asks for the height of the text. The room below it has to change in the same step. In a second one, the page
     /// would be too short in between, and that scrolls it.
     public override func setFrameSize(_ newSize: NSSize) {
-        let height = max(newSize.height, heightForLastHeading?(newSize.height) ?? 0)
-        super.setFrameSize(NSSize(width: newSize.width, height: height))
+        // With another width or a new layer, AppKit passes on the height that the view has.
+        let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
+        roomBelowText = max(0, (heightForLastHeading?(height) ?? 0) - height)
+        super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText))
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
             return

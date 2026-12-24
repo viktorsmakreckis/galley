@@ -1525,33 +1525,25 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private func nearestReachable(_ scrollY: CGFloat) -> CGFloat {
         if scrollY > scrollLimit {
-            makeRoomBelowText()
+            textView.makeRoomBelowText(upTo: heightForLastHeading())
         }
         return min(max(0, scrollY), scrollLimit)
     }
 
     // MARK: - Room below the text
 
-    private func makeRoomBelowText() {
-        if let height = heightForLastHeading(), height > textView.frame.height {
-            textView.setFrameSize(NSSize(width: textView.frame.width, height: height))
-        }
-    }
-
     /// Further away nobody can see the room, and to measure it would lay out text for nothing.
     private func isNearEnd(ofHeight height: CGFloat) -> Bool {
         scrollView.contentView.bounds.maxY + scrollView.bounds.height >= height
     }
 
+    /// Also takes room away. In the middle of a jump, the place of the last heading can be a guess that is far too low.
     private func updateRoomBelowText() {
-        if isNearEnd(ofHeight: textView.frame.height) {
-            makeRoomBelowText()
-        }
+        textView.makeRoomBelowText(upTo: isNearEnd(ofHeight: textView.heightWithoutRoom) ? heightForLastHeading() : nil)
     }
 
-    /// Lets the last heading reach the top of the page. `nil` when the text is high enough for that, or fits the page. A
-    /// bar covers a part of the page and changes nothing here, so that the text can stay where it is when the bar comes
-    /// and goes.
+    /// Lets the last heading reach the top of the page. `nil` when the text fits the page. A bar covers a part of the page
+    /// and changes nothing here, so that the text can stay where it is when the bar comes and goes.
     private func heightForLastHeading() -> CGFloat? {
         guard let lastHeading, let heading = makeTextRange(for: NSRange(location: lastHeading, length: 0)) else {
             return nil
@@ -1569,7 +1561,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             bottom = fragment.layoutFragmentFrame.maxY
             return bottom + margins < (top ?? 0) + page
         }
-        guard let top, bottom + margins < top + page, bottom + margins > page else {
+        guard let top, bottom + margins > page else {
             return nil
         }
         return (top + page).rounded(.up)
