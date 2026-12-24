@@ -1515,11 +1515,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard !isKeepingTextInPlace else {
             return change()
         }
+        // In one frame, or the screen could show other text in between.
+        CATransaction.begin()
         isKeepingTextInPlace = true
         change()
         scrollView.tile()
         isKeepingTextInPlace = false
         restore(position)
+        CATransaction.commit()
     }
 
     func reveal(_ range: NSRange) {
