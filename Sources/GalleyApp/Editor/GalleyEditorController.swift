@@ -405,7 +405,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
         documentIO.registerBuffer(
             url: url,
-            state: cleanState
+            state: cleanState,
+            contents: DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
         )
 
         currentFileURL = url
@@ -888,7 +889,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         documentIO.registerBuffer(
             url: fileURL,
-            state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
+            state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256),
+            contents: DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
         )
         reload(snapshot, isSilent: false)
         return snapshot

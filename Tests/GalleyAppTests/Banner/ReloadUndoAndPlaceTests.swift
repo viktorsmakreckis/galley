@@ -532,4 +532,125 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         desk.answers = [.discard]
         desk.controller.window?.close()
     }
+
+    // MARK: - Files that are being written
+
+    private let long = (1...200).map { "Line \($0) of the jūras log, with enough words to be cut in two.\n" }.joined()
+
+    private func watch(_ text: String) throws -> Desk {
+        let desk = try makeDesk(["notes/a.md": text, "notes/b.md": "# B\n"], watches: true)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        return desk
+    }
+
+    private func write(_ data: Data, to desk: Desk) throws {
+        try data.write(to: desk.url("notes/a.md"))
+    }
+
+    /// Everything that was on screen until `isDone`.
+    private func textsShown(on desk: Desk, until isDone: @escaping () -> Bool, during writing: () async throws -> Void) async throws -> Set<String> {
+        var texts: Set<String> = [desk.text]
+        let token = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification, object: desk.editor.textView.galleyTextStorage, queue: nil
+        ) { _ in MainActor.assumeIsolated { _ = texts.insert(desk.text) } }
+        defer { NotificationCenter.default.removeObserver(token) }
+        try await writing()
+        try await waitUntil("the finished file never showed") { isDone() }
+        return texts
+    }
+
+    func testAFileThatIsBeingWrittenIsNotShown() async throws {
+        let finished = Data((long + "The end.\n").utf8)
+        let cutInALetter = Data(long.utf8).firstRange(of: Data("ū".utf8))!.lowerBound + 1
+        for cut in [0, 4_096, cutInALetter] {
+            let desk = try watch(long)
+            let texts = try await textsShown(on: desk, until: { desk.text.hasSuffix("The end.\n") }) {
+                try write(finished.prefix(cut), to: desk)
+                try await Task.sleep(for: .milliseconds(180))
+                try write(finished, to: desk)
+            }
+            XCTAssertEqual(texts, [long, long + "The end.\n"], "cut at \(cut)")
+        }
+    }
+
+    func testAFileThatWasReallyEmptiedOrCutShows() async throws {
+        for text in ["", String(long.prefix(3_000))] {
+            let desk = try watch(long)
+            let start = ContinuousClock.now
+            try write(Data(text.utf8), to: desk)
+            try await waitUntil { desk.text == text }
+            XCTAssertLessThan(start.duration(to: .now), .milliseconds(500))
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+
+            undoManager(desk).undo()
+            XCTAssertEqual(desk.text, long)
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/a.md"), long)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
+    }
+
+    func testTheBannerWaitsForTheRestOfAFile() async throws {
+        let desk = try watch(long)
+        desk.type("mine ")
+        var shown: Set<String> = []
+        desk.editor.onSyncStateChange = { _ in shown.formUnion([desk.editor.conflictBannerState.details?.diskText].compactMap { $0 }) }
+        try write(Data(), to: desk)
+        try await Task.sleep(for: .milliseconds(150))
+        try write(Data(long.utf8).prefix(5_000), to: desk)
+        try await Task.sleep(for: .milliseconds(150))
+        try write(Data((long + "The end.\n").utf8), to: desk)
+        try await waitUntil { desk.editor.conflictBannerState.isVisible }
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(shown, [long + "The end.\n"])
+        XCTAssertEqual(desk.text, "mine " + long)
+    }
+
+    func testOnlyTheUnfinishedFileWaits() async throws {
+        let desk = try watch(long)
+        let start = ContinuousClock.now
+        try write(Data(("New first line\n" + long).utf8), to: desk)
+        try await waitUntil { desk.text.hasPrefix("New") }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(200))
+
+        try write(Data(), to: desk)
+        let click = ContinuousClock.now
+        _ = try await desk.editor.reloadFromDisk()
+        XCTAssertLessThan(click.duration(to: .now), .milliseconds(100))
+        XCTAssertEqual(desk.text, "", "a click never waits")
+    }
+
+    func testAFileThatIsDeletedOrClosedWhileItIsBeingWritten() async throws {
+        let desk = try watch(long)
+        try write(Data(), to: desk)
+        try await Task.sleep(for: .milliseconds(120))
+        try FileManager.default.removeItem(at: desk.url("notes/a.md"))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.text, long)
+
+        try write(Data(long.utf8), to: desk)
+        try await Task.sleep(for: .milliseconds(150))
+        try write(Data(), to: desk)
+        try await Task.sleep(for: .milliseconds(120))
+        try desk.controller.openFile(at: desk.url("notes/b.md"))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.text, "# B\n")
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    func testEveryWorkspaceWaitsForTheRestOfAFile() async throws {
+        let desk = try watch(long)
+        let editors = try [desk.editor, { _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md")); return desk.editor }()]
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        try write(Data(), to: desk)
+        for _ in 0..<18 {
+            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertEqual(editors.map(\.textView.galleyTextStorage.length), [long.utf16.count, long.utf16.count])
+        }
+        try write(Data("done\n".utf8), to: desk)
+        try await waitUntil { editors.allSatisfy { $0.textView.galleyTextStorage.string == "done\n" } }
+    }
 }

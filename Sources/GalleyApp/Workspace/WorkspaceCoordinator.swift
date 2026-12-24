@@ -1447,7 +1447,7 @@ public final class WorkspaceCoordinator {
                 return
             }
             Task { @MainActor in
-                let snapshot = try? await documentIO.load(url: fileURL, track: false)
+                let snapshot = try? await documentIO.loadFinishedFile(url: fileURL)
                 guard let stack = session.warmStack else {
                     catchUp(session)
                     return
