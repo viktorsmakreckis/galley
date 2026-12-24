@@ -273,6 +273,18 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertFalse(editor.textView.undoManager!.canUndo)
     }
 
+    func testADropInAFinishedTableRowLandsUnderThePointer() {
+        let editor = makeEditor("¦Intro\n\n| A | B |\n| --- | --- |\n| alpha | bravo |\n| charlie | delta |\n\nEnd\n")
+        write([.string: Data("new ".utf8)], to: editor.textView.pasteboard)
+        let row = editor.fragment(of: "| alpha")
+        XCTAssertTrue(row.isRenderedTableRow)
+        let word = editor.range("bravo")
+        let box = row.boxes(ofText: word.location..<NSMaxRange(word), at: row.layoutFragmentFrame.origin)[0]
+        let origin = editor.textView.textContainerOrigin
+        XCTAssertTrue(drop(at: NSPoint(x: box.minX + 0.5 + origin.x, y: box.midY + origin.y), in: editor))
+        XCTAssertTrue(editor.text.contains("| alpha | new bravo |\n| charlie"), editor.text)
+    }
+
     func testADroppedFileIsItsPath() {
         let editor = makeEditor("¦- one\n- two\n")
         write([.fileURL: Data("file:///tmp/a%20b.md".utf8)], to: editor.textView.pasteboard)
@@ -307,11 +319,15 @@ final class MarkdownEditingEditorTests: XCTestCase {
 
     /// Drops what is on the editor's own pasteboard. A real drag would wait for a mouse button.
     private func drop(on needle: String, in editor: EditorHarness) -> Bool {
+        drop(at: editor.center(of: needle), in: editor)
+    }
+
+    private func drop(at point: NSPoint, in editor: EditorHarness) -> Bool {
         let view = editor.textView
         let drag = Drag(
             draggingPasteboard: view.pasteboard,
             draggingDestinationWindow: editor.window,
-            draggingLocation: view.convert(editor.center(of: needle), to: nil)
+            draggingLocation: view.convert(point, to: nil)
         )
         guard !view.draggingEntered(drag).isEmpty, view.prepareForDragOperation(drag), view.performDragOperation(drag) else {
             view.draggingExited(drag)

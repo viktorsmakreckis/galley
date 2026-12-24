@@ -111,6 +111,10 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
         }
     }
 
+    func caretInFinishedRow(at point: CGPoint) -> Int? {
+        press(at: point)?.caret
+    }
+
     /// What a menu opened in a finished row is about: the selected text under the pointer, the word there, or a caret
     /// in the blank part of a cell. AppKit finds the text for a menu without asking this object.
     func rangeForMenu(at point: CGPoint, selected: [NSRange]) -> NSRange? {

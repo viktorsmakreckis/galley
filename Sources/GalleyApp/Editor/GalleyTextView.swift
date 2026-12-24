@@ -416,6 +416,11 @@ public final class GalleyTextView: NSTextView {
         pasteText(asIs: false, actionName: "Paste")
     }
 
+    /// AppKit takes every point of a finished table row for the end of its line, behind the last cell.
+    public override func characterIndexForInsertion(at point: NSPoint) -> Int {
+        selectionNavigation.caretInFinishedRow(at: containerPoint(for: point)) ?? super.characterIndexForInsertion(at: point)
+    }
+
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard !hasMarkedText() else {
             return false
