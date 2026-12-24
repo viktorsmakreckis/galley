@@ -18,6 +18,14 @@ extension GalleyTextView {
         onMarkdownEdit?(plan, "Typing")
     }
 
+    /// Ctrl+Return. AppKit would put U+2028 into the file, which no Markdown reader takes for a line break.
+    public override func insertLineBreak(_ sender: Any?) {
+        guard !commitMarkedText() else {
+            return
+        }
+        super.insertNewline(sender)
+    }
+
     public override func insertTab(_ sender: Any?) {
         guard !commitMarkedText() else {
             return
