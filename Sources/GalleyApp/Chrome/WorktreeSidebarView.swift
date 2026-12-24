@@ -390,7 +390,6 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
             toggleExpansion(of: item)
             return true
         }
-        setActiveFile(relativePath: relativePath)
         onSelectFile?(relativePath)
         return true
     }
@@ -478,6 +477,16 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         return cell
     }
 
+    /// A click opens the file, and only a file that is open gets the highlight.
+    public func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        switch NSApplication.shared.currentEvent?.type {
+        case .leftMouseDown, .leftMouseUp:
+            return false
+        default:
+            return true
+        }
+    }
+
     public func outlineViewItemDidExpand(_ notification: Notification) {
         if let item = notification.userInfo?["NSObject"] as? OutlineNodeItem {
             expandedDirectoryPaths.insert(item.node.relativePath)
@@ -509,16 +518,13 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         }
         if item.node.isDirectory {
             toggleExpansion(of: item)
-            isApplyingSelectionProgrammatically = true
-            selectActiveFileRow()
-            isApplyingSelectionProgrammatically = false
-            return
+        } else {
+            onSelectFile?(item.node.relativePath)
         }
-        let previousPath = activeRelativePath
-        activeRelativePath = item.node.relativePath
-        refreshRow(forRelativePath: previousPath)
-        refreshRow(forRelativePath: item.node.relativePath)
-        onSelectFile?(item.node.relativePath)
+        // The file may not have opened, or only opens after an answer about unsaved edits.
+        isApplyingSelectionProgrammatically = true
+        selectActiveFileRow()
+        isApplyingSelectionProgrammatically = false
     }
 
     private func toggleExpansion(of item: OutlineNodeItem) {
