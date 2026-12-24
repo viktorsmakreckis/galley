@@ -2200,6 +2200,21 @@ final class EditorTests: XCTestCase {
                 pressure: 1.0
             )
         )
+        let releaseEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: col2WindowPoint,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: hosted.window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 0
+            )
+        )
+        XCTAssertTrue(EditorHarness.waitUntilQueueKeepsPlace(of: releaseEvent))
+        NSApp.postEvent(releaseEvent, atStart: true)
         controller.textView.mouseDown(with: clickEvent)
         hosted.refreshLayout()
         let clickedCaret = controller.textView.selectedRange().location

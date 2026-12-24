@@ -30,8 +30,10 @@ public final class GalleyTextView: NSTextView {
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
 
     internal let documentState: EditorDocumentState
+    private let selectionNavigation: GalleySelectionNavigation
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
+    private var isFocused = false
     private var pressedTarget: PointerTarget?
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
@@ -72,6 +74,9 @@ public final class GalleyTextView: NSTextView {
         textContainer.lineFragmentPadding = 0
         textContainer.widthTracksTextView = true
         textLayoutManager.textContainer = textContainer
+        let selectionNavigation = GalleySelectionNavigation(layoutManager: textLayoutManager)
+        textLayoutManager.textSelectionNavigation = selectionNavigation
+        self.selectionNavigation = selectionNavigation
 
         contentStorage.addTextLayoutManager(textLayoutManager)
         contentStorage.primaryTextLayoutManager = textLayoutManager
@@ -144,18 +149,94 @@ public final class GalleyTextView: NSTextView {
         let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
         // Without a color nothing is drawn. AppKit turns a clear one gray while the text is not focused.
         selectedTextAttributes = showsSelectionAsMatch ? [:] : [.backgroundColor: theme.selectionBackgroundColor]
+        updateTableSelection()
+    }
+
+    /// AppKit paints the selection where TextKit thinks the text is. Finished table rows draw their own.
+    private func updateTableSelection() {
+        guard let layoutDelegate = galleyTextLayoutManager.delegate as? GalleyLayoutManagerDelegate else {
+            return
+        }
+        let range = selectedRange()
+        let color = isFocused && window?.isKeyWindow == true
+            ? GalleyEditorTheme.theme(for: documentState.chromeMode).selectionBackgroundColor
+            : NSColor.unemphasizedSelectedTextBackgroundColor
+        let new = range.length == 0 || showsSelectionAsMatch
+            ? nil
+            : TableSelection(range: range.lowerBound..<range.upperBound, color: color)
+        let old = layoutDelegate.tableSelection
+        guard new != old else {
+            return
+        }
+        layoutDelegate.tableSelection = new
+        for range in [old?.range, new?.range].compactMap({ $0 }) {
+            redrawFinishedRows(in: range)
+        }
+    }
+
+    /// Only what is on the page, because all of a long table can be selected.
+    private func redrawFinishedRows(in changed: Range<Int>) {
+        guard !documentState.currentPlan.pipeTables.isEmpty,
+              let page = galleyTextLayoutManager.textViewportLayoutController.viewportRange,
+              let start = galleyContentStorage.location(galleyContentStorage.documentRange.location, offsetBy: changed.lowerBound),
+              let end = galleyContentStorage.location(galleyContentStorage.documentRange.location, offsetBy: changed.upperBound),
+              start.compare(page.endLocation) != .orderedDescending, end.compare(page.location) != .orderedAscending
+        else {
+            return
+        }
+        var frames: [CGRect] = []
+        let first = start.compare(page.location) == .orderedAscending ? page.location : start
+        galleyTextLayoutManager.enumerateTextLayoutFragments(from: first, options: []) { fragment in
+            let isInRange = fragment.rangeInElement.location.compare(end) != .orderedDescending
+                && fragment.rangeInElement.location.compare(page.endLocation) == .orderedAscending
+            if isInRange, (fragment as? GalleyLayoutFragment)?.isRenderedTableRow == true {
+                frames.append(fragment.layoutFragmentFrame.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
+            }
+            return isInRange
+        }
+        redrawText { view in
+            guard view.subviews.isEmpty else {
+                return false
+            }
+            let frame = convert(view.bounds, from: view)
+            return frames.contains { $0.minY < frame.maxY - 0.5 && frame.minY < $0.maxY - 0.5 }
+        }
+    }
+
+    public override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        selectionNavigation.forgetColumn()
+        updateTableSelection()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        isFocused = super.becomeFirstResponder()
+        updateTableSelection()
+        return isFocused
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        isFocused = !super.resignFirstResponder()
+        updateTableSelection()
+        return !isFocused
     }
 
     /// Each paragraph draws into a view of its own, which only redraws when it is told to.
     func redrawVisibleText() {
+        redrawText { _ in true }
+        setNeedsDisplay(visibleRect)
+    }
+
+    private func redrawText(where isIncluded: (NSView) -> Bool) {
         func markNeedsDisplay(_ view: NSView) {
             for subview in view.subviews {
-                subview.needsDisplay = true
+                if isIncluded(subview) {
+                    subview.needsDisplay = true
+                }
                 markNeedsDisplay(subview)
             }
         }
         markNeedsDisplay(self)
-        setNeedsDisplay(visibleRect)
     }
 
     public func clearSelectionAnchor() {
@@ -449,6 +530,7 @@ public final class GalleyTextView: NSTextView {
 
     public override func didChangeText() {
         super.didChangeText()
+        selectionNavigation.forgetColumn()
         onDidChangeText?()
         clearTransientEditedRenderingAttribute()
     }
@@ -804,30 +886,50 @@ public final class GalleyTextView: NSTextView {
             window?.makeFirstResponder(self)
             return
         }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.clickCount == 1,
-           !modifiers.contains(.shift),
-           !modifiers.contains(.command)
-        {
-            let viewPoint = convert(event.locationInWindow, from: nil)
-            let origin = textContainerOrigin
-            let containerPoint = CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
-            if let fragment = galleyTextLayoutManager.textLayoutFragment(for: containerPoint) as? GalleyLayoutFragment,
-               let hitOffset = fragment.hitTestRenderedTableUTF16Offset(atContainerPoint: containerPoint)
-            {
-                if window?.firstResponder !== self {
-                    window?.makeFirstResponder(self)
-                }
-                let destination = NSRange(location: hitOffset, length: 0)
-                if let onAtomicSelectionChange {
-                    onAtomicSelectionChange(destination)
-                } else {
-                    setSelectedRange(destination)
-                }
-                return
-            }
+        let point = containerPoint(for: convert(event.locationInWindow, from: nil))
+        selectionNavigation.press(at: point, clickCount: event.clickCount)
+        if selectionNavigation.isPressOnFinishedRow {
+            // The row opens when the button is up. Before that, the caret would stand at the left edge of the row.
+            insertionPointColor = .clear
         }
+        documentState.isSelectingWithMouse = true
+        // Follows the pointer and returns when the button is up.
         super.mouseDown(with: event)
+        documentState.isSelectingWithMouse = false
+        onAtomicSelectionChange?(selectedRange())
+        insertionPointColor = GalleyEditorTheme.theme(for: documentState.chromeMode).insertionPointColor
+    }
+
+    public override func moveUp(_ sender: Any?) {
+        moveVertically { super.moveUp(sender) }
+    }
+
+    public override func moveDown(_ sender: Any?) {
+        moveVertically { super.moveDown(sender) }
+    }
+
+    public override func moveUpAndModifySelection(_ sender: Any?) {
+        moveVertically(extending: true) { super.moveUpAndModifySelection(sender) }
+    }
+
+    public override func moveDownAndModifySelection(_ sender: Any?) {
+        moveVertically(extending: true) { super.moveDownAndModifySelection(sender) }
+    }
+
+    private func moveVertically(extending: Bool = false, _ move: () -> Void) {
+        guard !hasMarkedText() else {
+            return move()
+        }
+        let selection = selectedRange()
+        if !extending {
+            selectionAnchor = nil
+        } else if selection.length == 0 {
+            selectionAnchor = selection.location
+        } else if selectionAnchor != selection.location, selectionAnchor != NSMaxRange(selection) {
+            // AppKit made this selection, and its affinity tells which end stays.
+            selectionAnchor = selectionAffinity == .upstream ? NSMaxRange(selection) : selection.location
+        }
+        selectionNavigation.moveVertically(fixedEnd: selectionAnchor, move)
     }
 
     public override func scrollPageUp(_ sender: Any?) {
@@ -1037,6 +1139,17 @@ public final class GalleyTextView: NSTextView {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateLinkCursor(modifiers: [])
+                self?.updateTableSelection()
+            }
+        }
+
+        let becomeKeyToken = center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateTableSelection()
             }
         }
 
@@ -1060,7 +1173,7 @@ public final class GalleyTextView: NSTextView {
             }
         }
 
-        notificationTokens = [resignKeyToken, switchToken, unsupportedToken]
+        notificationTokens = [resignKeyToken, becomeKeyToken, switchToken, unsupportedToken]
     }
 
     private func clearTransientEditedRenderingAttribute() {
@@ -1097,6 +1210,7 @@ public final class GalleyTextView: NSTextView {
     }
 
     private func performAtomicNavigation(direction: CursorStepDirection, extending: Bool) {
+        selectionNavigation.forgetColumn()
         let current = selectedRange()
         let activeAnchor: Int?
         if extending {

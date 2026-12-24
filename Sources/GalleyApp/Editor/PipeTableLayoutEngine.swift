@@ -126,6 +126,12 @@ struct PipeTableHit: Equatable {
     let characterOffset: Int?
 }
 
+/// The selected Markdown, and the color it has in finished rows.
+struct TableSelection: Equatable {
+    var range: Range<Int>
+    let color: NSColor
+}
+
 public enum PipeTableLayoutEngine {
     private static let cellLineSpacing: CGFloat = 5.0
 
@@ -177,6 +183,7 @@ public enum PipeTableLayoutEngine {
 
         for row in table.rows where row.kind != .delimiter {
             let isHeader = row.kind == .header
+            let isAltRow = (row.line.rawValue - firstBodyLineRaw) % 2 == 1
             var preparedCells: [PreparedCell] = []
             preparedCells.reserveCapacity(columnCount)
 
@@ -194,6 +201,9 @@ public enum PipeTableLayoutEngine {
                 let built = buildCellAttributedString(
                     contentRange: contentRange,
                     isHeader: isHeader,
+                    codeFill: isHeader
+                        ? theme.tableHeaderCodeBackgroundColor
+                        : isAltRow ? theme.tableAltRowCodeBackgroundColor : theme.tableCodeBackgroundColor,
                     paragraphStyle: paragraphStyles[colIndex],
                     hiddenSpans: hiddenSpans,
                     inlineSemantics: inlineSemantics,
@@ -478,8 +488,9 @@ public enum PipeTableLayoutEngine {
         return widths
     }
 
-    public static func drawRenderedRow(
+    static func drawRenderedRow(
         _ row: PipeTableRowRenderModel,
+        selection: TableSelection?,
         cardRect: CGRect,
         in context: CGContext,
         theme: GalleyEditorTheme
@@ -498,7 +509,103 @@ public enum PipeTableLayoutEngine {
             return
         }
 
-        drawInactiveDataRow(row, cardRect: cardRect, in: context, theme: theme)
+        drawInactiveDataRow(row, selection: selection, cardRect: cardRect, in: context, theme: theme)
+    }
+
+    /// The selection fills a finished row from top to bottom. Between two cells it runs over the line of the grid when
+    /// the `|` between them is selected.
+    static func selectionBoxes(
+        ofSource source: Range<Int>,
+        in row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> [CGRect] {
+        let cells = cells(of: row, cardRect: cardRect, theme: theme)
+        var boxes: [CGRect] = []
+        for (index, (cell, cellRect, textRect)) in cells.enumerated() {
+            let content = cell.sourceContentRange.lowerBound.rawValue..<cell.sourceContentRange.upperBound.rawValue
+            let previousEnd = index == 0
+                ? row.sourceRowRange.lowerBound.rawValue
+                : cells[index - 1].cell.sourceContentRange.upperBound.rawValue
+            let nextStart = index == cells.count - 1
+                ? row.sourceRowRange.upperBound.rawValue + 1
+                : cells[index + 1].cell.sourceContentRange.lowerBound.rawValue
+            guard source.lowerBound < nextStart, source.upperBound > previousEnd else {
+                continue
+            }
+            let startsBefore = source.lowerBound < content.lowerBound
+            let endsAfter = source.upperBound > content.upperBound
+            let length = cell.displayAttributedString.length
+            guard length > 0 else {
+                if startsBefore, endsAfter {
+                    boxes.append(cellRect)
+                }
+                continue
+            }
+            let offsets = cell.proseToSourceUTF16Offsets
+            let lower = min(length, offsets.partitioningIndex(where: { $0 >= source.lowerBound }))
+            let upper = min(length, offsets.partitioningIndex(where: { $0 >= source.upperBound }))
+            let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
+            var top = cellRect.minY
+            for (number, (line, origin)) in zip(lines, origins).enumerated() {
+                var descent: CGFloat = 0
+                let width = CTLineGetTypographicBounds(line, nil, &descent, nil)
+                let isLast = number == lines.count - 1
+                let bottom = isLast
+                    ? cellRect.maxY
+                    : textRect.minY + frameHeight - origin.y + descent + cellLineSpacing / 2
+                defer { top = bottom }
+                let text = CTLineGetStringRange(line)
+                let textEnd = text.location + text.length
+                let lineX = textRect.minX + origin.x
+                var spans = selectedSpans(of: line, from: lower, to: upper).map { ($0.lowerBound + lineX)...($0.upperBound + lineX) }
+                if number == 0 ? startsBefore : lower < text.location && upper > text.location {
+                    spans.append(cellRect.minX...max(cellRect.minX, lineX))
+                }
+                if isLast ? endsAfter : lower < textEnd && upper > textEnd {
+                    let lineEnd = min(cellRect.maxX, lineX + width - CTLineGetTrailingWhitespaceWidth(line))
+                    spans.append(lineEnd...cellRect.maxX)
+                }
+                for span in joined(spans) {
+                    boxes.append(CGRect(x: span.lowerBound, y: top, width: span.upperBound - span.lowerBound, height: bottom - top))
+                }
+            }
+        }
+        return boxes
+    }
+
+    /// Text that runs from right to left has its start at the right, so one selection can have more than one span.
+    private static func selectedSpans(of line: CTLine, from lower: Int, to upper: Int) -> [ClosedRange<CGFloat>] {
+        let runs = (CTLineGetGlyphRuns(line) as? [CTRun]) ?? []
+        return runs.compactMap { run in
+            let text = CTRunGetStringRange(run)
+            let textEnd = text.location + text.length
+            guard lower < upper, lower < textEnd, upper > text.location else {
+                return nil
+            }
+            var position = CGPoint.zero
+            CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
+            let left = position.x
+            let right = left + CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)
+            let isRightToLeft = CTRunGetStatus(run).contains(.rightToLeft)
+            let start = lower <= text.location
+                ? (isRightToLeft ? right : left)
+                : CTLineGetOffsetForStringIndex(line, lower, nil)
+            let end = upper >= textEnd
+                ? (isRightToLeft ? left : right)
+                : CTLineGetOffsetForStringIndex(line, upper, nil)
+            return min(start, end)...max(start, end)
+        }
+    }
+
+    private static func joined(_ spans: [ClosedRange<CGFloat>]) -> [ClosedRange<CGFloat>] {
+        spans.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { joined, span in
+            if let last = joined.last, span.lowerBound <= last.upperBound + 0.5 {
+                joined[joined.count - 1] = last.lowerBound...max(last.upperBound, span.upperBound)
+            } else {
+                joined.append(span)
+            }
+        }
     }
 
     static func boxes(
@@ -605,39 +712,13 @@ public enum PipeTableLayoutEngine {
             return PipeTableHit(nearestOffset: row.sourceRowRange.lowerBound.rawValue, characterOffset: nil)
         }
 
-        let cellCount = min(row.columnWidths.count, row.cells.count)
-        guard cellCount > 0 else {
+        guard let (cell, _, textRect) = cell(atX: point.x, of: row, cardRect: cardRect, theme: theme) else {
             return PipeTableHit(nearestOffset: row.sourceRowRange.lowerBound.rawValue, characterOffset: nil)
         }
-
-        let relX = point.x - cardRect.minX
-        var colIndex = cellCount - 1
-        var colStartX: CGFloat = 0
-        var cumulativeX: CGFloat = 0
-        for index in 0..<cellCount {
-            let nextX = cumulativeX + row.columnWidths[index]
-            if relX < nextX || index == cellCount - 1 {
-                colIndex = index
-                colStartX = cumulativeX
-                break
-            }
-            cumulativeX = nextX
-        }
-
-        let cell = row.cells[colIndex]
         if cell.displayAttributedString.length == 0 || cell.proseToSourceUTF16Offsets.isEmpty {
             return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
 
-        let padX = theme.tableCellHorizontalPadding
-        let insetY = row.textInset(in: theme)
-        let colWidth = row.columnWidths[colIndex]
-        let textRect = CGRect(
-            x: cardRect.minX + colStartX + padX,
-            y: cardRect.minY + insetY,
-            width: max(1, colWidth - 2 * padX),
-            height: max(1, cardRect.height - 2 * insetY)
-        )
         let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
         guard !lines.isEmpty else {
             return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
@@ -674,13 +755,7 @@ public enum PipeTableLayoutEngine {
             return PipeTableHit(nearestOffset: cell.sourceContentRange.lowerBound.rawValue, characterOffset: nil)
         }
 
-        var clampedIdx = min(max(0, rawIndex), cell.proseToSourceUTF16Offsets.count - 1)
-        if clampedIdx > 0 && clampedIdx < cell.displayAttributedString.length {
-            let unit = (cell.displayAttributedString.string as NSString).character(at: clampedIdx)
-            if unit >= 0xDC00 && unit <= 0xDFFF {
-                clampedIdx -= 1
-            }
-        }
+        let clampedIdx = startOfCharacter(at: rawIndex, in: cell)
         return PipeTableHit(
             nearestOffset: cell.proseToSourceUTF16Offsets[clampedIdx],
             characterOffset: isOnLine
@@ -688,6 +763,104 @@ public enum PipeTableLayoutEngine {
                     .map { cell.proseToSourceUTF16Offsets[$0] }
                 : nil
         )
+    }
+
+    private static func cell(
+        atX x: CGFloat,
+        of row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> (cell: PipeTableCellRenderModel, rect: CGRect, textRect: CGRect)? {
+        let cells = cells(of: row, cardRect: cardRect, theme: theme)
+        return cells.first { x < $0.rect.maxX } ?? cells.last
+    }
+
+    /// Without a glyph for all of it, Core Text also finds places inside a character that has several parts.
+    private static func startOfCharacter(at index: Int, in cell: PipeTableCellRenderModel) -> Int {
+        let text = cell.displayAttributedString.string as NSString
+        guard index < text.length else {
+            return text.length
+        }
+        return text.rangeOfComposedCharacterSequence(at: max(0, index)).location
+    }
+
+    /// Up and Down step through the lines that the text of a cell is wrapped into.
+    static func lineCount(
+        in row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        atX x: CGFloat,
+        theme: GalleyEditorTheme
+    ) -> Int {
+        guard let (cell, _, textRect) = cell(atX: x, of: row, cardRect: cardRect, theme: theme),
+              cell.displayAttributedString.length > 0
+        else {
+            return 1
+        }
+        return max(1, layOutText(cell.displayAttributedString, of: cell, in: textRect).lines.count)
+    }
+
+    /// Where the caret would be in the finished row. At the place where a line wraps, `isAtLineEnd` picks the line above.
+    static func place(
+        ofSource offset: Int,
+        isAtLineEnd: Bool,
+        in row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> (x: CGFloat, line: Int)? {
+        let cells = cells(of: row, cardRect: cardRect, theme: theme)
+        guard let (cell, _, textRect) = cells.first(where: { offset <= $0.cell.sourceContentRange.upperBound.rawValue }) ?? cells.last
+        else {
+            return nil
+        }
+        let index = min(
+            cell.displayAttributedString.length,
+            cell.proseToSourceUTF16Offsets.partitioningIndex(where: { $0 >= offset })
+        )
+        let (lines, origins, _) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
+        guard var number = lines.lastIndex(where: { CTLineGetStringRange($0).location <= index }) else {
+            return (textRect.minX, 0)
+        }
+        if isAtLineEnd, number > 0, CTLineGetStringRange(lines[number]).location == index {
+            number -= 1
+        }
+        return (textRect.minX + origins[number].x + CTLineGetOffsetForStringIndex(lines[number], index, nil), number)
+    }
+
+    /// The Markdown offset nearest to `x` on one of the lines of a cell, and if that is where the line wraps.
+    static func offset(
+        atX x: CGFloat,
+        line number: Int,
+        in row: PipeTableRowRenderModel,
+        cardRect: CGRect,
+        theme: GalleyEditorTheme
+    ) -> (offset: Int, isAtLineEnd: Bool) {
+        guard let (cell, _, textRect) = cell(atX: x, of: row, cardRect: cardRect, theme: theme) else {
+            return (row.sourceRowRange.lowerBound.rawValue, false)
+        }
+        let (lines, origins, _) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
+        guard cell.displayAttributedString.length > 0, lines.indices.contains(number) else {
+            return (cell.sourceContentRange.lowerBound.rawValue, false)
+        }
+        let found = CTLineGetStringIndexForPosition(
+            lines[number], CGPoint(x: x - textRect.minX - origins[number].x, y: 0)
+        )
+        let index = startOfCharacter(at: found, in: cell)
+        let text = CTLineGetStringRange(lines[number])
+        return (
+            cell.proseToSourceUTF16Offsets[index],
+            number < lines.count - 1 && index == text.location + text.length
+        )
+    }
+
+    /// The last selected character in the row may have hidden Markdown after it, such as `**`. The selection ends before that.
+    static func endOfText(before offset: Int, in row: PipeTableRowRenderModel) -> Int {
+        guard let cell = row.cells.first(where: {
+            $0.sourceContentRange.lowerBound.rawValue < offset && offset <= $0.sourceContentRange.upperBound.rawValue
+        }) else {
+            return offset
+        }
+        let index = cell.proseToSourceUTF16Offsets.partitioningIndex(where: { $0 >= offset })
+        return index == 0 ? offset : min(offset, cell.proseToSourceUTF16Offsets[index - 1] + 1)
     }
 
     /// `nearestBoundary` is a caret position, so past the middle of a glyph it names the next character.
@@ -735,6 +908,7 @@ public enum PipeTableLayoutEngine {
 
     private static func drawInactiveDataRow(
         _ row: PipeTableRowRenderModel,
+        selection: TableSelection?,
         cardRect: CGRect,
         in context: CGContext,
         theme: GalleyEditorTheme
@@ -758,6 +932,18 @@ public enum PipeTableLayoutEngine {
         context.setFillColor(fillColor.cgColor)
         context.addPath(fillPath)
         context.fillPath()
+
+        if let selection {
+            context.saveGState()
+            context.addPath(fillPath)
+            context.clip()
+            context.setFillColor(selection.color.cgColor)
+            context.fill(
+                selectionBoxes(ofSource: selection.range, in: row, cardRect: cardRect, theme: theme)
+                    .map(context.onWholePixels)
+            )
+            context.restoreGState()
+        }
 
         if row.hasRenderedRowAbove {
             let lineY = cardRect.minY + 0.5
@@ -1211,6 +1397,7 @@ public enum PipeTableLayoutEngine {
     private static func buildCellAttributedString(
         contentRange: UTF16Range,
         isHeader: Bool,
+        codeFill: NSColor,
         paragraphStyle: NSParagraphStyle,
         hiddenSpans: [UTF16Range],
         inlineSemantics: [SemanticSpan],
@@ -1353,7 +1540,7 @@ public enum PipeTableLayoutEngine {
                         [
                             .font: theme.tableInlineCodeFont,
                             .foregroundColor: theme.inlineCodeColor,
-                            GalleyTableAttributes.inlineCodeBackground: theme.tableCodeBackgroundColor
+                            GalleyTableAttributes.inlineCodeBackground: codeFill
                         ],
                         range: proseNSRange
                     )

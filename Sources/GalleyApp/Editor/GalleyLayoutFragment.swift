@@ -200,14 +200,56 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     }
 
     var isRenderedTableRow: Bool {
-        if case .pipeTable(let row) = decoration.blockSurface {
-            return !row.isActive
+        finishedRow != nil
+    }
+
+    private var finishedRow: PipeTableRowRenderModel? {
+        guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
+            return nil
         }
-        return false
+        return row
+    }
+
+    /// The `|---|` row, which a finished table shows as a line. Up and Down pass over it.
+    var isFoldedDelimiterRow: Bool {
+        finishedRow?.kind == .delimiter
+    }
+
+    /// How many lines the text of the cell at `x` has. All of these take places in the coordinates of the text container.
+    func finishedLineCount(atX x: CGFloat) -> Int? {
+        finishedRow.map {
+            PipeTableLayoutEngine.lineCount(in: $0, cardRect: cardRectInContainer(for: $0), atX: x, theme: decoration.theme)
+        }
+    }
+
+    func finishedPlace(ofOffset offset: Int, isAtLineEnd: Bool) -> (x: CGFloat, line: Int)? {
+        finishedRow.flatMap {
+            PipeTableLayoutEngine.place(
+                ofSource: offset - offsetShift, isAtLineEnd: isAtLineEnd, in: $0, cardRect: cardRectInContainer(for: $0),
+                theme: decoration.theme
+            )
+        }
+    }
+
+    func finishedOffset(atX x: CGFloat, line: Int) -> (offset: Int, isAtLineEnd: Bool)? {
+        finishedRow.map {
+            let found = PipeTableLayoutEngine.offset(
+                atX: x, line: line, in: $0, cardRect: cardRectInContainer(for: $0), theme: decoration.theme
+            )
+            return (found.offset + offsetShift, found.isAtLineEnd)
+        }
+    }
+
+    func endOfFinishedText(before offset: Int) -> Int {
+        finishedRow.map { PipeTableLayoutEngine.endOfText(before: offset - offsetShift, in: $0) + offsetShift } ?? offset
+    }
+
+    private func cardRectInContainer(for row: PipeTableRowRenderModel) -> CGRect {
+        pipeTableCardRect(for: row, at: layoutFragmentFrame.origin)
     }
 
     private func hitTestRenderedTable(atContainerPoint containerPoint: CGPoint) -> PipeTableHit? {
-        guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
+        guard let row = finishedRow else {
             return nil
         }
         let localPoint = CGPoint(
@@ -421,6 +463,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             let cardRect = pipeTableCardRect(for: row, at: renderingOrigin)
             PipeTableLayoutEngine.drawRenderedRow(
                 row,
+                selection: tableSelection,
                 cardRect: cardRect,
                 in: context,
                 theme: decoration.theme
@@ -476,6 +519,14 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 delegate.recordFragmentDraw()
             }
         }
+    }
+
+    private var tableSelection: TableSelection? {
+        guard let layoutDelegate, var selection = MainActor.assumeIsolated({ layoutDelegate.tableSelection }) else {
+            return nil
+        }
+        selection.range = selection.range.lowerBound - offsetShift..<selection.range.upperBound - offsetShift
+        return selection
     }
 
     private func drawMatchHighlights(at origin: CGPoint, in context: CGContext) {
@@ -1270,6 +1321,7 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
     public private(set) var drawnFragmentCount: Int = 0
     internal var onDidDrawFragment: (() -> Void)?
     var matchHighlights = MatchHighlights.none
+    var tableSelection: TableSelection?
 
     public init(documentState: EditorDocumentState) {
         self.documentState = documentState

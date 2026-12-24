@@ -73,7 +73,7 @@ extension GalleyTextView {
         return selection.length == 0 ? documentState.link(atUTF16Offset: selection.location - 1) : nil
     }
 
-    private func containerPoint(for viewPoint: NSPoint) -> CGPoint {
+    func containerPoint(for viewPoint: NSPoint) -> CGPoint {
         let origin = textContainerOrigin
         return CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
     }

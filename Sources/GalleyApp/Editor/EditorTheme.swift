@@ -106,8 +106,9 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let tableGridLineColor: NSColor
     public let tableActiveRowBackgroundColor: NSColor
     let tableActiveRowCodeBackgroundColor: NSColor
-    /// Opaque, because it lies on the opaque fills of finished rows.
     let tableCodeBackgroundColor: NSColor
+    let tableAltRowCodeBackgroundColor: NSColor
+    let tableHeaderCodeBackgroundColor: NSColor
     public let tableDelimiterColor: NSColor
     public let frontmatterBackgroundColor: NSColor
     public let frontmatterBorderColor: NSColor
@@ -250,9 +251,15 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.checkboxCheckmarkColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x0D1117)
         self.completedTaskTextColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x7D8590)
         self.thematicBreakColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x30363D)
-        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x161A22)
-        self.tableAltRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xF8FAFC, dark: 0x1B2029)
-        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F4F8, dark: 0x212734)
+        let rowFill: (light: UInt32, dark: UInt32) = (0xFFFFFF, 0x161A22)
+        let altRowFill: (light: UInt32, dark: UInt32) = (0xF8FAFC, 0x1B2029)
+        let headerFill: (light: UInt32, dark: UInt32) = (0xF1F4F8, 0x212734)
+        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: rowFill.light, dark: rowFill.dark)
+        self.tableAltRowBackgroundColor = ChromePalette.adaptiveColor(light: altRowFill.light, dark: altRowFill.dark)
+        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: headerFill.light, dark: headerFill.dark)
+        self.tableCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: rowFill)
+        self.tableAltRowCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: altRowFill)
+        self.tableHeaderCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: headerFill)
         self.tableBorderColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x303746)
         self.tableHeaderBorderColor = ChromePalette.adaptiveColor(light: 0xC4CDD8, dark: 0x3B4457)
         self.tableGridLineColor = ChromePalette.adaptiveColor(light: 0xE5E9F0, dark: 0x282F3C)
@@ -261,7 +268,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableActiveRowCodeBackgroundColor = ChromePalette.tint(
             light: codeFill.light, dark: codeFill.dark, on: activeRowFill
         )
-        self.tableCodeBackgroundColor = ChromePalette.adaptiveColor(light: codeFill.light, dark: codeFill.dark)
         self.tableDelimiterColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
         self.frontmatterBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1A1E26)
         self.frontmatterBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2C323E)
