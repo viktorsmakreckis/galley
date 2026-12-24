@@ -1010,11 +1010,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func handleUndoPerformed() {
+        // An undo does not always end in `didChangeText`, and a frame with the old look could come first.
+        flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordUndo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
     }
 
     private func handleRedoPerformed() {
+        flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordRedo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
     }
@@ -1883,19 +1886,18 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let previousPhase = syncPhase
         syncPhase = .refreshingAttributes
+        // The other way round, macOS 15 sometimes raises an exception, and no edit is styled after that.
+        for dirty in coalesced {
+            if let textRange = makeTextRange(for: dirty) {
+                textView.galleyTextLayoutManager.invalidateLayout(for: textRange)
+            }
+        }
         for dirty in coalesced {
             storage.beginEditing()
             storage.edited(.editedAttributes, range: dirty, changeInLength: 0)
             storage.endEditing()
         }
         syncPhase = previousPhase
-
-        let layoutManager = textView.galleyTextLayoutManager
-        for dirty in coalesced {
-            if let textRange = makeTextRange(for: dirty) {
-                layoutManager.invalidateLayout(for: textRange)
-            }
-        }
 
         let clampedLoc = min(max(0, savedSelection.location), storage.length)
         let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
