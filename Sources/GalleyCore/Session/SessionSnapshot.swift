@@ -54,35 +54,37 @@ public struct TextAnchor: Sendable, Equatable, Hashable, Codable {
 
     public init(at offset: Int, in text: NSString) {
         let offset = min(max(0, offset), text.length)
-        paragraph = text.paragraphRange(for: NSRange(location: offset, length: 0)).location
+        let lineBreak = text.range(of: "\n", options: [.backwards, .literal], range: NSRange(location: 0, length: offset))
+        paragraph = lineBreak.location == NSNotFound ? 0 : NSMaxRange(lineBreak)
         column = offset - paragraph
-        hash = Self.hash(of: text, from: paragraph)
+        hash = Self.hash(paragraph..<text.length, text.character(at:))
     }
 
     /// In the paragraph with the same text that is nearest to the old place. `nil` when there is none.
     public func find(in text: NSString) -> Int? {
-        if paragraph <= text.length,
-           text.paragraphRange(for: NSRange(location: paragraph, length: 0)).location == paragraph,
-           Self.hash(of: text, from: paragraph) == hash
+        let length = text.length
+        if paragraph <= length, paragraph == 0 || text.character(at: paragraph - 1) == Self.lineBreak,
+           Self.hash(paragraph..<length, text.character(at:)) == hash
         {
-            return min(offset, text.length)
+            return min(offset, length)
         }
-        var nearest: Int?
-        var start = 0
-        while start <= text.length {
-            if let nearest, abs(nearest - paragraph) <= start - paragraph {
-                break
+        var units = [UInt16](repeating: 0, count: length)
+        text.getCharacters(&units)
+        return units.withUnsafeBufferPointer { units in
+            var nearest: Int?
+            var start = 0
+            // Once one is found, those that are further down than it is away are no nearer.
+            while nearest.map({ abs($0 - paragraph) > start - paragraph }) ?? true {
+                if Self.hash(start..<length, { units[$0] }) == hash {
+                    nearest = start
+                }
+                guard let lineBreak = units[start...].firstIndex(of: Self.lineBreak) else {
+                    break
+                }
+                start = lineBreak + 1
             }
-            if Self.hash(of: text, from: start) == hash {
-                nearest = start
-            }
-            let end = NSMaxRange(text.paragraphRange(for: NSRange(location: start, length: 0)))
-            guard end > start else {
-                break
-            }
-            start = end
+            return nearest.map { min($0 + column, length) }
         }
-        return nearest.map { min($0 + column, text.length) }
     }
 
     /// The old place, as far as the text goes.
@@ -90,23 +92,24 @@ public struct TextAnchor: Sendable, Equatable, Hashable, Codable {
         min(offset, text.length)
     }
 
-    /// FNV-1a. An empty line or a code fence can be anywhere, so the hash goes on to the next paragraph with words.
-    private static func hash(of text: NSString, from start: Int) -> UInt64 {
+    private static let lineBreak: UInt16 = 0x0a
+
+    /// FNV-1a. An empty line or a code fence can be anywhere, so the hash goes on to the end of the next paragraph with
+    /// words.
+    private static func hash(_ range: Range<Int>, _ unit: (Int) -> UInt16) -> UInt64 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        var start = start
-        for _ in 0..<8 where start < text.length {
-            var end = 0
-            var contentsEnd = 0
-            text.getParagraphStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start, length: 0))
-            let paragraph = text.substring(with: NSRange(location: start, length: contentsEnd - start))
-            for byte in paragraph.utf8 {
-                hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
+        var paragraphs = 1
+        var hasWords = false
+        for index in range {
+            let unit = unit(index)
+            if unit == lineBreak {
+                if hasWords || paragraphs == 8 {
+                    break
+                }
+                paragraphs += 1
             }
-            if paragraph.contains(where: { $0.isLetter || $0.isNumber }) {
-                break
-            }
-            hash = (hash ^ 0x0a) &* 0x100_0000_01b3
-            start = end
+            hasWords = hasWords || Unicode.Scalar(unit).map { $0.properties.isAlphabetic || $0.properties.numericType != nil } ?? true
+            hash = (hash ^ UInt64(unit)) &* 0x100_0000_01b3
         }
         return hash
     }
