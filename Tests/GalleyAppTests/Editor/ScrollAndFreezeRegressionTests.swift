@@ -319,6 +319,30 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(columns.filter { $0.value.count > 1 }.keys.sorted(), [], "tables with crooked columns")
     }
 
+    /// The table reaches further than the lines around the screen, and one cell decides the width of its column.
+    func testAnEditInOneRowOfALongTableChangesEveryRow() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-table-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("table.md")
+        let around = (1...150).map { "Rope \($0)\n" }.joined(separator: "\n")
+        let rows = (1...120).map { "| Gull \($0) | Paint |" }.joined(separator: "\n")
+        let text = "\(around)\n| Boat | Work |\n|---|---|\n\(rows)\n\n\(around)"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        for row in [1, 120] {
+            let reader = try Reader(file, mode: .technicalIDE)
+            defer { reader.close() }
+            let cell = (text as NSString).range(of: "| Gull \(row) |")
+            reader.editor.setSelection(NSRange(location: NSMaxRange(cell) - 2, length: 0))
+            reader.textView.scrollRangeToVisible(cell)
+            reader.finishEvent()
+            for letter in ["s", " ", "a", "n", "d", " ", "t", "e", "r", "n", "s"] {
+                reader.type(letter)
+            }
+            try assertLooksFreshlyOpened(reader, "after typing in row \(row)", in: folder)
+        }
+    }
+
     func testTheCaretClosesTheLineItLeaves() {
         let editor = openEditor((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
         func marksShown(on needle: String) -> Bool {

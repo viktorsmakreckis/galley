@@ -43,7 +43,7 @@ public final class EditorDocumentState {
             guard chromeMode != oldValue else {
                 return
             }
-            invalidateAccessibilityCache()
+            dropWhatWasDerived()
             rebuildCurrentPlan()
         }
     }
@@ -69,7 +69,7 @@ public final class EditorDocumentState {
     }
 
     private var lastCachedTableContainerWidth: CGFloat = 640
-    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: PipeTableLayoutSnapshot] = [:]
+    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: (snapshot: PipeTableLayoutSnapshot, isWhole: Bool)] = [:]
     private var cachedFullAccessibilityProjection: StrippedProseProjection?
     private var cachedFullAccessibilitySelection: UTF16Range?
     private var cachedFullAccessibilityChromeMode: EditorChromeMode?
@@ -117,7 +117,7 @@ public final class EditorDocumentState {
             upper: Self.initialViewportLines,
             lineCount: engine.bridge.lineCount
         )
-        invalidateAccessibilityCache()
+        dropWhatWasDerived()
         rebuildCurrentPlan()
     }
 
@@ -219,7 +219,7 @@ public final class EditorDocumentState {
         // The plan moves along with the screen. It has to be back at the old caret to close what that caret opened.
         let oldPlan = oldSelection.map(plan(covering:)) ?? currentPlan
         activeSelection = clampedSelection
-        invalidateAccessibilityCache()
+        dropWhatWasDerived()
 
         if let sel = clampedSelection,
            (sel.lowerBound < viewportUTF16LowerBound || sel.upperBound > viewportUTF16UpperBound)
@@ -372,7 +372,7 @@ public final class EditorDocumentState {
             )
         }
 
-        invalidateAccessibilityCache()
+        dropWhatWasDerived()
         rebuildCurrentPlan()
         let newPlan = currentPlan
 
@@ -473,7 +473,10 @@ public final class EditorDocumentState {
                 }
             }
             for newTable in newPlan.pipeTables where !shiftedOldPipeTables.contains(newTable) {
-                if let clipped = clip(newTable.fullRange, to: newPlan.viewportUTF16Range) {
+                // One cell can change the column widths of every row.
+                if linesMeasuredTogether(newTable) != nil {
+                    extraDirtyRanges.append(newTable.fullRange)
+                } else if let clipped = clip(newTable.fullRange, to: newPlan.viewportUTF16Range) {
                     extraDirtyRanges.append(clipped)
                 }
             }
@@ -788,7 +791,7 @@ public final class EditorDocumentState {
             blockquoteDepth: clampedDepth
         )
         if let cached = pipeTableLayoutCache[key] {
-            return cached.rowsByLine[line]
+            return cached.snapshot.rowsByLine[line]
         }
         let whole = planOfWholeTable(table) ?? (table, plan)
         let snapshot = PipeTableLayoutEngine.buildSnapshot(
@@ -799,27 +802,35 @@ public final class EditorDocumentState {
             containerWidth: containerWidth,
             blockquoteDepth: clampedDepth
         )
-        pipeTableLayoutCache[key] = snapshot
+        pipeTableLayoutCache[key] = (snapshot, linesMeasuredTogether(table) != nil)
         return snapshot.rowsByLine[line]
     }
 
     /// The plan hides Markdown marks only in its own lines. A table that reaches past them would get other column
     /// widths than its rows further on, so it needs a plan of its own. Longer tables would make every key press slow.
     private func planOfWholeTable(_ table: PipeTableDescriptor) -> (table: PipeTableDescriptor, plan: ConcealmentPlan)? {
-        guard let first = engine.bridge.lineIndex(for: table.fullRange.lowerBound),
-              let last = table.fullRange.upperBound.advanced(by: -1).flatMap({ engine.bridge.lineIndex(for: $0) }),
-              first < viewportLineRange.lowerBound || last > viewportLineRange.upperBound,
-              last.rawValue - first.rawValue < Self.longestWholeTable
+        guard let lines = linesMeasuredTogether(table),
+              lines.lowerBound < viewportLineRange.lowerBound || lines.upperBound > viewportLineRange.upperBound
         else {
             return nil
         }
         let plan = ConcealmentPlan.build(
             engine: engine,
-            lineRange: first...last,
+            lineRange: lines,
             selection: activeSelection,
             chromeMode: chromeMode
         )
         return plan.pipeTables.first { $0.fullRange == table.fullRange }.map { ($0, plan) }
+    }
+
+    private func linesMeasuredTogether(_ table: PipeTableDescriptor) -> ClosedRange<DocumentLineIndex>? {
+        guard let first = engine.bridge.lineIndex(for: table.fullRange.lowerBound),
+              let last = table.fullRange.upperBound.advanced(by: -1).flatMap({ engine.bridge.lineIndex(for: $0) }),
+              last.rawValue - first.rawValue < Self.longestWholeTable
+        else {
+            return nil
+        }
+        return first...last
     }
 
     private func resolveBlockSurface(
@@ -989,14 +1000,17 @@ public final class EditorDocumentState {
         currentPlan.viewportUTF16Range.upperBound
     }
 
-    private func invalidateAccessibilityCache() {
+    /// Call this when the text, the caret or the mode has changed.
+    private func dropWhatWasDerived() {
+        pipeTableLayoutCache.removeAll(keepingCapacity: true)
         cachedFullAccessibilityProjection = nil
         cachedFullAccessibilitySelection = nil
         cachedFullAccessibilityChromeMode = nil
     }
 
     private func rebuildCurrentPlan() {
-        pipeTableLayoutCache.removeAll(keepingCapacity: true)
+        // A table measured as a whole stays the same when only the lines of the plan change.
+        pipeTableLayoutCache = pipeTableLayoutCache.filter(\.value.isWhole)
         currentPlan = ConcealmentPlan.build(
             engine: engine,
             lineRange: viewportLineRange,
