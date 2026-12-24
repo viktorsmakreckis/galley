@@ -15,7 +15,7 @@ final class FindBarBannerTests: XCTestCase {
     }
 
     func testTheBarAndTheConflictBannerStackAboveTheText() {
-        let editor = EditorHarness("word\n")
+        let editor = openEditor("word\n")
         let scrollView = editor.controller.scrollView
         let banner = editor.controller.conflictBannerView
         editor.find.open()
@@ -60,7 +60,7 @@ final class FindBarBannerTests: XCTestCase {
     }
 
     func testTheTextStartsRightBelowTheBarsWhenAppKitTilesAgainMeanwhile() throws {
-        let editor = EditorHarness(String(repeating: "word\n\n", count: 200))
+        let editor = openEditor(String(repeating: "word\n\n", count: 200))
         let scrollView = editor.controller.scrollView
         editor.find.open()
         showConflict(in: editor)
@@ -85,7 +85,7 @@ final class FindBarBannerTests: XCTestCase {
 
     func testEveryControlFitsAtEveryWidth() {
         for width in stride(from: CGFloat(320), through: 1_400, by: 60) {
-            let editor = EditorHarness("word word\n", width: width)
+            let editor = openEditor("word word\n", width: width)
             editor.find.open(showingReplace: true)
             editor.typeInField("word")
             let bar = editor.bar
@@ -106,7 +106,7 @@ final class FindBarBannerTests: XCTestCase {
     }
 
     func testTheFocusedFieldAndTheSwitchesThatAreOnStandOut() {
-        let editor = EditorHarness("word\n")
+        let editor = openEditor("word\n")
         func border(_ field: NSView) -> CGColor? { field.superview?.layer?.borderColor }
         editor.find.open(showingReplace: true)
         XCTAssertNotEqual(border(editor.bar.queryField), border(editor.bar.replacementField))
@@ -138,7 +138,7 @@ final class FindBarBannerTests: XCTestCase {
         let window = controller.window!
         addTeardownBlock { @MainActor in
             controller.shutdownWorkspaces()
-            window.orderOut(nil)
+            controller.close()
         }
         _ = controller.openScratchDocument(text: "# One\n\nText\n\n# Two\n", title: "Notes", chromeMode: .monospaceWriter)
         controller.setOutlineVisible(true)
@@ -169,7 +169,7 @@ final class FindBarBannerTests: XCTestCase {
     }
 
     func testTheBarIsReachableByAssistiveTechnology() {
-        let editor = EditorHarness("word\n")
+        let editor = openEditor("word\n")
         let scrollView = editor.controller.scrollView
         XCTAssertFalse(scrollView.accessibilityChildren()!.contains { $0 is FindBarView })
         editor.find.open()

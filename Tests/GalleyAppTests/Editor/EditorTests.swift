@@ -23,7 +23,7 @@ final class EditorTests: XCTestCase {
             size: NSSize = NSSize(width: 1080, height: 720),
             chromeMode: EditorChromeMode = .monospaceWriter
         ) {
-            _ = NSApplication.shared
+            TestApplication.start()
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],

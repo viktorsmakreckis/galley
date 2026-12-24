@@ -340,19 +340,17 @@ final class ChromeTests: XCTestCase {
     private func makeWindowController(
         initialMode: EditorChromeMode = .monospaceWriter
     ) -> MainWindowController {
-        _ = NSApplication.shared
+        TestApplication.start()
         let controller = MainWindowController(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
             initialMode: initialMode,
             autoWatchFiles: false
         )
         controller.window?.orderBack(nil)
-        addTeardownBlock {
-            Task { @MainActor in
-                controller.stopWatching()
-                controller.window?.orderOut(nil)
-                controller.close()
-            }
+        addTeardownBlock { @MainActor in
+            controller.stopWatching()
+            controller.window?.orderOut(nil)
+            controller.close()
         }
         return controller
     }
@@ -1023,11 +1021,7 @@ final class ChromeTests: XCTestCase {
     }
 
     func testAppearanceControllerPersistenceRoundTripAndNSAppearanceMapping() throws {
-        let suiteName = "com.galley.tests.chrome.appearance.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
+        let defaults = try makeTestDefaults()
 
         XCTAssertNil(AppearanceController.nsAppearance(for: .system))
         XCTAssertEqual(AppearanceController.nsAppearance(for: .light)?.name, .aqua)
@@ -1202,10 +1196,8 @@ final class ChromeTests: XCTestCase {
 
     func testTenLiveLightDarkSwitchesRefreshAllLayersAndPreserveTextKit2Invariants() throws {
         let previousAppAppearance = NSApplication.shared.appearance
-        addTeardownBlock {
-            Task { @MainActor in
-                NSApplication.shared.appearance = previousAppAppearance
-            }
+        addTeardownBlock { @MainActor in
+            NSApplication.shared.appearance = previousAppAppearance
         }
 
         let dir = try makeTempDirectory()

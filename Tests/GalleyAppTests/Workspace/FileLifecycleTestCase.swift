@@ -32,7 +32,7 @@ class FileLifecycleTestCase: XCTestCase {
             warmCapacity: Int = 6,
             watches: Bool = false
         ) throws {
-            _ = NSApplication.shared
+            TestApplication.start()
             base = folder
                 .appendingPathComponent("galley-lifecycle-\(UUID().uuidString)", isDirectory: true)
             root = base.appendingPathComponent("notes", isDirectory: true)
@@ -122,6 +122,10 @@ class FileLifecycleTestCase: XCTestCase {
         }
 
         func close() {
+            // What a test put here often holds this desk, which holds the controller.
+            whileAsking = nil
+            controller.askAboutUnsavedChanges = { _, _, completion in completion(.cancel) }
+            controller.askWhereToSave = { _, _, completion in completion(nil) }
             coordinator.detach()
             controller.shutdownWorkspaces()
             controller.close()

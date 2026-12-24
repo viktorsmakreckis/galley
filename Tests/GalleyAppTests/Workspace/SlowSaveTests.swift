@@ -671,13 +671,14 @@ final class SlowSaveTests: FileLifecycleTestCase {
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         _ = try await startSlowSave(desk, of: "notes/a.md")
         let otherSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+        otherSheet.isReleasedWhenClosed = false
         window.beginSheet(otherSheet) { _ in }
         XCTAssertEqual(desk.quit(), .terminateLater)
         try await Task.sleep(for: .milliseconds(1_300))
         XCTAssertTrue(window.attachedSheet === otherSheet)
         XCTAssertTrue(desk.replies.isEmpty)
         window.endSheet(otherSheet)
-        otherSheet.orderOut(nil)
+        otherSheet.close()
         try await waitUntil { self.isShowingSlowSave(window, of: "a.md") }
         try click("Stop Waiting", in: window.attachedSheet)
         XCTAssertEqual(desk.replies, [false])

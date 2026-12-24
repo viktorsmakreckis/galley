@@ -7,6 +7,8 @@ import XCTest
 private struct Drawing {
     static let scale = 2
     let bitmap: NSBitmapImageRep
+    /// Asking the bitmap for these again would keep it alive until the test ends, and each takes 8 MB.
+    private let pixels: UnsafeMutablePointer<UInt8>
 
     init(of view: NSView) {
         let size = view.bounds.size
@@ -16,13 +18,16 @@ private struct Drawing {
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         )!
         bitmap.size = size
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            view.cacheDisplay(in: view.bounds, to: bitmap)
+        pixels = autoreleasepool { [bitmap] in
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+            }
+            return bitmap.bitmapData!
         }
     }
 
     func color(_ x: Int, _ y: Int) -> (Int, Int, Int) {
-        let pixel = bitmap.bitmapData! + y * bitmap.bytesPerRow + x * bitmap.bitsPerPixel / 8
+        let pixel = pixels + y * bitmap.bytesPerRow + x * bitmap.bitsPerPixel / 8
         return (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
     }
 
@@ -80,7 +85,7 @@ private struct Drawing {
     func rows(differingFrom other: Drawing) -> [Int] {
         (0..<bitmap.pixelsHigh).filter {
             let start = $0 * bitmap.bytesPerRow
-            return memcmp(bitmap.bitmapData! + start, other.bitmap.bitmapData! + start, bitmap.bytesPerRow) != 0
+            return memcmp(pixels + start, other.pixels + start, bitmap.bytesPerRow) != 0
         }
     }
 }
@@ -132,7 +137,8 @@ final class FindDrawingEditorTests: XCTestCase {
         for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             for mode in EditorChromeMode.allCases {
                 for (place, text) in places.merging(coloredPlaces, uniquingKeysWith: { $1 }) {
-                    let editor = EditorHarness(text + "\nLast line\n")
+                    let editor = openEditor(text + "\nLast line\n")
+                    defer { editor.window.close() }
                     editor.window.appearance = NSAppearance(named: appearance)
                     editor.controller.setChromeMode(mode)
                     let match = editor.range("HHH")
@@ -163,7 +169,8 @@ final class FindDrawingEditorTests: XCTestCase {
     func testLinksAndCodeStayReadableInTheOtherMatches() throws {
         for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             for place in ["link", "link in a table", "code in a table", "inline code"] {
-                let editor = EditorHarness((places[place] ?? coloredPlaces[place]!) + "\nLast line\n")
+                let editor = openEditor((places[place] ?? coloredPlaces[place]!) + "\nLast line\n")
+                defer { editor.window.close() }
                 editor.window.appearance = NSAppearance(named: appearance)
                 editor.select(NSRange(location: editor.text.utf16.count, length: 0))
                 editor.layout()
@@ -177,7 +184,8 @@ final class FindDrawingEditorTests: XCTestCase {
     func testTheOtherMatchesAreEasyToSeeInDarkButWeakerThanTheCurrentOne() throws {
         for mode in EditorChromeMode.allCases {
             for (place, text) in places.merging(coloredPlaces, uniquingKeysWith: { $1 }) {
-                let editor = EditorHarness(text + "\nLast line\n")
+                let editor = openEditor(text + "\nLast line\n")
+                defer { editor.window.close() }
                 editor.window.appearance = NSAppearance(named: .darkAqua)
                 editor.controller.setChromeMode(mode)
                 editor.select(NSRange(location: editor.text.utf16.count, length: 0))
@@ -203,7 +211,8 @@ final class FindDrawingEditorTests: XCTestCase {
     func testHighlightsSitEvenlyAroundTheGlyphs() throws {
         for mode in EditorChromeMode.allCases {
             for (place, text) in places {
-                let editor = EditorHarness(text + "\nLast line\n")
+                let editor = openEditor(text + "\nLast line\n")
+                defer { editor.window.close() }
                 editor.controller.setChromeMode(mode)
                 editor.select(NSRange(location: editor.text.utf16.count, length: 0))
                 let (plain, highlighted) = draw(UTF16Range(nsRange: editor.range("HHH"))!, current: false, in: editor)
@@ -227,7 +236,7 @@ final class FindDrawingEditorTests: XCTestCase {
     }
 
     func testHiddenTextIsNotHighlightedUntilItIsShown() {
-        let editor = EditorHarness("See [the site](https://example.com/a) now\n\nLast line\n")
+        let editor = openEditor("See [the site](https://example.com/a) now\n\nLast line\n")
         editor.select(NSRange(location: editor.text.utf16.count, length: 0))
         let address = editor.range("example")
         func boxes() -> [CGRect] {
@@ -240,7 +249,7 @@ final class FindDrawingEditorTests: XCTestCase {
 
     func testATableMatchIsFoundInTheRightCellAfterTextAboveChanges() throws {
         let table = "| One | Two |\n| --- | --- |\n| aaa **needle** | bbb |\n"
-        let editor = EditorHarness("Top\n\n\(table)\nEnd\n")
+        let editor = openEditor("Top\n\n\(table)\nEnd\n")
         editor.select(NSRange(location: 0, length: 0))
         func box() throws -> CGRect {
             let match = editor.range("needle")
@@ -253,7 +262,7 @@ final class FindDrawingEditorTests: XCTestCase {
     }
 
     func testAMatchAcrossLinesHasABoxOnEach() {
-        let editor = EditorHarness("one two\nthree four\n\nLast\n")
+        let editor = openEditor("one two\nthree four\n\nLast\n")
         editor.openFind(#"two\nthree"#, .regularExpression)
         XCTAssertEqual(editor.count, "1 of 1")
         let match = editor.selection.location..<NSMaxRange(editor.selection)
@@ -267,7 +276,8 @@ final class FindDrawingEditorTests: XCTestCase {
     func testMarksBesideTheTextAreHighlighted() {
         for (text, mark) in [("# Heading", "#"), ("> quote", ">"), ("```swift\ncode\n```", "```")] {
             for mode in EditorChromeMode.allCases {
-                let editor = EditorHarness("Intro\n\n\(text)\n\nLast\n")
+                let editor = openEditor("Intro\n\n\(text)\n\nLast\n")
+                defer { editor.window.close() }
                 editor.controller.setChromeMode(mode)
                 let plain = Drawing(of: editor.controller.scrollView)
                 editor.controller.layoutManagerDelegate.matchHighlights = MatchHighlights(
@@ -281,7 +291,7 @@ final class FindDrawingEditorTests: XCTestCase {
 
     func testAMatchAtTheEndOfATableRowHigherThanTheWindowIsDrawn() {
         let words = String(repeating: "some words ", count: 1_500)
-        let editor = EditorHarness("| a |\n| --- |\n| \(words)end |\n\nLast\n")
+        let editor = openEditor("| a |\n| --- |\n| \(words)end |\n\nLast\n")
         let clipView = editor.controller.scrollView.contentView
         for _ in 0..<3 {
             clipView.scroll(to: NSPoint(x: 0, y: editor.textView.frame.height - clipView.bounds.height))
@@ -296,7 +306,7 @@ final class FindDrawingEditorTests: XCTestCase {
     }
 
     func testMatchesAreDrawnInEveryPartOfALineHigherThanTheWindow() {
-        let editor = EditorHarness(String(repeating: "some words ", count: 1_500) + "\n\nLast\n")
+        let editor = openEditor(String(repeating: "some words ", count: 1_500) + "\n\nLast\n")
         let view = editor.controller.scrollView
         let highlights = editor.controller.layoutManagerDelegate
         for location in [0, 5, 8_250, 16_494] {
@@ -325,7 +335,8 @@ final class FindDrawingEditorTests: XCTestCase {
         ]
         for mode in EditorChromeMode.allCases {
             for text in blocks {
-                let editor = EditorHarness("Intro\n\n\(text)\n\nLast\n")
+                let editor = openEditor("Intro\n\n\(text)\n\nLast\n")
+                defer { editor.window.close() }
                 editor.controller.setChromeMode(mode)
                 let view = editor.controller.scrollView
                 let highlights = editor.controller.layoutManagerDelegate

@@ -1,13 +1,31 @@
 import AppKit
+import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
 final class KeyWindow: NSWindow {
     var isKey = true
-    /// The window stays in `NSApp.windows` after the test, and the text view in it still needs its controller.
+    /// The text view needs its controller for as long as it is in the window.
     var editorController: GalleyEditorController?
     override var isKeyWindow: Bool { isKey }
     override var canBecomeKey: Bool { true }
+
+    override func close() {
+        editorController?.stopWatching()
+        super.close()
+        contentView = nil
+        editorController = nil
+    }
+}
+
+extension XCTestCase {
+    /// The editor's window closes when the test ends. A test that opens many calls `window.close()` after each.
+    @MainActor
+    func openEditor(_ text: String, width: CGFloat = 1_000) -> EditorHarness {
+        let editor = EditorHarness(text, width: width)
+        addTeardownBlock { @MainActor [window = editor.window] in window.close() }
+        return editor
+    }
 }
 
 /// An editor in a window that counts as key, driven the way AppKit drives it.
@@ -21,7 +39,7 @@ final class EditorHarness {
     var scrollY: CGFloat { controller.scrollView.contentView.bounds.origin.y }
 
     init(_ text: String, width: CGFloat = 1_000) {
-        _ = NSApplication.shared
+        TestApplication.start()
         window = KeyWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 700),
             styleMask: [.titled, .resizable],

@@ -739,7 +739,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     public func shutdownWorkspaces() {
-        panelCoordinator.dismissActivePanel(restoreFocus: false)
+        panelCoordinator.closePanels()
         pendingMetadataWorkItem?.cancel()
         pendingMetadataWorkItem = nil
         unbindActiveEditor()

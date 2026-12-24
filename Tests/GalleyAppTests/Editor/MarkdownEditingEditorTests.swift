@@ -51,8 +51,10 @@ final class MarkdownEditingEditorTests: XCTestCase {
     ]
 
     private func makeEditor(_ marked: String) -> EditorHarness {
-        let editor = EditorHarness("")
-        editor.textView.pasteboard = NSPasteboard.withUniqueName()
+        let editor = openEditor("")
+        let pasteboard = NSPasteboard.withUniqueName()
+        addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
+        editor.textView.pasteboard = pasteboard
         editor.marked = marked
         return editor
     }
@@ -774,7 +776,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
     }
 
     func testTheSelectionShowsThroughTheRevealedSpan() {
-        let editor = EditorHarness("a plain word")
+        let editor = openEditor("a plain word")
         editor.select(editor.range("plain"))
         editor.run(.toggleBold)
         let paragraph = editor.fragment(of: "plain").textElement as! NSTextParagraph

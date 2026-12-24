@@ -119,9 +119,7 @@ final class V11OraclesTests: XCTestCase {
         let application = NSApplication.shared
         let previous = application.appearance
         addTeardownBlock { @MainActor in application.appearance = previous }
-        let suite = "com.galley.tests.v11.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeTestDefaults()
 
         let markdown = """
         ---

@@ -55,10 +55,8 @@ final class PanelsTests: XCTestCase {
 
     private func makeIsolatedPasteboard() -> NSPasteboard {
         let pb = NSPasteboard.withUniqueName()
-        addTeardownBlock {
-            Task { @MainActor in
-                pb.releaseGlobally()
-            }
+        addTeardownBlock { @MainActor in
+            pb.releaseGlobally()
         }
         return pb
     }
@@ -72,7 +70,7 @@ final class PanelsTests: XCTestCase {
         coordinator: GalleyInputCoordinator,
         sessionFileURL: URL
     ) {
-        _ = NSApplication.shared
+        TestApplication.start()
         let tempDir = try makeTempDirectory(prefix: "galley-panels-session")
         let sessionURL = tempDir.appendingPathComponent("session.json")
         let sessionStore = SessionStore(fileURL: sessionURL)
@@ -90,14 +88,12 @@ final class PanelsTests: XCTestCase {
         coordinator.attach(to: controller, installEventMonitor: false)
         controller.window?.orderBack(nil)
 
-        addTeardownBlock {
-            Task { @MainActor in
-                controller.panelCoordinator.dismissActivePanel(restoreFocus: false)
-                coordinator.detach()
-                controller.shutdownWorkspaces()
-                controller.window?.orderOut(nil)
-                controller.close()
-            }
+        addTeardownBlock { @MainActor in
+            controller.panelCoordinator.dismissActivePanel(restoreFocus: false)
+            coordinator.detach()
+            controller.shutdownWorkspaces()
+            controller.window?.orderOut(nil)
+            controller.close()
         }
         return (controller, coordinator, sessionURL)
     }
@@ -539,6 +535,18 @@ final class PanelsTests: XCTestCase {
         XCTAssertEqual(cell.accessibilityTitle(), "Copy Markdown")
         XCTAssertEqual(cell.accessibilityValue() as? String, "Disabled · no selection")
         XCTAssertEqual(cell.isAccessibilityEnabled(), false)
+    }
+
+    func testShuttingDownClosesBothPanels() throws {
+        let (controller, _, _) = try makeWindowAndCoordinator()
+        let panels = controller.panelCoordinator
+        for panel in [panels.quickSwitcherPanel.window, panels.commandPalettePanel.window] {
+            expectation(forNotification: NSWindow.willCloseNotification, object: panel)
+        }
+        panels.presentCommandPalette()
+        controller.shutdownWorkspaces()
+        waitForExpectations(timeout: 1)
+        XCTAssertFalse(panels.isPaletteActive)
     }
 
     func testQuickSwitcher35kCorpusTop3HighlightsAndUnicodeUTF16Mapping() throws {
@@ -1290,11 +1298,7 @@ final class PanelsTests: XCTestCase {
     }
 
     func testCommandPaletteExecutesAppearanceCommandsAndUpdatesMenuCheckmarks() throws {
-        let suiteName = "com.galley.tests.panels.appearance.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
+        let defaults = try makeTestDefaults()
 
         var appliedAppearanceNames: [NSAppearance.Name?] = []
         let appearanceController = AppearanceController(userDefaults: defaults) { appearance in

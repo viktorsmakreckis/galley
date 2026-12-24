@@ -18,7 +18,7 @@ final class ChromePerfTests: XCTestCase {
     private func makeHostedHostile50kWindow(
         initialMode: EditorChromeMode
     ) throws -> (controller: MainWindowController, line25000Index: DocumentLineIndex) {
-        _ = NSApplication.shared
+        TestApplication.start()
         let corpusURL = Self.repoRootURL
             .appendingPathComponent(".build")
             .appendingPathComponent("test-corpus")
