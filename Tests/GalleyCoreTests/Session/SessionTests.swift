@@ -759,10 +759,10 @@ final class SessionTests: XCTestCase {
         writer.save { new }
         XCTAssertEqual(store.load().source, .missingFile, "nobody waited for the disk")
 
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { diskIsFree.signal() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { diskIsFree.signal() }
         try writer.saveAndWait { last }
         XCTAssertEqual(store.load().snapshot, last)
-        Thread.sleep(forTimeInterval: 0.1)
+        Thread.sleep(forTimeInterval: 0.3)
         XCTAssertEqual(store.load().snapshot, last, "an older one came after it")
 
         writer.save { new }
