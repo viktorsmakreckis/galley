@@ -13,7 +13,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Nothing is tagged, built or published before every test has passed on this commit.
+  test:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   release-please:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
