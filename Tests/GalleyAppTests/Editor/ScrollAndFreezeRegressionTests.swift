@@ -3,6 +3,28 @@ import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
+/// How many lines are laid out each time the editor gets another width.
+@MainActor
+private final class DragLog: NSObject {
+    private let reader: Reader
+    private(set) var laidOutLineCounts: [Int] = []
+
+    init(_ reader: Reader) {
+        self.reader = reader
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(widthChanged),
+            name: NSView.frameDidChangeNotification,
+            object: reader.controller.chromeRootView.editorStageView
+        )
+    }
+
+    @objc private func widthChanged() {
+        laidOutLineCounts.append(reader.laidOutLineCount)
+    }
+}
+
 @MainActor
 final class ScrollAndFreezeRegressionTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath)
@@ -78,7 +100,9 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
                 faults.append("\(place): the page is empty")
                 continue
             }
-            if first.top > 1 && first.number > 1 || last.bottom < reader.pageHeight - 1 && last.number < reader.lineCount {
+            let gapAbove = first.number > 1 && first.top > 1
+            let gapBelow = last.number < reader.lineCount && last.bottom < reader.pageHeight - 1
+            if gapAbove || gapBelow {
                 faults.append("\(place): part of the page is empty")
             }
             if before.isEmpty {
@@ -87,10 +111,11 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             let oldTops = Dictionary(uniqueKeysWithValues: before.map { ($0.number, $0.top) })
             let moves = after.compactMap { line in oldTops[line.number].map { $0 - line.top } }
             let isAtAnEnd = points > 0 ? last.number == reader.lineCount : first.number == 1
-            let allowed = isAtAnEnd ? min(asked, 0) - 1...max(asked, 0) + 1 : asked - 1...asked + 1
+            let least: CGFloat = isAtAnEnd ? min(asked, 0) : asked
+            let most: CGFloat = isAtAnEnd ? max(asked, 0) : asked
             if moves.isEmpty {
                 faults.append("\(place): skipped to line \(first.number)")
-            } else if let wrong = moves.first(where: { !allowed.contains($0) }) {
+            } else if let wrong = moves.first(where: { $0 < least - 1 || $0 > most + 1 }) {
                 faults.append("\(place): the text moved \(wrong) pt, not \(points)")
             }
             if after == before {
@@ -105,11 +130,14 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         var part = 0
         while text.utf16.count < length {
             part += 1
+            let wind = String(repeating: "Then the tide turns and the crew waits for the wind. ", count: part % 9)
+            let hull = String(repeating: "Scrape the hull and look at every plank. ", count: 1 + part % 4)
+            let sails = String(repeating: "hoist(sail)\n", count: 1 + part % 12)
             text += """
 
             ## Pier \(part)
 
-            The boats at pier \(part) are **painted** every spring, and `rope \(part)` is [checked](https://example.com/\(part)) before the first of them leaves. \(String(repeating: "Then the tide turns and the crew waits for the wind. ", count: part % 9))
+            The boats at pier \(part) are **painted** every spring, and `rope \(part)` is [checked](https://example.com/\(part)) before the first of them leaves. \(wind)
 
             - Bring the ladder.
             - Bring paint for \(part) hulls, and enough brushes that nobody has to stand around and wait for one to come free again.
@@ -118,10 +146,10 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
 
             | Boat | Work |
             |---|---|
-            | Gull \(part) | \(String(repeating: "Scrape the hull and look at every plank. ", count: 1 + part % 4)) |
+            | Gull \(part) | \(hull) |
 
             ```swift
-            \(String(repeating: "hoist(sail)\n", count: 1 + part % 12))```
+            \(sails)```
 
             """
         }
@@ -138,8 +166,11 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         try Self.unevenDocument(length: 40_000).write(to: mixed, atomically: true, encoding: .utf8)
         // The fence stands on an empty line here, and no other fence closes it.
         let plain = folder.appendingPathComponent("plain.md")
-        let parts = (1...60).map { "## Pier \($0)\n\nRopes at **pier** \($0).\n\n| Boat | Work |\n|---|---|\n| Gull | \($0) |\n\n- Ladder\n- Paint" }
-        try ("Harbour\n\n\n\n" + parts.joined(separator: "\n\n") + "\n").write(to: plain, atomically: true, encoding: .utf8)
+        var text = "Harbour\n\n\n"
+        for part in 1...60 {
+            text += "\n## Pier \(part)\n\nRopes at **pier** \(part).\n\n| Boat | Work |\n|---|---|\n| Gull | \(part) |\n\n- Ladder\n- Paint\n"
+        }
+        try text.write(to: plain, atomically: true, encoding: .utf8)
 
         for (file, place) in [(Self.fixtures.appendingPathComponent("v1.1_SPEC.md"), 0), (mixed, 0), (plain, 9)] {
             let reader = try Reader(file, mode: .technicalIDE)
@@ -279,17 +310,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
                 pressure: 1
             )!
         }
-        var laidOutWhileDragging: [Int] = []
-        let observer = NotificationCenter.default.addObserver(
-            forName: NSView.frameDidChangeNotification,
-            object: reader.controller.chromeRootView.editorStageView,
-            queue: nil
-        ) { _ in
-            MainActor.assumeIsolated {
-                laidOutWhileDragging.append(reader.laidOutLineCount)
-            }
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
+        let log = DragLog(reader)
 
         let width = sidebar.frame.width
         for distance in stride(from: CGFloat(10), through: 50, by: 10) {
@@ -299,7 +320,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
         XCTAssertEqual(sidebar.frame.width, width + 50, accuracy: 1)
         // The first step still counts what was laid out before the drag.
-        let laterSteps = laidOutWhileDragging.dropFirst()
+        let laterSteps = log.laidOutLineCounts.dropFirst()
         XCTAssertGreaterThanOrEqual(laterSteps.count, 4)
         XCTAssertLessThan(laterSteps.max() ?? 0, 200)
         reader.finishEvent()
