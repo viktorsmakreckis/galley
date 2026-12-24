@@ -889,11 +889,6 @@ final class OraclesTests: XCTestCase {
 
         let savedSnapshot = try controller1.saveSession()
         let savedActiveId = try XCTUnwrap(savedSnapshot.activeWorkspaceId)
-        let savedScrollById = Dictionary(
-            uniqueKeysWithValues: savedSnapshot.workspaces.compactMap { ws in
-                ws.activeFile.map { (ws.id, $0.verticalScrollOffset) }
-            }
-        )
         app1.tearDown()
 
         let rawSessionData = try Data(contentsOf: sharedSessionURL)
@@ -907,7 +902,7 @@ final class OraclesTests: XCTestCase {
         for entry in wsEntries {
             XCTAssertEqual(Set(entry.keys), Set(["id", "rootPath", "activeFile"]))
             let af = try XCTUnwrap(entry["activeFile"] as? [String: Any])
-            XCTAssertEqual(Set(af.keys), Set(["path", "verticalScrollOffset"]))
+            XCTAssertEqual(Set(af.keys), Set(["path", "verticalScrollOffset", "place"]))
         }
 
         let app2 = try HostedOracleApp(
@@ -933,12 +928,10 @@ final class OraclesTests: XCTestCase {
             app2.refreshLayout()
             let observedFile = controller2.activeFileURL.map { CanonicalFilePath(url: $0).path }
             XCTAssertEqual(observedFile, expectedFilePaths[wsId])
-            let expectedY = try XCTUnwrap(savedScrollById[wsId])
-            XCTAssertEqual(
-                Double(controller2.editorController.scrollView.contentView.bounds.origin.y),
-                expectedY,
-                accuracy: 0.5
-            )
+            let place = try XCTUnwrap(savedSnapshot.workspaces.first { $0.id == wsId }?.activeFile?.place)
+            let editor = controller2.editorController
+            let line = place.top(in: editor.textView.galleyTextStorage.string as NSString)
+            XCTAssertLessThanOrEqual(editor.drift(from: .init(character: line, y: place.distanceFromTop)), 1)
             XCTAssertTrue(controller2.floatingOutlinePopoverView.isHidden)
         }
         app2.assertTextKit2Clean(context: "Oracle5 post-relaunch")

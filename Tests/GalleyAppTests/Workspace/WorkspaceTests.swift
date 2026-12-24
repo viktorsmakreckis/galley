@@ -611,9 +611,11 @@ final class WorkspaceTests: XCTestCase {
 
         let wsA = try controller1.openWorkspace(at: dirA)
         let scrollA = try scrollToLine(180, in: controller1).scrollY
+        let positionA = controller1.editorController.readingPosition
 
         let wsB = try controller1.openStandaloneFile(at: fileB)
-        let scrollB = try scrollToLine(210, in: controller1).scrollY
+        _ = try scrollToLine(210, in: controller1)
+        let positionB = controller1.editorController.readingPosition
         controller1.setOutlineVisible(true)
         XCTAssertFalse(controller1.floatingOutlinePopoverView.isHidden)
 
@@ -621,6 +623,7 @@ final class WorkspaceTests: XCTestCase {
 
         let wsD = try controller1.openWorkspace(at: dirD)
         let scrollD = try scrollToLine(240, in: controller1).scrollY
+        let positionD = controller1.editorController.readingPosition
 
         _ = try controller1.selectWorkspace(id: wsB.id)
         controller1.setOutlineVisible(true)
@@ -652,11 +655,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(controller2.floatingOutlinePopoverView.isHidden)
         XCTAssertTrue(controller2.editorController.conflictBannerView.isHidden)
         XCTAssertNil(controller2.editorController.activeDiffSheet)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollB,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionB), 1)
 
         let resaved = try controller2.saveSession()
         XCTAssertEqual(resaved.workspaces[0].activeFile?.verticalScrollOffset ?? -1, Double(scrollA), accuracy: 0.5)
@@ -664,19 +663,11 @@ final class WorkspaceTests: XCTestCase {
 
         _ = try controller2.selectWorkspace(id: wsA.id)
         XCTAssertTrue(controller2.workspaces[0].isWarm)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollA,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionA), 1)
 
         _ = try controller2.selectWorkspace(id: wsD.id)
         XCTAssertTrue(controller2.workspaces[2].isWarm)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollD,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionD), 1)
 
         try FileManager.default.removeItem(at: dirD)
         let controller3 = try makeWindowController(sessionStore: store, warmCapacity: 6)
@@ -730,11 +721,8 @@ final class WorkspaceTests: XCTestCase {
         window2.displayIfNeeded()
         CATransaction.flush()
 
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            positioned.scrollY,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: position), 1)
+        XCTAssertEqual(controller2.editorController.textView.selectedRange(), positioned.selection)
         XCTAssertEqual(controller2.editorController.textView.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(controller2.editorController.textView.unsupportedAttributeAddedCount, 0)
     }

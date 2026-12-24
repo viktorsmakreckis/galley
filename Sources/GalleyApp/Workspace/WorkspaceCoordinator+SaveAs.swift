@@ -24,6 +24,9 @@ extension WorkspaceCoordinator {
     /// folder gets a workspace of its own. The editor moves along with its undo history.
     func rebind(_ session: WorkspaceSession, to fileURL: URL, mayChangeWorkspace: Bool) -> WorkspaceSession {
         let previousURL = session.activeFileURL
+        if previousURL != fileURL {
+            session.rememberPlace()
+        }
         let owner = mayChangeWorkspace ? moveToItsPlace(session, savedTo: fileURL) : session
 
         owner.activeFileURL = fileURL
@@ -45,6 +48,7 @@ extension WorkspaceCoordinator {
         }
 
         makeSharedDocumentIOGuard(for: previousURL, excluding: owner.id)?()
+        sessionDidChange()
         return owner
     }
 
@@ -101,7 +105,8 @@ extension WorkspaceCoordinator {
         let activeFile = session.activeFileURL.flatMap {
             PersistedActiveFile(
                 path: CanonicalFilePath(url: $0).path,
-                verticalScrollOffset: verticalScrollOffset(of: session, in: stack.editorController)
+                verticalScrollOffset: stack.editorController.verticalScrollOffset,
+                place: stack.editorController.place
             )
         }
         return PendingSessionRestoreState(
@@ -109,8 +114,7 @@ extension WorkspaceCoordinator {
                 id: session.id,
                 rootPath: CanonicalFilePath(url: rootURL).path,
                 activeFile: activeFile
-            )!,
-            position: stack.editorController.readingPosition
+            )!
         )
     }
 }

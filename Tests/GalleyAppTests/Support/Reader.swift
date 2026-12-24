@@ -24,9 +24,20 @@ final class Reader {
     var pixel: CGFloat { 1 / window.backingScaleFactor }
     private var clipView: NSClipView { editor.scrollView.contentView }
 
-    init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {
-        TestApplication.start()
+    convenience init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {
         let session = FileManager.default.temporaryDirectory.appendingPathComponent("galley-reader-\(UUID().uuidString).json")
+        try self.init(session: session, mode: mode, size: size) { controller in
+            try controller.openStandaloneFile(at: file, chromeMode: mode)
+        }
+    }
+
+    init(
+        session: URL,
+        mode: EditorChromeMode = .technicalIDE,
+        size: NSSize = NSSize(width: 1_280, height: 800),
+        open: (MainWindowController) throws -> Void
+    ) throws {
+        TestApplication.start()
         controller = MainWindowController(
             contentRect: NSRect(origin: .zero, size: size),
             initialMode: mode,
@@ -37,7 +48,7 @@ final class Reader {
         window.orderBack(nil)
         // AppKit makes a new window fit the screen, and the screen of a CI machine is 1024 pt wide.
         window.setContentSize(size)
-        try controller.openStandaloneFile(at: file, chromeMode: mode)
+        try open(controller)
         window.layoutIfNeeded()
         finishEvent()
     }

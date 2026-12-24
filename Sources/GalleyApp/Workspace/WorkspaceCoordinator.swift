@@ -108,7 +108,8 @@ public final class WorkspaceSession {
     public internal(set) var activeSymbolIndex: Int?
     public internal(set) var scratchDirty: Bool
     public internal(set) var untitledOriginFolder: URL?
-    internal var placeBeforeUnload: WorkspaceScrollSelectionState?
+    /// Where the reader was in the files that were open here before. A relaunch forgets all but the open one.
+    fileprivate var placesByFile: [CanonicalFilePath: DocumentPlace] = [:]
 
     /// Files the user agreed to save to. Galley asks once when a link leads to one outside the folder.
     var agreedSavePlaces: Set<CanonicalFilePath> = []
@@ -226,6 +227,12 @@ public final class WorkspaceSession {
         }
     }
 
+    func rememberPlace() {
+        if let activeFileURL, let editor = warmStack?.editorController {
+            placesByFile[CanonicalFilePath(url: activeFileURL)] = editor.place
+        }
+    }
+
     var isBeingSaved: Bool {
         (warmStack?.unfinishedSaves ?? 0) > 0
     }
@@ -308,13 +315,23 @@ public final class WorkspaceCoordinator {
         public var scrollRestoreMs: Double = 0
     }
 
-    public internal(set) var workspaces: [WorkspaceSession] = []
-    public internal(set) var activeWorkspaceId: WorkspaceID?
+    public internal(set) var workspaces: [WorkspaceSession] = [] {
+        didSet { sessionDidChange() }
+    }
+    public internal(set) var activeWorkspaceId: WorkspaceID? {
+        didSet { sessionDidChange() }
+    }
+    /// Off until the app says that this run may write the session file. Probes and tests never do.
+    var keepsSession = false {
+        didSet { sessionDidChange() }
+    }
+    private var isSessionWriteScheduled = false
     public private(set) var lastSwitchMetrics: WorkspaceSwitchMetrics?
     internal private(set) var lastRehydrationTimings = RehydrationPhaseTimings()
 
     public let warmCache: WarmWorkspaceCache
     public let sessionStore: SessionStore
+    private let sessionWriter: SessionWriter
     public let documentIO: CoordinatedDocumentIO
     public let signposts: GalleySignposts
     public let autoWatchFiles: Bool
@@ -336,6 +353,7 @@ public final class WorkspaceCoordinator {
     ) {
         self.warmCache = WarmWorkspaceCache(capacity: warmCapacity)
         self.sessionStore = sessionStore
+        self.sessionWriter = SessionWriter(store: sessionStore)
         self.documentIO = documentIO
         self.signposts = signposts
         self.autoWatchFiles = autoWatchFiles
@@ -696,12 +714,10 @@ public final class WorkspaceCoordinator {
             activeWorkspaceId = id
 
             var p5 = p4
-            editorController.keepingText(at: dehydratedState.place.position) {
+            editorController.goBack(to: dehydratedState.place) {
                 mountAndLayout(target, stack)
                 p5 = .now
-                editorController.setSelection(dehydratedState.place.selectionUTF16Range)
             }
-            target.placeBeforeUnload = dehydratedState.place
             let p6 = ContinuousClock.now
             updateCursorMetadata(for: target, stack: stack)
             stack.lineNumberGutterView.needsDisplay = true
@@ -789,14 +805,12 @@ public final class WorkspaceCoordinator {
                 startWatchingIfNeeded(session: target, rootURL: watchRoot)
             }
 
-            mountAndLayout(target, stack)
-
-            if showsSavedFile {
-                if let position = pendingState.position {
-                    editorController.restore(position)
-                } else if let offset = pendingState.persisted.activeFile?.verticalScrollOffset {
-                    editorController.restore(verticalScrollOffset: offset)
-                }
+            let savedFile = showsSavedFile ? pendingState.persisted.activeFile : nil
+            editorController.goBack(to: savedFile?.place) {
+                mountAndLayout(target, stack)
+            }
+            if let savedFile, savedFile.place == nil {
+                editorController.restore(verticalScrollOffset: savedFile.verticalScrollOffset)
             }
             updateCursorMetadata(for: target, stack: stack)
             stack.lineNumberGutterView.needsDisplay = true
@@ -945,13 +959,14 @@ public final class WorkspaceCoordinator {
         )
     }
 
-    public func buildSessionSnapshot() -> SessionSnapshot {
+    /// Asks the disk about nothing. `withCanonicalPaths` does that, away from the main thread.
+    private func sessionSnapshot() -> SessionSnapshot {
         var persistedWorkspaces: [PersistedWorkspace] = []
         persistedWorkspaces.reserveCapacity(workspaces.count)
 
         for workspace in workspaces {
             guard workspace.kind.isPersistable,
-                  let rootPath = workspace.kind.canonicalRootPath
+                  let rootPath = workspace.kind.rootPath
             else {
                 continue
             }
@@ -961,16 +976,18 @@ public final class WorkspaceCoordinator {
             case .warm(let stack):
                 persistedActiveFile = workspace.activeFileURL.flatMap {
                     PersistedActiveFile(
-                        path: CanonicalFilePath(url: $0).path,
-                        verticalScrollOffset: verticalScrollOffset(of: workspace, in: stack.editorController)
+                        path: $0.path(percentEncoded: false),
+                        verticalScrollOffset: stack.editorController.verticalScrollOffset,
+                        place: stack.editorController.place
                     )
                 }
 
             case .dehydrated(let state):
                 persistedActiveFile = workspace.activeFileURL.flatMap {
                     PersistedActiveFile(
-                        path: CanonicalFilePath(url: $0).path,
-                        verticalScrollOffset: state.place.verticalScrollOffset
+                        path: $0.path(percentEncoded: false),
+                        verticalScrollOffset: state.verticalScrollOffset,
+                        place: state.place
                     )
                 }
 
@@ -1002,11 +1019,26 @@ public final class WorkspaceCoordinator {
         )
     }
 
+    /// Writes the session file soon, and once for all that changes in the same event.
+    func sessionDidChange() {
+        guard keepsSession, !isSessionWriteScheduled else {
+            return
+        }
+        isSessionWriteScheduled = true
+        DispatchQueue.main.async { [self] in
+            isSessionWriteScheduled = false
+            if keepsSession {
+                let snapshot = sessionSnapshot()
+                sessionWriter.save { snapshot.withCanonicalPaths }
+            }
+        }
+    }
+
+    /// Returns when the session is on the disk.
     @discardableResult
     public func saveSession() throws -> SessionSnapshot {
-        let snapshot = buildSessionSnapshot()
-        try sessionStore.save(snapshot)
-        return snapshot
+        let snapshot = sessionSnapshot()
+        return try sessionWriter.saveAndWait { snapshot.withCanonicalPaths }
     }
 
     @discardableResult
@@ -1106,6 +1138,8 @@ public final class WorkspaceCoordinator {
     }
 
     public func shutdown() {
+        // The list that is empty from here on is not what the user left open.
+        keepsSession = false
         shutdownWorkspacesOnly()
         warmCache.shellPool.drainForShutdown()
     }
@@ -1198,11 +1232,8 @@ public final class WorkspaceCoordinator {
 
         let editor = stack.editorController
         let engine = editor.documentState.engine
-        let place = WorkspaceScrollSelectionState(
-            position: editor.readingPosition,
-            selectionUTF16Range: editor.textView.selectedRange(),
-            verticalScrollOffset: verticalScrollOffset(of: session, in: editor)
-        )
+        let place = editor.place
+        let verticalScrollOffset = editor.verticalScrollOffset
 
         warmCache.shellPool.detachForDehydration(
             editorController: editor,
@@ -1220,6 +1251,7 @@ public final class WorkspaceCoordinator {
             bufferSyncState: editor.bufferSyncState,
             conflictBannerState: editor.conflictBannerState,
             place: place,
+            verticalScrollOffset: verticalScrollOffset,
             chromeMode: session.chromeMode,
             scratchDirty: session.scratchDirty,
             undoController: stack.undoController,
@@ -1227,19 +1259,6 @@ public final class WorkspaceCoordinator {
         )
 
         session.residency = .dehydrated(dehydrated)
-    }
-
-    /// TextKit guesses the text above taller each time an unloaded text comes back. A relaunch starts from the first
-    /// guess, so the session file counts from that offset while the page starts with the same line.
-    func verticalScrollOffset(of session: WorkspaceSession, in editor: GalleyEditorController) -> CGFloat {
-        if let place = session.placeBeforeUnload,
-           let before = place.position,
-           let now = editor.readingPosition,
-           before.character == now.character
-        {
-            return max(0, place.verticalScrollOffset + before.y - now.y)
-        }
-        return editor.verticalScrollOffset
     }
 
     /// Returns whether it opened the file that was on screen before, and not another one from the folder.
@@ -1284,6 +1303,15 @@ public final class WorkspaceCoordinator {
             refreshSessionMetadata(for: session, stack: stack)
             return false
         }
+    }
+
+    /// Goes back to where the reader was when `fileURL` was last open in this workspace.
+    func openFile(_ fileURL: URL, in session: WorkspaceSession, stack: WarmWorkspaceStack) throws {
+        session.rememberPlace()
+        try loadFile(fileURL, into: session, stack: stack)
+        stack.editorController.goBack(to: session.placesByFile[CanonicalFilePath(url: fileURL)])
+        updateCursorMetadata(for: session, stack: stack)
+        sessionDidChange()
     }
 
     internal func loadFile(
@@ -1566,5 +1594,26 @@ public final class WorkspaceCoordinator {
         let elapsed = start.duration(to: end)
         return Double(elapsed.components.seconds) * 1_000.0
             + Double(elapsed.components.attoseconds) / 1e15
+    }
+}
+
+private extension SessionSnapshot {
+    var withCanonicalPaths: SessionSnapshot {
+        SessionSnapshot(
+            workspaces: workspaces.compactMap { workspace in
+                PersistedWorkspace(
+                    id: workspace.id,
+                    rootPath: CanonicalFilePath(path: workspace.rootPath).path,
+                    activeFile: workspace.activeFile.flatMap { file in
+                        PersistedActiveFile(
+                            path: CanonicalFilePath(path: file.path).path,
+                            verticalScrollOffset: file.verticalScrollOffset,
+                            place: file.place
+                        )
+                    }
+                )
+            },
+            activeWorkspaceId: activeWorkspaceId
+        )
     }
 }

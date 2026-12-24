@@ -41,7 +41,8 @@ public struct DehydratedWorkspaceState {
     public let wordCount: Int
     public let bufferSyncState: BufferSyncState?
     public let conflictBannerState: ConflictBannerState
-    let place: WorkspaceScrollSelectionState
+    let place: DocumentPlace?
+    let verticalScrollOffset: CGFloat
     public let chromeMode: EditorChromeMode
     public let scratchDirty: Bool
     public let undoController: WorkspaceUndoController
@@ -56,7 +57,8 @@ public struct DehydratedWorkspaceState {
         wordCount: Int,
         bufferSyncState: BufferSyncState?,
         conflictBannerState: ConflictBannerState,
-        place: WorkspaceScrollSelectionState,
+        place: DocumentPlace?,
+        verticalScrollOffset: CGFloat,
         chromeMode: EditorChromeMode,
         scratchDirty: Bool,
         undoController: WorkspaceUndoController,
@@ -71,6 +73,7 @@ public struct DehydratedWorkspaceState {
         self.bufferSyncState = bufferSyncState
         self.conflictBannerState = conflictBannerState
         self.place = place
+        self.verticalScrollOffset = verticalScrollOffset
         self.chromeMode = chromeMode
         self.scratchDirty = scratchDirty
         self.undoController = undoController

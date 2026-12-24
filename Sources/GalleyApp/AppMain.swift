@@ -27,9 +27,23 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
-    public var isUnattended: Bool {
+    private var isProbe: Bool {
         smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
-            || workspaceRelaunchProbePath != nil || holdSeconds != nil
+            || workspaceRelaunchProbePath != nil
+    }
+
+    public var isUnattended: Bool {
+        isProbe || holdSeconds != nil
+    }
+
+    /// Whether this run writes down which Workspaces are open. Only a run for a person may do that in the usual file.
+    var keepsSession: Bool {
+        !isProbe && (sessionFilePath != nil || holdSeconds == nil)
+    }
+
+    /// Why Galley can't start with these arguments. The probe replaces the session with its own Workspaces.
+    var mistake: String? {
+        workspaceLiveProbe && sessionFilePath == nil ? "--workspace-live-probe needs --session-file" : nil
     }
 
     public init(
@@ -248,7 +262,7 @@ private struct WorkspaceRelaunchExpectation: Codable, Sendable {
         let id: String
         let rootPath: String
         let activeFilePath: String
-        let expectedScrollY: Double
+        let place: DocumentPlace
         let chromeMode: String
     }
 
@@ -277,7 +291,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     private var isQuitWaiting = false
     private var saveFailuresOnScreen: [SaveFailure] = []
     var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
-    private var shouldPersistSessionOnTerminate = false
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
         self.configuration = configuration
@@ -326,14 +339,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             && !isWorkspaceRelaunchProbe
             && !configuration.inputLiveProbe
             && !configuration.appearanceLiveProbe
-
-        shouldPersistSessionOnTerminate = !isSmokeOnly
-            && !configuration.liveProbe
-            && !configuration.chromeLiveProbe
-            && !configuration.inputLiveProbe
-            && !configuration.appearanceLiveProbe
-            && !isWorkspaceRelaunchProbe
-            && (configuration.sessionFilePath != nil || configuration.holdSeconds == nil)
 
         let startupPath = configuration.openFilePath ?? pendingOpenURL?.path(percentEncoded: false)
         pendingOpenURL = nil
@@ -456,8 +461,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             return
         }
 
-        let shouldAttemptRestore = configuration.restoreSession
-            || (!isSmokeOnly && startupPath == nil && configuration.initialFilePath == nil)
+        let hasPath = startupPath != nil || configuration.initialFilePath != nil
+        let shouldAttemptRestore = configuration.restoreSession || configuration.keepsSession || (!isSmokeOnly && !hasPath)
 
         var restoredAnyWorkspace = false
         if shouldAttemptRestore {
@@ -470,17 +475,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
         }
 
-        if !restoredAnyWorkspace
-            && (!isSmokeOnly || startupPath != nil || configuration.initialFilePath != nil)
-        {
-            do {
-                try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
-            } catch {
-                fputs("error: failed to open startup target: \(error)\n", stderr)
-                fflush(stderr)
-                exit(1)
-            }
-        } else if restoredAnyWorkspace, startupPath != nil || configuration.initialFilePath != nil {
+        if hasPath || (!restoredAnyWorkspace && !isSmokeOnly) {
             do {
                 try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
             } catch {
@@ -489,6 +484,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 exit(1)
             }
         }
+
+        controller.workspaceCoordinator.keepsSession = configuration.keepsSession
 
         if configuration.showOutline {
             controller.setOutlineVisible(true)
@@ -570,11 +567,15 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if shouldPersistSessionOnTerminate {
-            _ = try? windowController?.saveSession()
+        if let windowController, windowController.workspaceCoordinator.keepsSession {
+            _ = try? windowController.saveSession()
         }
         inputCoordinator?.detach()
         windowController?.shutdownWorkspaces()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        windowController?.workspaceCoordinator.sessionDidChange()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1705,7 +1706,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             let snapshot = try controller.saveSession()
             if let activeId = snapshot.activeWorkspaceId {
                 let entries: [WorkspaceRelaunchExpectation.Entry] = snapshot.workspaces.compactMap { persisted in
-                    guard let activeFile = persisted.activeFile,
+                    guard let activeFile = persisted.activeFile, let place = activeFile.place,
                           let ws = controller.workspaceCoordinator.workspace(for: persisted.id)
                     else {
                         return nil
@@ -1714,7 +1715,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                         id: persisted.id.rawValue,
                         rootPath: persisted.rootPath,
                         activeFilePath: activeFile.path,
-                        expectedScrollY: activeFile.verticalScrollOffset,
+                        place: place,
                         chromeMode: ws.kind.defaultChromeMode.rawValue
                     )
                 }
@@ -1832,7 +1833,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     else {
                         return false
                     }
-                    return Set(afObj.keys) == Set(["path", "verticalScrollOffset"])
+                    return Set(afObj.keys) == Set(["path", "verticalScrollOffset", "place"])
                 }
             }
         } catch {
@@ -1882,10 +1883,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 CATransaction.flush()
 
                 let editor = controller.editorController
-                let observedY = controller.activeWorkspace.map {
-                    controller.workspaceCoordinator.verticalScrollOffset(of: $0, in: editor)
-                }
-                let delta = abs((observedY ?? .infinity) - CGFloat(entry.expectedScrollY))
+                let text = editor.textView.galleyTextStorage.string as NSString
+                let delta = editor.drift(
+                    from: .init(character: entry.place.top(in: text), y: entry.place.distanceFromTop)
+                )
                 maxScrollDelta = max(maxScrollDelta, delta)
 
                 let observedFilePath = controller.activeFileURL.map { CanonicalFilePath(url: $0).path }
@@ -2811,6 +2812,10 @@ enum GalleyApplication {
     static func main() {
         let launchStart = ContinuousClock.now
         let configuration = LaunchConfiguration.parse(arguments: CommandLine.arguments)
+        if let mistake = configuration.mistake {
+            fputs("error: \(mistake)\n", stderr)
+            exit(64)
+        }
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
 
