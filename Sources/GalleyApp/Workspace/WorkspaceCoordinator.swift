@@ -1230,10 +1230,14 @@ public final class WorkspaceCoordinator {
     }
 
     /// TextKit guesses the text above taller each time an unloaded text comes back. A relaunch starts from the first
-    /// guess, so the session file keeps that offset until the reader moves.
+    /// guess, so the session file counts from that offset while the page starts with the same line.
     func verticalScrollOffset(of session: WorkspaceSession, in editor: GalleyEditorController) -> CGFloat {
-        if let place = session.placeBeforeUnload, place.position == editor.readingPosition {
-            return place.verticalScrollOffset
+        if let place = session.placeBeforeUnload,
+           let before = place.position,
+           let now = editor.readingPosition,
+           before.character == now.character
+        {
+            return max(0, place.verticalScrollOffset + before.y - now.y)
         }
         return editor.verticalScrollOffset
     }

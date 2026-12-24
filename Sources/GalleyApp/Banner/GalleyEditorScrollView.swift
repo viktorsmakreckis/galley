@@ -41,7 +41,13 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         keepTextInPlace { super.setFrameSize(newSize) }
     }
 
+    /// AppKit scrolls then for a moment, when a bar is open.
+    private(set) var isTiling = false
+
     public override func tile() {
+        let isInside = isTiling
+        isTiling = true
+        defer { isTiling = isInside }
         let offset = contentView.bounds.origin
         super.tile()
         var top: CGFloat = 0

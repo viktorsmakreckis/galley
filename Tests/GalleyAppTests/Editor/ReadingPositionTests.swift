@@ -330,6 +330,125 @@ final class ReadingPositionTests: XCTestCase {
         reader.finishEvent()
     }
 
+    // MARK: - A place the reader has left
+
+    /// A long paragraph on a wide page. The text then ends on another line than on a narrow page.
+    private static func proseDocument(paragraphs: Int) -> String {
+        (1...paragraphs).map { number in
+            "Paragraph \(number). " + String(repeating: "The kettle hums while rain drums on the zinc roof. ", count: 3 + number * 7 % 25)
+        }.joined(separator: "\n\n") + "\n"
+    }
+
+    private func documentsWithProse() throws -> [URL] {
+        try documents() + [write(Self.proseDocument(paragraphs: 120), as: "prose.md")]
+    }
+
+    /// The wider page ends with the text, so the line from before cannot be at the top. The reader then scrolls away, and
+    /// at the end the scroll offset is the same again.
+    func testComingBackToTheEndIsANewPlace() throws {
+        for distance in [1, 40, 1_200] {
+            try forEachPlace(of: documentsWithProse(), shares: [1]) { reader, place in
+                reader.setWidth(860)
+                reader.scroll(to: 1)
+                reader.turnWheel(by: -200)
+                reader.setWidth(1_440)
+                reader.turnWheel(by: -distance)
+                reader.turnWheel(by: distance + 400)
+                XCTAssertTrue(reader.isAtTheEnd, place)
+                let before = reader.topLine
+                reader.setWidth(860)
+                assertStays(before, in: reader, "\(place), \(distance) pt away and back")
+            }
+        }
+    }
+
+    func testComingBackToTheTopIsANewPlace() throws {
+        for distance in [1, 40, 1_200] {
+            try forEachPlace(of: documentsWithProse(), shares: [0]) { reader, place in
+                reader.editor.find.open()
+                reader.finishEvent()
+                reader.turnWheel(by: -500)
+                reader.editor.find.close()
+                reader.finishEvent()
+                reader.turnWheel(by: distance)
+                reader.turnWheel(by: -distance - 400)
+                let before = reader.screenLines.first { $0.top > 130 }
+                reader.editor.find.open()
+                reader.finishEvent()
+                assertStays(before, in: reader, "\(place), \(distance) pt away and back")
+            }
+        }
+    }
+
+    /// TextKit corrects its guess of the text above by moving the text and the offset together.
+    func testATextThatMovesWithTheOffsetDoesNotEndThePlace() throws {
+        try forEachPlace(of: [Self.spec], shares: [0.42]) { reader, place in
+            // The page then starts with a line that is not the first one of the place.
+            reader.setWidth(860)
+            reader.scroll(to: 1)
+            reader.setWidth(1_440)
+            let before = reader.editor.readingPosition
+            let page = reader.editor.scrollView.contentView
+            let inset = reader.textView.textContainerInset
+            reader.textView.textContainerInset = NSSize(width: inset.width, height: inset.height + 17)
+            page.scroll(to: NSPoint(x: 0, y: page.bounds.minY + 17))
+            XCTAssertEqual(reader.editor.readingPosition, before, "\(place), with the text")
+            page.scroll(to: NSPoint(x: 0, y: page.bounds.minY - 1))
+            XCTAssertNotEqual(reader.editor.readingPosition, before, "\(place), without it")
+        }
+    }
+
+    /// AppKit arranges the bars and resizes the text on many occasions, and scrolls for a moment.
+    func testThePlaceHoldsUntilTheReaderScrolls() throws {
+        let other = try write("# Other\n", as: "other.md")
+        try forEachPlace(of: documentsWithProse(), shares: [0.42, 0.71, 1]) { reader, place in
+            reader.setWidth(1_000)
+            let before = reader.editor.readingPosition
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            let sidebar = reader.controller.chromeRootView.sidebarContainerView
+            let split = try XCTUnwrap(sidebar.superview as? NSSplitView)
+            for round in 1...3 {
+                let changes: [(String, () throws -> Void)] = [
+                    ("Find open", { reader.editor.find.open(showingReplace: round == 2) }),
+                    ("divider", { split.setPosition(CGFloat(220 + 47 * round), ofDividerAt: 0) }),
+                    ("arranged again", { reader.editor.scrollView.tile() }),
+                    ("width", { reader.setWidth(CGFloat(1_310 - 133 * round)) }),
+                    ("mode", { reader.controller.toggleViewMode(nil) }),
+                    ("Workspace", {
+                        try reader.controller.openStandaloneFile(at: other)
+                        reader.finishEvent()
+                        _ = try reader.controller.selectWorkspace(id: workspace.id)
+                    }),
+                    ("divider back", { split.setPosition(240, ofDividerAt: 0) }),
+                    ("Find closed", { reader.editor.find.close() })
+                ]
+                for (name, change) in changes {
+                    try change()
+                    reader.finishEvent()
+                    XCTAssertEqual(reader.editor.readingPosition, before, "\(place), round \(round), \(name)")
+                }
+            }
+        }
+    }
+
+    func testATextThatNeverSettlesShowsTheClosestStep() throws {
+        let reader = try Reader(write(Self.wrappedDocument(length: 60_000), as: "wrapped.md"), mode: .technicalIDE)
+        defer { reader.close() }
+        reader.scroll(to: 0.4)
+        let page = reader.editor.scrollView.contentView
+        var misses: [CGFloat] = [300, 200, 5, 400, 300, 200, 100, 90, 80]
+        var closest: CGFloat?
+        reader.editor.scroll {
+            let miss = misses.removeFirst()
+            if miss == 5 {
+                closest = page.bounds.minY
+            }
+            return page.bounds.minY + miss
+        }
+        XCTAssertTrue(misses.isEmpty)
+        XCTAssertEqual(page.bounds.minY, try XCTUnwrap(closest), accuracy: 1)
+    }
+
     // MARK: - Workspaces
 
     func testALoadedWorkspaceComesBackAtTheSameLine() throws {
@@ -382,6 +501,29 @@ final class ReadingPositionTests: XCTestCase {
                 _ = try reader.controller.selectWorkspace(id: workspace.id)
                 reader.finishEvent()
                 assertStays(before, in: reader, "\(place), \(moment)")
+            }
+        }
+    }
+
+    /// TextKit guesses the text above taller after each return, and a relaunch starts from the first guess.
+    func testTheSavedOffsetSurvivesAShortScrollAfterAReturn() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        let long = try write(Self.wrappedDocument(length: 260_000), as: "long.md")
+        try forEachPlace(of: [long], shares: [0.42, 0.71]) { reader, place in
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            let offset = reader.editor.verticalScrollOffset
+            for other in others {
+                try reader.controller.openStandaloneFile(at: other)
+            }
+            _ = try reader.controller.selectWorkspace(id: workspace.id)
+            reader.finishEvent()
+            XCTAssertGreaterThan(abs(reader.editor.verticalScrollOffset - offset), 100, "\(place): the guess did not change")
+            // The last one stays a little above, with the same line on top.
+            for (step, distance) in [(0, 0), (3, 0), (-3, 0), (-1, -1)] {
+                reader.turnWheel(by: step)
+                reader.turnWheel(by: distance - step)
+                let saved = reader.controller.workspaceCoordinator.verticalScrollOffset(of: workspace, in: reader.editor)
+                XCTAssertEqual(saved, offset + CGFloat(distance), accuracy: 1, "\(place), \(step) pt and to \(distance)")
             }
         }
     }

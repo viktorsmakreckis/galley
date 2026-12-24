@@ -149,9 +149,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private var isUpdatingSelectionProgrammatically = false
     private var isKeepingTextInPlace = false
-    /// The place that was last given back, where its line came to stand (lower, near the end of the text), and the scroll
-    /// offset for that.
-    private var restored: (position: ReadingPosition, y: CGFloat, offset: CGFloat)?
+    /// The place that was last given back, and where its line came to stand, which can be lower near the end.
+    /// Gone for good once the reader scrolls or edits.
+    private var restored: (position: ReadingPosition, y: CGFloat)?
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -1388,18 +1388,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Stays the same until the reader scrolls or edits, so that a change and its reverse give back the same page.
     var readingPosition: ReadingPosition? {
-        guard let restored else {
-            return firstLineOnPage
-        }
-        // TextKit can change its guess of the height above the page at any time. Without a scroll, the page then shows
-        // other text, and the reader has not left the line.
-        if abs(scrollView.contentView.bounds.minY - restored.offset) < 0.5 {
-            return restored.position
-        }
-        if let y = y(ofLineWith: restored.position.character), abs(y - restored.y) < 0.5 {
-            return restored.position
-        }
-        return firstLineOnPage
+        restored?.position ?? firstLineOnPage
     }
 
     private var firstLineOnPage: ReadingPosition? {
@@ -1433,7 +1422,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         scroll {
             y(ofLineWith: position.character).map { scrollView.contentView.bounds.minY + $0 - position.y }
         }
-        restored = y(ofLineWith: position.character).map { (position, $0, scrollView.contentView.bounds.minY) }
+        restored = y(ofLineWith: position.character).map { (position, $0) }
     }
 
     /// How far the line of `position` has moved on screen. Infinite when there is no such line.
@@ -1455,24 +1444,38 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Goes to `target` as far as the text allows. The target is looked up again after each step, because the layout of
     /// the page corrects the height of the text above it, and AppKit may scroll then too.
-    private func scroll(to target: () -> CGFloat?) {
+    ///
+    /// A text whose heights still change after eight steps gets the step that came closest to its target. The page is
+    /// then off by what was missing there.
+    func scroll(to target: () -> CGFloat?) {
         scrollTask?.cancel()
         scrollTask = nil
         let clipView = scrollView.contentView
-        var last = CGFloat.nan
-        for _ in 0..<8 {
-            guard let target = target() else {
-                return
-            }
-            let reachable = min(max(0, target), max(0, textView.frame.height - clipView.bounds.height))
-            // The display may round the offset, so the page never has to match the target exactly.
-            if abs(reachable - last) < 0.01, abs(clipView.bounds.minY - reachable) < 1 {
-                return
-            }
-            restoreScrollY(reachable)
-            layoutVisibleViewport()
-            last = reachable
+        func reachable() -> CGFloat? {
+            target().map { min(max(0, $0), max(0, textView.frame.height - clipView.bounds.height)) }
         }
+        guard var next = reachable() else {
+            return
+        }
+        var closest = (offset: next, miss: CGFloat.infinity)
+        for _ in 0..<8 {
+            restoreScrollY(next)
+            layoutVisibleViewport()
+            guard let now = reachable() else {
+                return
+            }
+            let miss = abs(clipView.bounds.minY - now)
+            // The display may round the offset, so the page never has to match the target exactly.
+            if abs(now - next) < 0.01, miss < 1 {
+                return
+            }
+            if miss < closest.miss {
+                closest = (clipView.bounds.minY, miss)
+            }
+            next = now
+        }
+        restoreScrollY(closest.offset)
+        layoutVisibleViewport()
     }
 
     private func y(ofLineWith character: Int) -> CGFloat? {
@@ -1480,9 +1483,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let range = makeTextRange(for: NSRange(location: character, length: 0)) else {
             return nil
         }
-        let layoutManager = textView.galleyTextLayoutManager
-        layoutManager.ensureLayout(for: range)
-        return layoutManager.textLayoutFragment(for: range.location).flatMap { fragment in
+        textView.galleyTextLayoutManager.ensureLayout(for: range)
+        return laidOutY(ofLineAt: range.location, character)
+    }
+
+    /// Asks for no layout, so it is safe while TextKit lays out the page. `nil` for a line without layout.
+    private func laidOutY(ofLineAt location: NSTextLocation, _ character: Int) -> CGFloat? {
+        textView.galleyTextLayoutManager.textLayoutFragment(for: location).flatMap { fragment in
             lines(of: fragment).last { $0.character <= character }?.y
         }
     }
@@ -2135,7 +2142,27 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func handleViewportBoundsDidChange() {
+        forgetPlaceIfTheReaderScrolled()
         syncViewportLineRangeFromLayout()
+    }
+
+    /// Runs at each scroll, and not when somebody asks for the place: at the top and at the end of the text, a reader
+    /// who scrolled away and back stands at the same offset again. `restore(_:)` sets the place after its own scroll.
+    private func forgetPlaceIfTheReaderScrolled() {
+        guard let restored, !editorScrollView.isTiling else {
+            return
+        }
+        // TextKit corrects its guess of the text above by moving the offset and the text together, and AppKit rounds
+        // the offset when the view leaves the window. The line then stays within a pixel. A reader moves it further.
+        let character = restored.position.character
+        let pixel = 1 / (textView.window?.backingScaleFactor ?? 2)
+        if let start = makeTextRange(for: NSRange(location: character, length: 0))?.location,
+           let y = laidOutY(ofLineAt: start, character),
+           abs(y - restored.y) < pixel * 0.75
+        {
+            return
+        }
+        self.restored = nil
     }
 
     private func syncViewportLineRangeFromLayout() {
