@@ -440,6 +440,12 @@ public final class CoordinatedDocumentIO: Sendable {
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }
+        // The coordinator opens the item itself before it calls back, and a named pipe would make it wait too.
+        let path = url.path(percentEncoded: false)
+        var info = stat()
+        if stat(path, &info) == 0, info.st_mode & S_IFMT != S_IFREG {
+            throw CoordinatedDocumentIOError.notRegularFile(path: path)
+        }
 
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
@@ -470,7 +476,8 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     private static func readSingleFD(url: URL, readPath: String) throws -> DocumentSnapshot {
-        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC)
+        // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
+        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if fd < 0 {
             let code = errno
             if code == ENOENT || code == ENOTDIR {
@@ -541,5 +548,16 @@ public final class CoordinatedDocumentIO: Sendable {
             return .fileNotFound(path: path)
         }
         return .coordinationFailed(path: path, message: error.localizedDescription)
+    }
+}
+
+extension CoordinatedDocumentIOError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notRegularFile(let path):
+            return "“\((path as NSString).lastPathComponent)” isn’t a file Galley can open."
+        default:
+            return nil
+        }
     }
 }

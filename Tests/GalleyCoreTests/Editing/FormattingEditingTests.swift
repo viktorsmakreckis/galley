@@ -363,6 +363,31 @@ final class FormattingEditingTests: XCTestCase {
         assertToggle(.italic, "‹*it* _it›_", "‹it it›")
     }
 
+    func testStrayDelimitersThatWouldPairWithNewOnesLeaveTheTextAlone() {
+        for text in ["a ***__[", "__***~~~", "~~a***![-", "![<\n***~~~"] {
+            assertNoToggle(.bold, "‹\(text)›")
+        }
+        for text in ["**~~~[", "a#~~~__", "*** ~~~__ ", "\u{FEFF}a~~~![__"] {
+            assertNoToggle(.strikethrough, "‹\(text)›")
+        }
+    }
+
+    func testAByteOrderMarkInsideTheTextChangesNothing() {
+        let mark = "\u{FEFF}"
+        assertRoundTrip(.bold, "one\n\n‹\(mark)two›", "one\n\n**‹\(mark)two›**")
+        assertRoundTrip(.inlineCode, "\(mark)‹two›", "\(mark)`‹two›`")
+        for style in MarkdownInlineStyle.allCases {
+            assertNoToggle(style, "- \(mark)‹ ›")
+        }
+
+        let accent = "\(mark)e\u{301}"
+        let base = UTF16Range(nsRange: NSRange(location: 1, length: 1))!
+        XCTAssertEqual(
+            MarkedText(text: accent, selection: base).assistant().toggle(.bold, selection: base)?.plan.replacementText,
+            "**e\u{301}**"
+        )
+    }
+
     func testDollarSignsDoNotHideStyles() {
         assertStepsOutAndIn(.inlineCode, "$5 for `a¦` or $7", "$5 for `a`¦ or $7")
         assertStepsOutAndIn(.inlineCode, "`$HOME¦`", "`$HOME`¦")

@@ -1,4 +1,5 @@
 import CTreeSitter
+import CTreeSitterMarkdownInline
 import Darwin
 
 public struct ChildSeekResult: Sendable, Equatable {
@@ -312,6 +313,7 @@ public final class SyntaxCursor {
 
 public final class ManagedTSParser {
     private let rawPointer: OpaquePointer
+    private let cpuTimeLimitNanoseconds: UInt64?
     private var hasCustomIncludedRanges = false
 
     private struct TwoSegmentReadPayload {
@@ -321,7 +323,8 @@ public final class ManagedTSParser {
         let secondCount: UInt32
     }
 
-    public init(language: OpaquePointer) {
+    /// With a limit, a parse that uses more processor time than that returns `nil`.
+    public init(language: OpaquePointer, cpuTimeLimitNanoseconds: UInt64? = nil) {
         guard let parser = ts_parser_new() else {
             preconditionFailure("ts_parser_new returned nil")
         }
@@ -330,6 +333,16 @@ public final class ManagedTSParser {
             preconditionFailure("ts_parser_set_language failed")
         }
         self.rawPointer = parser
+        self.cpuTimeLimitNanoseconds = cpuTimeLimitNanoseconds
+    }
+
+    /// A parser for the text inside one block. The grammar needs seconds for a few kilobytes of `**` and `__`
+    /// that never close, so it gets 50 ms. The slowest ordinary paragraphs need about 5 ms.
+    static func forInlineText() -> ManagedTSParser {
+        guard let language = tree_sitter_markdown_inline() else {
+            preconditionFailure("tree_sitter_markdown_inline returned nil")
+        }
+        return ManagedTSParser(language: language, cpuTimeLimitNanoseconds: 50_000_000)
     }
 
     deinit {
@@ -414,7 +427,25 @@ public final class ManagedTSParser {
                 encoding: TSInputEncodingUTF8,
                 decode: nil
             )
-            return ts_parser_parse(rawPointer, oldTree?.rawPointer, input)
+            guard let cpuTimeLimitNanoseconds else {
+                return ts_parser_parse(rawPointer, oldTree?.rawPointer, input)
+            }
+            // The thread's own clock, so that a busy Mac does not change which paragraphs are styled.
+            var deadline = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) + cpuTimeLimitNanoseconds
+            return withUnsafeMutablePointer(to: &deadline) { deadline in
+                let options = TSParseOptions(payload: UnsafeMutableRawPointer(deadline)) { state in
+                    guard let deadline = state?.pointee.payload else {
+                        return false
+                    }
+                    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) > deadline.load(as: UInt64.self)
+                }
+                let tree = ts_parser_parse_with_options(rawPointer, oldTree?.rawPointer, input, options)
+                if tree == nil {
+                    // Otherwise the next parse would go on with this text.
+                    ts_parser_reset(rawPointer)
+                }
+                return tree
+            }
         }
 
         return rawTree.map(ManagedTSTree.init(rawPointer:))

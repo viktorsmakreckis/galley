@@ -789,13 +789,21 @@ enum MarkdownRichTextExtractor {
             }
             let rawAllowedRanges = LinkMarkup.includedRanges(of: descriptor)
             var result: [RichTextInline] = []
-            engine.withInlineRoot(for: descriptor) { inlineRoot in
+            let parsed: Void? = engine.withInlineRoot(for: descriptor) { inlineRoot in
                 extractInlineChildren(
                     of: inlineRoot,
                     allowedRanges: allowedRanges,
                     rawAllowedRanges: rawAllowedRanges,
                     stripBoundaryDelimiters: .none,
                     inPipeTableCell: inPipeTableCell,
+                    into: &result
+                )
+            }
+            if parsed == nil {
+                // The paragraph ran out of parse time, and the editor shows it as plain text.
+                appendRawText(
+                    in: descriptor.byteRange.lowerBound.rawValue..<descriptor.byteRange.upperBound.rawValue,
+                    allowedRanges: allowedRanges,
                     into: &result
                 )
             }

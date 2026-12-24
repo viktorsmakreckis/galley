@@ -1,5 +1,4 @@
 import CTreeSitter
-import CTreeSitterMarkdownInline
 import Foundation
 
 struct InlineSpan {
@@ -28,14 +27,7 @@ struct InlineSpan {
 }
 
 final class InlineSpanParser {
-    private let parser: ManagedTSParser
-
-    init() {
-        guard let language = tree_sitter_markdown_inline() else {
-            preconditionFailure("tree_sitter_markdown_inline returned nil")
-        }
-        parser = ManagedTSParser(language: language)
-    }
+    private let parser = ManagedTSParser.forInlineText()
 
     /// Outer spans come before the spans inside them.
     func spans(in units: [UInt16]) -> [InlineSpan] {

@@ -61,6 +61,11 @@ struct TextSplice: Equatable {
 
 /// Splices in ascending order that do not overlap.
 extension [TextSplice] {
+    /// `nil` when two splices overlap, as when stray delimiters pair up with the ones just added.
+    var withoutOverlaps: [TextSplice]? {
+        zip(self, dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound } ? self : nil
+    }
+
     func mappedOffset(_ offset: Int) -> Int {
         var delta = 0
         for splice in self {

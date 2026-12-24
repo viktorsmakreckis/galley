@@ -421,6 +421,68 @@ final class SyntaxTests: XCTestCase {
         XCTAssertLessThanOrEqual(smallCache.cachedCount, 64)
     }
 
+    /// Without a limit, the shortest of these takes half a second and the longest minutes. 12 KB is a length where
+    /// the parser spends its time at the end of the text, long after its last parse action.
+    func testAParagraphThatIsTooSlowToParseStaysPlainAndIsNotTriedAgain() {
+        continueAfterFailure = false
+        for kilobytes in [4, 12, 16, 64] {
+            let paragraph = String(repeating: "**a __b ", count: kilobytes * 125)
+            let engine = DualGrammarEngine("Before **bold**.\n\n\(paragraph)\n\nAfter *italic*.\n")
+            engine.resetInlineCacheStats()
+
+            for lookup in 1...3 {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                let trees = engine.allInlineDescriptors().map { engine.withInlineRoot(for: $0, SyntaxNode.sExpression(of:)) }
+                let seconds = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+                XCTAssertLessThan(seconds, 1, "\(kilobytes) KB")
+                XCTAssertEqual(trees.count, 3)
+                XCTAssertTrue(trees[0]?.contains("strong_emphasis") ?? false)
+                XCTAssertNil(trees[1], "\(kilobytes) KB")
+                XCTAssertTrue(trees[2]?.contains("emphasis") ?? false, "the parser must start clean after it was stopped")
+                XCTAssertEqual(engine.inlineCacheStats.misses, 3, "lookup \(lookup)")
+                XCTAssertEqual(engine.inlineCacheStats.hits, 3 * (lookup - 1))
+            }
+        }
+    }
+
+    func testAHeadingThatIsTooSlowToParseKeepsItsPlainTitleAndSlug() {
+        let title = String(repeating: "**a __b ", count: 2_000).trimmingCharacters(in: .whitespaces)
+        let symbols = DocumentSymbolExtractor.extract(from: DualGrammarEngine("# \(title)\n\n# After *it*\n"))
+        XCTAssertEqual(symbols.map(\.title), [title, "After *it*"])
+        XCTAssertEqual(symbols.last?.slug, "after-it")
+        XCTAssertEqual(DocumentSymbolExtractor.githubSlug(for: title), symbols.first?.slug)
+    }
+
+    func testTheTimeLimitChangesNoParagraphInTheCorpus() throws {
+        let corpus = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".build/test-corpus/markdown")
+        let files = try FileManager.default.contentsOfDirectory(at: corpus, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "md" }
+        XCTAssertFalse(files.isEmpty, "run python3 scripts/generate-corpus.py")
+        let unlimited = ManagedTSParser(language: try XCTUnwrap(tree_sitter_markdown_inline()))
+        var compared = 0
+        for file in files {
+            let engine = DualGrammarEngine(FileCodec.decode(try Data(contentsOf: file)).text)
+            // The 50,000-line file repeats the same few kinds of paragraph.
+            for descriptor in engine.allInlineDescriptors().prefix(5_000) {
+                let expected = unlimited.parseSlice(
+                    buffer: engine.buffer,
+                    range: descriptor.byteRange,
+                    includedRanges: descriptor.includedRanges
+                )
+                let limited = engine.withInlineRoot(for: descriptor, SyntaxNodeSnapshot.init(node:))
+                XCTAssertNotNil(limited, "\(file.lastPathComponent) \(descriptor.byteRange)")
+                XCTAssertEqual(
+                    engine.withInlineRoot(for: descriptor, SyntaxNode.sExpression(of:)),
+                    expected?.sExpression()
+                )
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 1_000)
+    }
+
     func testDualGrammarEngineViewportLazyMaterializationFrontmatterAndAsyncOpen() async throws {
         let yamlDoc = "---\ntitle: Galley\n---\n\n# Real Heading\n"
         let yamlEngine = DualGrammarEngine(yamlDoc)
