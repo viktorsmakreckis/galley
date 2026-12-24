@@ -141,7 +141,7 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
     }
 }
 
-private extension Array {
+extension Array {
     func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Int {
         var low = 0
         var high = count

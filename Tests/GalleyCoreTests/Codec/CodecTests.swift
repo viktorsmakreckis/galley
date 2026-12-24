@@ -435,6 +435,82 @@ final class CodecTests: XCTestCase {
         }
     }
 
+    /// What stands at the place of `marked` in `new`. The bar marks the place in both.
+    private func follow(_ marked: String, to new: String, line: UInt = #line) throws -> String {
+        let offset = (marked as NSString).range(of: "|").location
+        let old = marked.replacingOccurrences(of: "|", with: "")
+        let place = try XCTUnwrap(BufferDiff.lineMap(from: old, to: new).place(of: offset), line: line)
+        return (new as NSString).replacingCharacters(in: NSRange(location: place.new, length: 0), with: "|")
+    }
+
+    func testAPlaceStaysWithItsLine() throws {
+        XCTAssertEqual(try follow("a\nb|b\nc\n", to: "a\nbb\nc\n"), "a\nb|b\nc\n")
+        XCTAssertEqual(try follow("a\nb|b\nc\n", to: "new\n\na\nbb\nc\n"), "new\n\na\nb|b\nc\n", "lines added above")
+        XCTAssertEqual(try follow("a\n|bb\nc\n", to: "a\nnew\nbb\nc\n"), "a\nnew\n|bb\nc\n", "added right above")
+        XCTAssertEqual(try follow("a\nx\nb|b\nc\n", to: "bb\nd\n"), "b|b\nd\n", "removed above, changed below")
+        XCTAssertEqual(try follow("é😀\nb|b\n", to: "😀😀é\né😀\nbb\n"), "😀😀é\né😀\nb|b\n", "counts UTF-16 units")
+        XCTAssertEqual(try follow("a\nb\n|", to: "a\nb\nc\n"), "a\nb\n|c\n", "the end of a text that grew")
+        XCTAssertEqual(try follow("a\nb|", to: "a\nb\nc"), "a\nb|\nc")
+    }
+
+    func testAPlaceStaysInALineThatWasEdited() throws {
+        XCTAssertEqual(try follow("a\nThe quick| fox\nc\n", to: "a\nThe quick red fox\nc\n"), "a\nThe quick| red fox\nc\n")
+        XCTAssertEqual(try follow("a\nThe quick f|ox\nc\n", to: "a\nThe slow old f|ox\nc\n".replacingOccurrences(of: "|", with: "")), "a\nThe slow old f|ox\nc\n")
+        XCTAssertEqual(try follow("- [ ] sh|ip it\n", to: "# Plan\n- [x] ship it\n"), "# Plan\n- [x] sh|ip it\n")
+    }
+
+    func testAPlaceOnALineThatIsGone() throws {
+        XCTAssertEqual(try follow("a\ngo|ne\nc\n", to: "a\nc\n"), "a\n|c\n", "the next line that is left")
+        XCTAssertEqual(try follow("a\ngo|ne\nalso gone\nc\n", to: "a\nother words\nc\n"), "a\nother words\n|c\n")
+        XCTAssertEqual(try follow("a\nb\ngo|ne\n", to: "a\nb\n"), "a\nb|\n", "the last line before it")
+        XCTAssertNil(BufferDiff.lineMap(from: "a\n", to: "zzz\n").place(of: 0))
+        XCTAssertNil(BufferDiff.lineMap(from: "a\n", to: "").place(of: 0))
+        XCTAssertNil(BufferDiff.lineMap(from: "", to: "a\n").place(of: 0))
+    }
+
+    func testAPlaceInTextsTooDifferentToCompare() throws {
+        let lines = (0..<9_000).map { "old \($0 * 7_919 % 9_000)" }
+        let others = (0..<9_000).map { "new \($0 * 7_919 % 9_000)" }
+        let old = (lines[..<6_000] + ["```", "The mark", "```"] + lines[6_000...]).joined(separator: "\n")
+        let new = (["```", "x", "```"] + others[..<7_000] + ["The mark"] + others[7_000...]).joined(separator: "\n")
+        let map = BufferDiff.lineMap(from: old, to: new)
+        XCTAssertFalse(map.isComplete)
+        let mark = (old: (old as NSString).range(of: "The mark").location, new: (new as NSString).range(of: "The mark").location)
+        for (offset, expected) in [(mark.old + 3, (mark.old + 3, mark.new + 3)), (mark.old - 4, mark), (mark.old + 9, mark)] {
+            let place = try XCTUnwrap(map.place(of: offset))
+            XCTAssertEqual(place.old, expected.0)
+            XCTAssertEqual(place.new, expected.1)
+        }
+
+        let unrelated = BufferDiff.lineMap(from: lines.joined(separator: "\n"), to: others[..<4_500].joined(separator: "\n"))
+        XCTAssertFalse(unrelated.isComplete)
+        XCTAssertNil(unrelated.place(of: 0))
+        let third = (lines[..<3_000].joined(separator: "\n") as NSString).length + 1
+        XCTAssertEqual(unrelated.placeByShare(of: third), (others[..<1_500].joined(separator: "\n") as NSString).length + 1)
+    }
+
+    /// Mixed line endings will go by these ranges too.
+    func testLinesOutsideTheChangesAreTheSame() {
+        let vocabulary = ["alpha", "beta", "", "emoji 👩‍👩‍👧‍👦", "café"]
+        var rng = SplitMix64(seed: 0x9)
+        for _ in 0..<200 {
+            let texts = (0..<2).map { _ in
+                (0..<Int(rng.next() % 14)).map { _ in vocabulary[Int(rng.next() % 5)] }.joined(separator: "\n")
+            }
+            let map = BufferDiff.lineMap(from: texts[0], to: texts[1])
+            var (old, new) = (0, 0)
+            for change in map.changes + [LineMap.Change(old: map.old.lines.count..<map.old.lines.count, new: map.new.lines.count..<map.new.lines.count)] {
+                XCTAssertEqual(map.old.lines[old..<change.old.lowerBound], map.new.lines[new..<change.new.lowerBound], "\(texts)")
+                (old, new) = (change.old.upperBound, change.new.upperBound)
+            }
+            for offset in 0...texts[0].utf16.count {
+                if let place = map.place(of: offset) {
+                    XCTAssertLessThanOrEqual(place.new, texts[1].utf16.count, "\(texts), \(offset)")
+                }
+            }
+        }
+    }
+
     func testAtomicFileWriterReplacesOnlyWhatItMay() throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-replace-tests-\(UUID().uuidString)", isDirectory: true)
