@@ -165,6 +165,23 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
+    func testALinkThatChangesAndChangesBackDuringTheSaveIsNotFollowedEither() async throws {
+        let desk = try makeDesk(["notes/one.md": "same\n", "notes/two.md": "same\n"])
+        try link(desk, "notes/link.md", to: "one.md")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/link.md"))
+        desk.type("new ")
+        let disk = makeSlow(desk.url("notes/two.md"))
+        desk.press("s")
+        try link(desk, "notes/link.md", to: "two.md")
+        try await waitUntil { disk.isHoldingASave || !desk.errors.isEmpty }
+        try link(desk, "notes/link.md", to: "one.md")
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/two.md"), "same\n")
+        XCTAssertEqual((desk.errors as? [SaveFailure])?.map(\.reason), [.linkChangedMeanwhile])
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
     func testAFolderLinkThatChangesDuringTheSaveIsNotFollowedEither() async throws {
         let desk = try makeDesk(["notes/v1/x.md": "same\n", "notes/v2/x.md": "same\n"])
         try link(desk, "notes/now", to: "v1")

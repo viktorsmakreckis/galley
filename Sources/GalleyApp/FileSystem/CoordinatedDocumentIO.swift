@@ -321,7 +321,8 @@ public final class CoordinatedDocumentIO: Sendable {
 
         let fileURL: URL
         do {
-            fileURL = try AtomicFileWriter.followingLinks(url)
+            // A link may have changed since the user asked for the save.
+            fileURL = try replaceable?.fileURL ?? AtomicFileWriter.followingLinks(url)
         } catch let error as AtomicFileWriterError {
             throw CoordinatedDocumentIOError.atomicWriteError(error)
         }
