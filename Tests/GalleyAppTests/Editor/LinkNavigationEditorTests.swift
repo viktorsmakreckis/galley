@@ -111,7 +111,8 @@ final class LinkNavigationEditorTests: XCTestCase {
         for (link, place) in [
             ("[a]", "target.md # Target"),
             ("[b]", "a b.md ## Setup"),
-            ("[c]", "a b.md # Target"),
+            // Names no heading, so it goes back to where [b] left the file.
+            ("[c]", "a b.md ## Setup"),
             ("[d]", "index.md ## Details"),
             ("[e]", "index.md # Index"),
             ("[f]", "target.md ## Größe & Co."),
@@ -185,10 +186,10 @@ final class LinkNavigationEditorTests: XCTestCase {
     }
 
     func testAFileURLOpensInGalley() throws {
-        let browser = try makeBrowser(["a.md": "# A\n", "b c.md": "# B\n\n## Two\n"])
+        let browser = try makeBrowser(["a.md": "# A\n", "b c.md": "# B\n\n## Two\n", "d.md": "# D\n"])
         let url = browser.root.appendingPathComponent("b c.md")
-        try Data("[f](\(url.absoluteString)#two)\n".utf8).write(to: browser.root.appendingPathComponent("a.md"))
-        try browser.open("a.md")
+        try Data("[f](\(url.absoluteString)#two)\n".utf8).write(to: browser.root.appendingPathComponent("d.md"))
+        try browser.open("d.md")
         browser.follow("[f]")
         XCTAssertEqual(browser.place, "b c.md ## Two")
         XCTAssertEqual(browser.openedURLs, [])
