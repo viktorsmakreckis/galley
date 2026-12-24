@@ -192,6 +192,52 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(edited.fragment(of: "Ladder").layoutFragmentFrame, fresh.fragment(of: "Ladder").layoutFragmentFrame)
     }
 
+    func testEveryRowOfATableHasTheSameColumns() {
+        let editor = EditorHarness((1...60).map { part in
+            """
+            Pier \(part)
+
+            | Boat | Work |
+            |---|---|
+            | Gull | Paint |
+            | Tern | Rope |
+            | **Heron** | `scrape` the **whole** hull |
+
+            """
+        }.joined(separator: "\n"))
+        var columns: [String: Set<[CGFloat]>] = [:]
+        let layoutManager = editor.textView.galleyTextLayoutManager
+        var pier = ""
+        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: []) { fragment in
+            let text = (fragment.textElement as! NSTextParagraph).attributedString.string
+            if text.hasPrefix("Pier") {
+                pier = text
+            }
+            if case .pipeTable(let row) = (fragment as! GalleyLayoutFragment).decoration.blockSurface {
+                columns[pier, default: []].insert(row.columnWidths)
+            }
+            return true
+        }
+        XCTAssertEqual(columns.count, 60)
+        XCTAssertEqual(columns.filter { $0.value.count > 1 }.keys.sorted(), [], "tables with crooked columns")
+    }
+
+    func testTheCaretClosesTheLineItLeaves() {
+        let editor = EditorHarness((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
+        func marksShown(on needle: String) -> Bool {
+            let line = editor.fragment(of: needle).textElement as! NSTextParagraph
+            let font = line.attributedString.attribute(.font, at: 5, effectiveRange: nil) as! NSFont
+            return font.pointSize > 2
+        }
+        editor.select(NSRange(location: editor.range("number** 20\n").location, length: 0))
+        XCTAssertTrue(marksShown(on: "Rope **number** 20\n"))
+        editor.textView.scrollToEndOfDocument(nil)
+        editor.layout()
+        editor.select(NSRange(location: editor.range("number** 290\n").location, length: 0))
+        XCTAssertFalse(marksShown(on: "Rope **number** 20\n"))
+        XCTAssertTrue(marksShown(on: "Rope **number** 290\n"))
+    }
+
     private func assertLooksFreshlyOpened(_ reader: Reader, _ moment: String, in folder: URL, line: UInt = #line) throws {
         let copy = folder.appendingPathComponent("copy-\(UUID().uuidString).md")
         try reader.textView.galleyTextStorage.string.write(to: copy, atomically: true, encoding: .utf8)

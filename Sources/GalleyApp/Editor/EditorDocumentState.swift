@@ -33,6 +33,7 @@ public final class EditorDocumentState {
     private static let recenterOverscanLines = 60
     private static let scrollOverscanLines = 40
     private static let scrollEdgeThresholdLines = 15
+    private static let longestWholeTable = 128
 
     public private(set) var engine: DualGrammarEngine
     public private(set) var metadata: DocumentMetadata
@@ -215,7 +216,8 @@ public final class EditorDocumentState {
         }
 
         let oldSelection = activeSelection
-        let oldPlan = currentPlan
+        // The plan moves along with the screen. It has to be back at the old caret to close what that caret opened.
+        let oldPlan = oldSelection.map(plan(covering:)) ?? currentPlan
         activeSelection = clampedSelection
         invalidateAccessibilityCache()
 
@@ -311,7 +313,6 @@ public final class EditorDocumentState {
         replacement: String,
         newSelection: UTF16Range?
     ) -> [NSRange] {
-        let oldPlan = currentPlan
         let oldTotalUTF16 = engine.bridge.utf16CodeUnitCount
         let clampedOldLower = min(oldUTF16Range.lowerBound.rawValue, oldTotalUTF16)
         let clampedOldUpper = min(max(clampedOldLower, oldUTF16Range.upperBound.rawValue), oldTotalUTF16)
@@ -321,6 +322,14 @@ public final class EditorDocumentState {
         else {
             return []
         }
+        // An undo can change text far from the caret, and the caret then leaves the place it was in.
+        var leftByCaret: [NSRange] = []
+        if let selection = activeSelection,
+           selection.upperBound < safeOldRange.lowerBound || selection.lowerBound > safeOldRange.upperBound
+        {
+            leftByCaret = updateSelection(UTF16Range(emptyAt: safeLower))
+        }
+        let oldPlan = plan(covering: safeOldRange)
         openStyles.textChanged(in: safeOldRange, to: replacement)
         let shapedByOldCaret = engine.textShapedByCaret(at: activeSelection)
 
@@ -368,7 +377,9 @@ public final class EditorDocumentState {
         let newPlan = currentPlan
 
         let deltaUTF16 = replacement.utf16.count - safeOldRange.length
-        var extraDirtyRanges: [UTF16Range] = []
+        var extraDirtyRanges = leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
+            remapRange($0, past: safeOldRange, delta: deltaUTF16)
+        }
         // The caret has left for the place of the edit. An edit in the item itself does not change its look.
         if let shifted = shapedByOldCaret.flatMap({ shift($0, past: safeOldRange, delta: deltaUTF16) }) {
             extraDirtyRanges.append(shifted)
@@ -779,9 +790,10 @@ public final class EditorDocumentState {
         if let cached = pipeTableLayoutCache[key] {
             return cached.rowsByLine[line]
         }
+        let whole = planOfWholeTable(table) ?? (table, plan)
         let snapshot = PipeTableLayoutEngine.buildSnapshot(
-            table: table,
-            plan: plan,
+            table: whole.table,
+            plan: whole.plan,
             engine: engine,
             theme: theme,
             containerWidth: containerWidth,
@@ -789,6 +801,25 @@ public final class EditorDocumentState {
         )
         pipeTableLayoutCache[key] = snapshot
         return snapshot.rowsByLine[line]
+    }
+
+    /// The plan hides Markdown marks only in its own lines. A table that reaches past them would get other column
+    /// widths than its rows further on, so it needs a plan of its own. Longer tables would make every key press slow.
+    private func planOfWholeTable(_ table: PipeTableDescriptor) -> (table: PipeTableDescriptor, plan: ConcealmentPlan)? {
+        guard let first = engine.bridge.lineIndex(for: table.fullRange.lowerBound),
+              let last = table.fullRange.upperBound.advanced(by: -1).flatMap({ engine.bridge.lineIndex(for: $0) }),
+              first < viewportLineRange.lowerBound || last > viewportLineRange.upperBound,
+              last.rawValue - first.rawValue < Self.longestWholeTable
+        else {
+            return nil
+        }
+        let plan = ConcealmentPlan.build(
+            engine: engine,
+            lineRange: first...last,
+            selection: activeSelection,
+            chromeMode: chromeMode
+        )
+        return plan.pipeTables.first { $0.fullRange == table.fullRange }.map { ($0, plan) }
     }
 
     private func resolveBlockSurface(
