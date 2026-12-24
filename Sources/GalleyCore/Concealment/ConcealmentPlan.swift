@@ -890,7 +890,9 @@ private struct PlanBuilder {
         }
 
         let fullStart = Int(ts_node_start_byte(node))
-        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: Int(ts_node_end_byte(node)))
+        // In a list or quote the node also holds the prefix of the line after the closing fence.
+        let rawFullEnd = Int(ts_node_end_byte(closingDelimiterNode ?? node))
+        let fullEnd = trimTrailingLineBreak(startByte: fullStart, endByte: rawFullEnd)
         guard let fullUTF16 = mapper.utf16Range(forByteStart: fullStart, end: fullEnd) else {
             return
         }

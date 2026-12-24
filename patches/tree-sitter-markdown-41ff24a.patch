@@ -1,0 +1,51 @@
+Two fixes for GFM tables on top of tree-sitter-markdown 41ff24a (v0.5.4).
+Apply them with scripts/regenerate-markdown-parser.sh.
+
+1. grammar.js: a table cell may be empty, as in `||b|` and `|a|||`.
+2. scanner.c: every cell of a delimiter row needs a '-', so `|  |  |` is an ordinary row.
+
+--- a/tree-sitter-markdown/grammar.js
++++ b/tree-sitter-markdown/grammar.js
+@@ -452,14 +452,15 @@
+                 choice(
+                     seq(
+                         repeat1(prec.right(seq(
+-                            choice(
++                            // GFM allows a cell with nothing in it, such as `||b|`.
++                            optional(choice(
+                                 seq(
+                                     optional($._whitespace),
+                                     $.pipe_table_cell,
+                                     optional($._whitespace)
+                                 ),
+                                 alias($._whitespace, $.pipe_table_cell)
+-                            ),
++                            )),
+                             '|',
+                         ))),
+                         optional($._whitespace),
+--- a/tree-sitter-markdown/src/scanner.c
++++ b/tree-sitter-markdown/src/scanner.c
+@@ -1335,10 +1335,10 @@
+         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+             advance(s, lexer);
+         }
++        // Every cell of a delimiter row has at least one '-'. Without this check
++        // an empty row such as `|  |  |` turns the row above it into a header.
+         if (lexer->lookahead == '|') {
+-            delimiter_cell_count++;
+-            advance(s, lexer);
+-            continue;
++            return false;
+         }
+         if (lexer->lookahead == ':') {
+             advance(s, lexer);
+@@ -1365,7 +1365,7 @@
+         }
+         if (lexer->lookahead == '|') {
+             if (!had_one_minus) {
+-                delimiter_cell_count++;
++                return false;
+             }
+             advance(s, lexer);
+             continue;

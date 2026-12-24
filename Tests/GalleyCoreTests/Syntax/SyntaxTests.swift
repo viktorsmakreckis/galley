@@ -263,6 +263,36 @@ final class SyntaxTests: XCTestCase {
         XCTAssertEqual(reparsed.sExpression(), cold.sExpression())
     }
 
+    /// Fails when an update of the vendored grammar loses a part of patches/tree-sitter-markdown-41ff24a.patch.
+    func testVendoredGrammarKeepsBothTablePatches() throws {
+        let rowCases = [
+            ("scanner.c: a row of empty cells is not a delimiter row", "|  |  |  |"),
+            ("grammar.js: a cell may be empty", "||Ann|May|"),
+            ("grammar.js: a cell may be empty at the end", "|Build|||"),
+        ]
+        for (patch, row) in rowCases {
+            let engine = DualGrammarEngine("|A|B|C|\n|---|---|---|\n|1|2|3|\n\(row)\n|4|5|6|\n\nAfter\n", stabilize: false)
+            let tree = engine.blockSExpression()
+            XCTAssertFalse(tree.contains("ERROR"), "\(patch): \(tree)")
+
+            var rows: [String] = []
+            var paragraphs: [String] = []
+            engine.withBlockTree { blockTree in
+                SyntaxNode.forEachDescendant(of: blockTree.rootNode(), in: nil) { node in
+                    let text = engine.buffer.string(in: SyntaxNode.byteRange(of: node)) ?? ""
+                    if SyntaxNode.isType(node, "pipe_table_row") {
+                        rows.append(text)
+                    } else if SyntaxNode.isType(node, "paragraph") {
+                        paragraphs.append(text)
+                    }
+                    return true
+                }
+            }
+            XCTAssertEqual(rows, ["|1|2|3|", row, "|4|5|6|"], patch)
+            XCTAssertEqual(paragraphs, ["After\n"], patch)
+        }
+    }
+
     func testSyntaxCursorTrailingBlankLineLinearFallback() throws {
         let doc = "# Heading One\n\nFirst paragraph.\n\n\n\n## Heading Two\n\nSecond paragraph.\n\n\n"
         let engine = DualGrammarEngine(doc, stabilize: false)

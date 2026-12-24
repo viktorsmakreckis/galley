@@ -2343,6 +2343,46 @@ final class EditorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(blocks, minimumBlocks, "\(context): blocks on screen", file: file, line: line)
     }
 
+    func testTypingAnEmptyRowKeepsTheTableAndTheTextBelowIt() throws {
+        let hosted = HostedEditor(chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        let table = "| Name | Role |\n|---|---|\n| Ann | Lead |"
+        controller.loadDocument(text: "# Top\n\n\(table)\n\n## After\n\n| K | V |\n|---|---|\n| a | b |\n\n## Last\n")
+        let rowEnd = try nsRange(of: "| Lead |", in: controller.textView.galleyTextStorage.string)
+        controller.setSelection(NSRange(location: NSMaxRange(rowEnd), length: 0))
+        hosted.refreshLayout()
+
+        for (key, rows) in [("\n", 3), ("|", 4), (" ", 4), (" ", 4), ("|", 4), (" ", 4), (" ", 4), ("|", 4)] {
+            controller.textView.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
+            hosted.refreshLayout()
+            let typed = controller.textView.galleyTextStorage.string
+            XCTAssertEqual(controller.documentState.currentPlan.pipeTables.map(\.rows.count), [rows, 3], typed)
+            XCTAssertEqual(
+                DocumentSymbolExtractor.extract(from: controller.documentState.engine).map(\.title),
+                ["Top", "After", "Last"],
+                typed
+            )
+        }
+    }
+
+    func testTextAfterACodeBlockInAListIsNotDrawnAsCode() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+            let controller = hosted.controller
+            controller.loadDocument(text: "Top\n\n- item\n\n  ```sh\n  run\n  ```\n  **after** the block\n")
+            hosted.refreshLayout()
+            let text = controller.textView.galleyTextStorage.string
+            let codeRange = try nsRange(of: "run", in: text)
+            let code = try XCTUnwrap(layoutFragment(atUTF16Offset: codeRange.location, in: controller))
+            XCTAssertNotNil(code.decoration.fencedCodeChrome, "\(mode)")
+            let afterRange = try nsRange(of: "**after**", in: text)
+            let after = try XCTUnwrap(layoutFragment(atUTF16Offset: afterRange.location, in: controller))
+            XCTAssertNil(after.decoration.fencedCodeChrome, "\(mode)")
+        }
+    }
+
     func testTablesFillTextColumnWhenAlwaysVisibleScrollerAppearsAndDisappears() throws {
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
             let hosted = HostedEditor(chromeMode: mode)
