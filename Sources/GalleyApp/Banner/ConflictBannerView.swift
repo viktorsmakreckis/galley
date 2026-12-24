@@ -42,7 +42,11 @@ internal enum BannerButtonStyle {
 
 @MainActor
 internal final class BannerActionButton: NSButton {
-    let style: BannerButtonStyle
+    var style: BannerButtonStyle {
+        didSet { applyStyle() }
+    }
+    /// The second half of a double-click and the repeats of a key that is held down do nothing.
+    var ignoresRepeatedPresses = false
     private let blocksFocus: Bool
     private var isPressed = false
 
@@ -87,7 +91,7 @@ internal final class BannerActionButton: NSButton {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled else {
+        guard isEnabled, !(ignoresRepeatedPresses && event.clickCount > 1) else {
             return
         }
         isPressed = true
@@ -95,6 +99,12 @@ internal final class BannerActionButton: NSButton {
         super.mouseDown(with: event)
         isPressed = false
         applyStyle()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !(ignoresRepeatedPresses && event.isARepeat) {
+            super.keyDown(with: event)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {

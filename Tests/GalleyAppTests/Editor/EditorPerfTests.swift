@@ -754,7 +754,20 @@ final class EditorPerfTests: XCTestCase {
                 hosted.window.displayIfNeeded()
                 CATransaction.flush()
             }
+            func waitForAddresses() {
+                while !find.isUpToDate {
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+                }
+            }
+            /// The second press answers the question about hidden matches.
+            func replaceAll() {
+                find.findBarReplaceAll(find.bar)
+                if find.bar.question != nil {
+                    find.findBarReplaceAll(find.bar)
+                }
+            }
             refresh()
+            waitForAddresses()
             let original = controller.textView.galleyTextStorage.string
             let count = controller.layoutManagerDelegate.matchHighlights.ranges.count
             func run(_ name: String, prepare: () -> Void, _ body: @escaping () -> Void) {
@@ -787,12 +800,17 @@ final class EditorPerfTests: XCTestCase {
                     undoManager.undo()
                 }
                 refresh()
+                waitForAddresses()
             }
             run("refresh", prepare: {}, refresh)
-            run("replaceAll", prepare: undoIfReplaced) { find.findBarReplaceAll(find.bar) }
+            run("replaceAll", prepare: undoIfReplaced, replaceAll)
             XCTAssertNotEqual(controller.textView.galleyTextStorage.string, original)
             undoIfReplaced()
-            run("undoReplaceAll", prepare: { find.findBarReplaceAll(find.bar) }) { undoManager.undo() }
+            func replaceAgain() {
+                waitForAddresses()
+                replaceAll()
+            }
+            run("undoReplaceAll", prepare: replaceAgain) { undoManager.undo() }
             XCTAssertEqual(controller.textView.galleyTextStorage.string, original)
         }
     }
