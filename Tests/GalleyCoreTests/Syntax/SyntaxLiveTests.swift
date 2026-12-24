@@ -110,6 +110,11 @@ final class SyntaxLiveTests: XCTestCase {
         let x = 1
         ```
 
+        | Name | Role | Due |
+        | --- | :-: | --: |
+        | Ann || May |
+        ||Bob||
+
         Setext Title
         ------------
         """
@@ -142,6 +147,10 @@ final class SyntaxLiveTests: XCTestCase {
             "- ",
             "---\n",
             "===\n",
+            "|",
+            "||",
+            "\n|  |  |  |",
+            "\n|Build|||\n",
             "[txt](https://x.test)",
             "日本語",
             "太字**強調**",
