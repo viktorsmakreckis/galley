@@ -670,13 +670,19 @@ public final class GalleyTextView: NSTextView {
     /// AppKit scrolls here, to a line of its own choice. The text far from the screen gets the new width only now.
     public override func viewDidEndLiveResize() {
         func end() {
-            super.viewDidEndLiveResize()
+            holdingViewportRange { super.viewDidEndLiveResize() }
             galleyTextLayoutManager.isInLiveResize = false
         }
         guard let keepTextInPlace else {
             return end()
         }
         keepTextInPlace(end)
+    }
+
+    /// While it takes a new size, NSTextView uses the range of the lines on the page without holding on to it. A layout
+    /// pass in between puts another range in its place, and AppKit then used freed memory.
+    private func holdingViewportRange(during resize: () -> Void) {
+        withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
     }
 
     private var roomBelowText: CGFloat = 0
@@ -692,7 +698,7 @@ public final class GalleyTextView: NSTextView {
         let room = max(0, (height ?? 0) - text)
         if room != roomBelowText {
             roomBelowText = room
-            super.setFrameSize(NSSize(width: frame.width, height: text + room))
+            holdingViewportRange { super.setFrameSize(NSSize(width: frame.width, height: text + room)) }
         }
     }
 
@@ -702,7 +708,7 @@ public final class GalleyTextView: NSTextView {
         // With another width or a new layer, AppKit passes on the height that the view has.
         let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
         roomBelowText = max(0, (heightForLastHeading?(height) ?? 0) - height)
-        super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText))
+        holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
             return
