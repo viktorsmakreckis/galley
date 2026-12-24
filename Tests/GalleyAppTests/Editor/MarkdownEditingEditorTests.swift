@@ -36,6 +36,12 @@ final class MarkdownEditingEditorTests: XCTestCase {
         (.key(.enter), "> one\n> ¦\n", "> one\n\n¦\n"),
         (.key(.enter), "- one\n- ¦", "- one\n\n¦"),
         (.key(.enter), "- one ‹two› 👩‍👩‍👧\n", "- one \n- ¦👩‍👩‍👧\n"),
+        (.key(.enter), "1. one¦\n   1. two\n2. three\n", "1. one\n   1. ¦\n   2. two\n2. three\n"),
+        (.key(.enter), "9. one¦\n10. two\n\n    text\n", "9. one\n10. ¦\n11. two\n\n    text\n"),
+        (.key(.enter), "- one\n  - two\n  - ¦\n  - three\n", "- one\n  - two¦\n  - three\n"),
+        (.key(.enter), "- one\n  - ¦\n", "- one\n- ¦\n"),
+        (.key(.enter), "- **one¦**\n", "- **one**\n- ¦\n"),
+        (.key(.enter), "- a\n  ```\n    one¦\n  ```\n", "- a\n  ```\n    one\n    ¦\n  ```\n"),
         (.key(.tab), "- one\n- tw¦o\n", "- one\n  - tw¦o\n"),
         (.key(.tab), "- one\n- t‹wo\n- thr›ee\n", "- one\n  - t‹wo\n  - thr›ee\n"),
         (.key(.backtab), "- one\n  - t‹wo\n  - thr›ee\n", "- one\n- t‹wo\n- thr›ee\n"),
@@ -79,6 +85,21 @@ final class MarkdownEditingEditorTests: XCTestCase {
             }
             XCTAssertEqual(editor.textView.willSwitchToNSLayoutManagerCount, 0)
             XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
+        }
+    }
+
+    func testTabMovesSeveralLinesOfCodeInOneUndoStep() {
+        let start = "- a\n  ```\n  ‹if x {\n  \ty\n\n  }›\n  ```\n- b\n"
+        let indented = "- a\n  ```\n  \t‹if x {\n  \t\ty\n\n  \t}›\n  ```\n- b\n"
+        let editor = makeEditor(start)
+        for (key, before, after) in [(EditorHarness.Key.tab, start, indented), (.backtab, indented, start)] {
+            editor.press(key)
+            XCTAssertEqual(editor.marked, after, "\(key)")
+            editor.select(NSRange(location: 0, length: 0))
+            editor.undo()
+            XCTAssertEqual(editor.marked, before, "undo \(key)")
+            editor.redo()
+            XCTAssertEqual(editor.marked, after, "redo \(key)")
         }
     }
 
@@ -141,6 +162,18 @@ final class MarkdownEditingEditorTests: XCTestCase {
                 }
                 XCTAssertEqual(editor.marked, before + expected + after)
             }
+        }
+    }
+
+    func testReturnEndsAStyleThatWasJustTyped() {
+        for (command, mark) in [(CommandId.toggleBold, "**"), (.toggleItalic, "*"), (.toggleStrikethrough, "~~"), (.toggleInlineCode, "`")] {
+            let editor = makeEditor("- ¦\n")
+            editor.run(command)
+            editor.type("one")
+            editor.press(.enter)
+            XCTAssertEqual(rememberedStyles(in: editor), [])
+            editor.type("two")
+            XCTAssertEqual(editor.marked, "- \(mark)one\(mark)\n- two¦\n")
         }
     }
 
@@ -288,7 +321,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
     }
 
     func testKeysDuringCompositionOnlyCommitIt() {
-        for key in [EditorHarness.Key.enter, .tab, .backtab] {
+        for key in [EditorHarness.Key.enter, .controlEnter, .tab, .backtab] {
             let editor = makeEditor("- one\n  - two\n  - three ¦\n")
             editor.compose("にほん")
             editor.press(key)
@@ -308,7 +341,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
                 super.discardMarkedText()
             }
         }
-        for key in [EditorHarness.Key.enter, .tab, .backtab] {
+        for key in [EditorHarness.Key.enter, .controlEnter, .tab, .backtab] {
             let editor = makeEditor("- one\n  - two ¦\n")
             object_setClass(try XCTUnwrap(editor.textView.inputContext), InputContext.self)
             InputContext.discards = 0
@@ -342,6 +375,9 @@ final class MarkdownEditingEditorTests: XCTestCase {
             (.enter, "¦", "\n¦"),
             (.enter, "```\n- a¦\n```\n", "```\n- a\n¦\n```\n"),
             (.enter, "---\ntags:\n- a¦\n---\n", "---\ntags:\n- a\n¦\n---\n"),
+            (.controlEnter, "one¦", "one\n¦"),
+            (.controlEnter, "- one¦\n- two\n", "- one\n¦\n- two\n"),
+            (.controlEnter, "- ‹one›\n", "- \n¦\n"),
             (.tab, "one¦", "one\t¦"),
             (.tab, "¦", "\t¦"),
             (.tab, "‹one›\ntwo", "\t¦\ntwo"),
@@ -356,7 +392,14 @@ final class MarkdownEditingEditorTests: XCTestCase {
     }
 
     func testTabAndShiftTabDoNothingAtTheirLimit() {
-        for (key, text) in [(EditorHarness.Key.tab, "- one\n    - tw¦o\n"), (.backtab, "- on¦e\n")] {
+        for (key, text) in [
+            (EditorHarness.Key.tab, "- one\n    - tw¦o\n"),
+            (.backtab, "- on¦e\n"),
+            (.tab, "‹one\ntwo\n\nthree›\n"),
+            (.tab, "| a | b |\n|---|---|\n| ‹c | d |\n| e› | f |\n"),
+            (.tab, "one ‹two\n\n```\nco›de\n```\n"),
+            (.backtab, "```\n‹one\ntwo›\n```\n")
+        ] {
             let editor = makeEditor(text)
             editor.press(key)
             XCTAssertEqual(editor.marked, text, "\(key)")

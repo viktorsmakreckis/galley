@@ -212,6 +212,7 @@ final class EditorHarness {
     enum Key {
         case enter
         case shiftEnter
+        case controlEnter
         case tab
         case backtab
         case escape
@@ -221,15 +222,20 @@ final class EditorHarness {
     /// It goes through the queue first, because that is what sets `NSApp.currentEvent`.
     func press(_ key: Key) {
         let (characters, keyCode): (String, UInt16) = switch key {
-        case .enter, .shiftEnter: ("\r", 36)
+        case .enter, .shiftEnter, .controlEnter: ("\r", 36)
         case .tab: ("\t", 48)
         case .backtab: ("\u{19}", 48)
         case .escape: ("\u{1B}", 53)
         }
+        let modifiers: NSEvent.ModifierFlags = switch key {
+        case .backtab, .shiftEnter: .shift
+        case .controlEnter: .control
+        case .enter, .tab, .escape: []
+        }
         let event = NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: key == .backtab || key == .shiftEnter ? .shift : [],
+            modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber,
             context: nil,
