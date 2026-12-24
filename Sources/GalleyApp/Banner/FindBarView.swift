@@ -53,14 +53,12 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     public let previousButton: NSButton
     public let nextButton: NSButton
     public let replaceRowButton: NSButton
-    public var replaceButton: NSButton { replaceAction }
-    public var replaceAllButton: NSButton { replaceAllAction }
+    let replaceButton: BannerActionButton
+    let replaceAllButton: BannerActionButton
     public let doneButton: NSButton
 
     weak var delegate: (any FindBarViewDelegate)?
 
-    private let replaceAction: BannerActionButton
-    private let replaceAllAction: BannerActionButton
     private let card = FlippedBannerContainerView()
     private let queryBox: FindBarFieldBox
     private let replacementBox: FindBarFieldBox
@@ -83,10 +81,10 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         replaceRowButton = FindBarButton(
             .symbol("chevron.forward"), label: "Show Replace", toolTip: "Show Replace (⌥⌘F)", isPlain: true
         )
-        replaceAction = BannerActionButton(
+        replaceButton = BannerActionButton(
             title: "Replace", style: .secondarySlate, blocksFocus: false, target: nil, action: nil
         )
-        replaceAllAction = BannerActionButton(
+        replaceAllButton = BannerActionButton(
             title: "Replace All", style: .secondarySlate, blocksFocus: false, target: nil, action: nil
         )
         doneButton = BannerActionButton(title: "Done", style: .secondarySlate, blocksFocus: false, target: nil, action: nil)
@@ -94,7 +92,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         replacementBox = FindBarFieldBox(field: replacementField, symbol: "arrow.2.squarepath")
         super.init(frame: .zero)
 
-        replaceAllAction.ignoresRepeatedPresses = true
+        replaceAllButton.ignoresRepeatedPresses = true
         wantsLayer = true
         card.wantsLayer = true
         card.layer?.cornerRadius = 8
@@ -302,9 +300,9 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     private func applyReplaceRowVisibility() {
         if !showsReplaceRow {
             question = nil
-        }
-        if !showsReplaceRow, fieldEditor?.isDescendant(of: replacementField) == true {
-            focusQuery()
+            if fieldEditor?.isDescendant(of: replacementField) == true {
+                focusQuery()
+            }
         }
         for view in [replacementBox, replaceButton, replaceAllButton] {
             view.isHidden = !showsReplaceRow
@@ -329,18 +327,18 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     }
 
     private func applyQuestion() {
-        replaceAction.title = question.map { "Replace \($0.inText.formatted()) in Text" } ?? "Replace"
-        replaceAllAction.title = question.map { "Replace All \($0.all.formatted())" } ?? "Replace All"
-        replaceAction.style = question == nil ? .secondarySlate : .primaryAmber
-        replaceAction.keyEquivalent = question == nil ? "" : "\r"
-        replaceAction.ignoresRepeatedPresses = question != nil
+        replaceButton.title = question.map { "Replace \($0.inText.formatted()) in Text" } ?? "Replace"
+        replaceAllButton.title = question.map { "Replace All \($0.all.formatted())" } ?? "Replace All"
+        replaceButton.style = question == nil ? .secondarySlate : .primaryAmber
+        replaceButton.keyEquivalent = question == nil ? "" : "\r"
+        replaceButton.ignoresRepeatedPresses = question != nil
         needsLayout = true
         guard question != nil else {
             return
         }
         // Another press of the same key must not choose the answer that changes what nobody sees.
-        if window?.firstResponder === replaceAllAction {
-            window?.makeFirstResponder(replaceAction)
+        if window?.firstResponder === replaceAllButton {
+            window?.makeFirstResponder(replaceButton)
         }
         NSAccessibility.post(
             element: window ?? self,
@@ -350,7 +348,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     }
 
     var announcement: String {
-        "\(status.text). \(replaceAction.title), or \(replaceAllAction.title)."
+        "\(status.text). \(replaceButton.title), or \(replaceAllButton.title)."
     }
 
     private func applyStatus() {
