@@ -137,6 +137,8 @@ run_step() {
         if [[ "$rc" -eq 124 ]]; then
             sed -n '/^::group::/,$p' "$out_file" >&2
         else
+            # The failed test is often not among the last lines.
+            grep -E "error:|Test Case '.*' failed" "$out_file" | head -n 40 >&2 || true
             tail -n 40 "$out_file" >&2 || true
         fi
     else
