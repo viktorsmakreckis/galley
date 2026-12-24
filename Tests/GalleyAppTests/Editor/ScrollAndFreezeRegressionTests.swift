@@ -133,6 +133,35 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(reader.lines.first?.number, 1, "the very top", line: line)
     }
 
+    /// The text gets shorter, and the page stood below its new end. TextKit moved the last lines down to the page, and
+    /// further up there was a hole in the text, or nothing at all at its top.
+    func testNoLineIsMissingAfterTheWindowGetsWider() throws {
+        let paragraphs = (1...120).map { number in
+            "Pier \(number). " + String(repeating: "Scrape the hull and look at every plank before the tide turns. ", count: 3 + number * 7 % 20)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-wider-\(UUID().uuidString).md")
+        try (paragraphs.joined(separator: "\n\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            for part in [0.6, 1] as [CGFloat] {
+                let reader = try Reader(file, mode: mode, size: NSSize(width: 860, height: 800))
+                defer { reader.close() }
+                XCTAssertLessThan(reader.textView.galleyTextStorage.length, GalleyTextView.fullLayoutLimit.characters)
+                for _ in 0..<2 {
+                    reader.jump(to: part)
+                }
+                let height = reader.textView.frame.height
+                reader.window.setContentSize(NSSize(width: 1_440, height: 800))
+                reader.finishEvent()
+                XCTAssertLessThan(reader.textView.frame.height, height, "\(mode) at \(part)")
+                XCTAssertEqual(turnWheelToTheEnd(reader, by: -360).faults, [], "\(mode) at \(part), up")
+                XCTAssertEqual(reader.lines.first?.number, 1, "\(mode) at \(part), the very top")
+                XCTAssertEqual(turnWheelToTheEnd(reader, by: 360).faults, [], "\(mode) at \(part), down")
+                XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "\(mode) at \(part), the very end")
+            }
+        }
+    }
+
     private struct WheelTurn {
         var steps = 0
         var faults: [String] = []
