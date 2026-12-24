@@ -253,10 +253,10 @@ final class V11OraclesTests: XCTestCase {
             func offset(of needle: String, _ distance: Int = 0) -> Int {
                 (text as NSString).range(of: needle).location + distance
             }
-            func moveCaret(to offset: Int) -> CGFloat {
+            func moveCaret(to offset: Int) throws -> CGFloat {
                 editor.setSelection(NSRange(location: offset, length: 0))
                 app.refreshLayout()
-                return editor.scrollView.contentView.bounds.origin.y
+                return try editor.heightOnScreen(ofLineAt: middle + block.utf16.count)
             }
             func width(_ location: Int, _ length: Int) -> CGFloat {
                 editor.concealedWidth(for: NSRange(location: location, length: length))
@@ -266,8 +266,8 @@ final class V11OraclesTests: XCTestCase {
 
             let rest = offset(of: "Caret rests here.")
             textView.scrollRangeToVisible(NSRange(location: rest, length: block.utf16.count))
-            let scrollY = moveCaret(to: rest)
-            XCTAssertGreaterThan(scrollY, 100_000)
+            let below = try moveCaret(to: rest)
+            XCTAssertGreaterThan(editor.scrollView.contentView.bounds.minY, 100_000)
 
             for (source, markers, caret) in [
                 ("- parent item", 0..<1, 0),
@@ -283,9 +283,9 @@ final class V11OraclesTests: XCTestCase {
             ] {
                 let start = offset(of: source)
                 XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden")
-                XCTAssertEqual(moveCaret(to: start + caret), scrollY, "\(mode) \(source): entering scrolled")
+                XCTAssertEqual(try moveCaret(to: start + caret), below, accuracy: 0.001, "\(mode) \(source): entering moved the text below")
                 XCTAssertGreaterThan(width(start + markers.lowerBound, markers.count), 2, "\(mode) \(source) is shown")
-                XCTAssertEqual(moveCaret(to: rest), scrollY, "\(mode) \(source): leaving scrolled")
+                XCTAssertEqual(try moveCaret(to: rest), below, accuracy: 0.001, "\(mode) \(source): leaving moved the text below")
                 XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden again")
             }
             for number in ["1. first number", "1) nested number"] {

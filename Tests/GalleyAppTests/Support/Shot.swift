@@ -25,10 +25,6 @@ struct Shot {
         }
     }
 
-    init(of window: NSWindow, scale: Int = 2) {
-        self.init(of: window.contentView!.superview!, scale: scale)
-    }
-
     /// Paragraphs under each other on an empty ground, each as if nothing could cut it off.
     init(of fragments: [GalleyLayoutFragment], appearance: NSAppearance, scale: Int = 2) {
         let margin: CGFloat = 80
@@ -153,9 +149,5 @@ struct Shot {
             points(ink.minY - box.minY), points(box.maxY - ink.maxY),
             points(ink.minX - box.minX), points(box.maxX - ink.maxX)
         )
-    }
-
-    func save(to file: URL) throws {
-        try bitmap.representation(using: .png, properties: [:])!.write(to: file)
     }
 }

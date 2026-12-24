@@ -901,12 +901,13 @@ final class EditorTests: XCTestCase {
 
         let fragmentBefore = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
         let wrapBefore = fragmentBefore.textLineFragments.count
+        let lineBelow = try nsRange(of: "Line 46 ", in: document).location
 
         for iteration in 0..<10 {
-            let beforeRevealY = controller.scrollView.contentView.bounds.origin.y
+            let beforeRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
             controller.setSelection(NSRange(location: insideOffset, length: 0))
             hosted.refreshLayout()
-            let afterRevealY = controller.scrollView.contentView.bounds.origin.y
+            let afterRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
             let fragmentRevealed = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
             XCTAssertEqual(fragmentRevealed.textLineFragments.count, wrapBefore)
             XCTAssertFalse(controller.documentState.currentPlan.revealedDelimiterSpans.isEmpty)
@@ -916,10 +917,10 @@ final class EditorTests: XCTestCase {
                 "Reveal iteration \(iteration) jumped vertically by \(afterRevealY - beforeRevealY)pt"
             )
 
-            let beforeCollapseY = controller.scrollView.contentView.bounds.origin.y
+            let beforeCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
             controller.setSelection(NSRange(location: outsideOffset, length: 0))
             hosted.refreshLayout()
-            let afterCollapseY = controller.scrollView.contentView.bounds.origin.y
+            let afterCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
             let fragmentCollapsed = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
             XCTAssertEqual(fragmentCollapsed.textLineFragments.count, wrapBefore)
             XCTAssertTrue(controller.documentState.currentPlan.revealedDelimiterSpans.isEmpty)
@@ -2811,6 +2812,7 @@ final class EditorTests: XCTestCase {
         controller.scrollView.reflectScrolledClipView(controller.scrollView.contentView)
         hosted.refreshLayout()
 
+        let lineBelow = try nsRange(of: "Filler line 51 ", in: scrollDoc).location
         for target in toggleTargets {
             let match = try nsRange(of: target.needle, in: scrollDoc)
             let insideOffset = match.location + target.offsetDelta
@@ -2819,20 +2821,20 @@ final class EditorTests: XCTestCase {
             hosted.refreshLayout()
 
             for iteration in 0..<10 {
-                let beforeRevealY = controller.scrollView.contentView.bounds.origin.y
+                let beforeRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 controller.setSelection(NSRange(location: insideOffset, length: 0))
                 hosted.refreshLayout()
-                let afterRevealY = controller.scrollView.contentView.bounds.origin.y
+                let afterRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 XCTAssertEqual(
                     abs(afterRevealY - beforeRevealY),
                     0.0,
                     "\(target.label) reveal iteration \(iteration) jumped by \(afterRevealY - beforeRevealY)pt"
                 )
 
-                let beforeCollapseY = controller.scrollView.contentView.bounds.origin.y
+                let beforeCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 controller.setSelection(NSRange(location: outsideLine, length: 0))
                 hosted.refreshLayout()
-                let afterCollapseY = controller.scrollView.contentView.bounds.origin.y
+                let afterCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 XCTAssertEqual(
                     abs(afterCollapseY - beforeCollapseY),
                     0.0,

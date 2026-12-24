@@ -135,7 +135,7 @@ final class LineMetricsAndSpacingTests: XCTestCase {
         ] {
             let editor = open(text + "\n\nLast\n", mode)
             let line = Double(editor.frame(at: editor.range("EHE").location).height)
-            let (above, below, left, _, _) = try space(from: "HHH", to: "EHE", in: editor)
+            let (above, below, _, _, _) = try space(from: "HHH", to: "EHE", in: editor)
             // The last line of each card is a fence, and the first line of frontmatter is too.
             let (roomAbove, roomBelow) = (above - (inset - 1) * line, below - line)
             XCTAssertEqual(roomAbove, roomBelow, accuracy: 0.5, "\(name) \(mode)")
@@ -335,7 +335,6 @@ final class LineMetricsAndSpacingTests: XCTestCase {
                     let editor = open("Intro\n\n\n\n" + form.replacingOccurrences(of: "%", with: word) + "\n\nLast\n", mode)
                     defer { editor.window.close() }
                     editor.window.appearance = NSAppearance(named: .darkAqua)
-                    editor.select(editor.range(word))
                     editor.select(NSRange(location: editor.range(word).location, length: 0))
                     let page = Shot(of: editor.controller.scrollView)
                     let fragment = editor.fragment(of: word)
