@@ -322,9 +322,13 @@ final class NewlineEditingTests: XCTestCase {
         // Not right before them.
         assertEnter("- **o¦ne**", "- **o\n- ¦ne**")
         assertEnter("- **one**¦", "- **one**\n- ¦")
-        // Outside lists and quotes, Return is what it was.
-        assertPlainEnter("**one¦**")
-        assertPlainEnter("# **one¦**")
+        // Outside lists and quotes too.
+        assertEnter("a **one¦** two", "a **one**\n¦ two")
+        assertEnter("# **one¦**", "# **one**\n¦")
+        assertEnter("[one¦](u)\r\nb", "[one](u)\r\n¦\r\nb")
+        assertPlainEnter("**o¦ne**")
+        assertPlainEnter("2 * 3 ¦* 4")
+        assertPlainEnter("```\n**one¦**\n```")
     }
 
     func testNestedClosingMarksAllEnd() {

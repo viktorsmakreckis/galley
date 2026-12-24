@@ -27,10 +27,9 @@ extension MarkdownEditAssistant {
 
         let prefix = source.prefix(of: line)
         guard let lastContainer = prefix.containers.last else {
-            guard let ended = endingStyles(at: selection, openStyles: openStyles), container(on: line, at: caret) != nil else {
-                return nil
+            return endingStyles(at: selection, openStyles: openStyles).flatMap {
+                breakLine(replacing: $0.range, with: $0.text + newline)
             }
-            return breakLine(replacing: ended.range, with: ended.text + newline)
         }
         let item = lastContainer.marker.isQuote
             ? nil
