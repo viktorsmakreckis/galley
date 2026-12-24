@@ -365,6 +365,38 @@ final class NewlineEditingTests: XCTestCase {
         XCTAssertEqual(end, MarkedText("- **one** \n- ¦"))
     }
 
+    func testMarksThatCloseNothingStay() {
+        assertPlainEnter("5 *3 ¦* 2")
+        assertPlainEnter("see *.txt and foo ¦* bar")
+        assertPlainEnter("char *p ¦* q")
+        assertPlainEnter("a ~b ¦~ c")
+        assertPlainEnter("**Note\n¦** b")
+        assertEnter("- x **2 ¦** 3", "- x **2 \n- ¦** 3")
+    }
+
+    /// Judged by a second reader (cmark-gfm, through Foundation): where the marks move, every letter keeps its style.
+    func testReturnNeverStylesOtherText() throws {
+        var random = SplitMix64(seed: 49)
+        let tokens = ["a", "b3", "c", " ", " ", " ", "*", "*", "**", "_", "__", "~", "~~", "`", "[", "](u)"]
+        var edits = 0
+        for _ in 0..<6_000 {
+            let text = "a" + (0..<Int.random(in: 3...9, using: &random)).map { _ in tokens.randomElement(using: &random)! }.joined()
+            let start = MarkedText(text + "¦").selecting(Int.random(in: 1...text.utf16.count, using: &random))
+            guard let plan = start.assistant().insertNewline(selection: start.selection) else {
+                continue
+            }
+            let end = start.applying(plan)
+            let (before, after) = (try RenderedMarkdown(start.text), try RenderedMarkdown(end.text))
+            // Some odd marks look different in the editor than in the other reader, whatever Return does.
+            guard before == RenderedMarkdown(spans: InlineSpanParser().spans(in: Array(start.text.utf16)), of: start.text) else {
+                continue
+            }
+            edits += 1
+            XCTAssertEqual(after.withoutBlanks, before.withoutBlanks, "\(start) --> \(end)")
+        }
+        XCTAssertGreaterThan(edits, 100)
+    }
+
     func testAStyleWithoutTextGoesAway() {
         for style in MarkdownInlineStyle.allCases {
             let start = MarkedText("- a¦").pressing(style)

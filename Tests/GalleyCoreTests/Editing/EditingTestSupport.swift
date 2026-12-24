@@ -133,6 +133,29 @@ struct RenderedMarkdown: Equatable {
 
     init() {}
 
+    var withoutBlanks: RenderedMarkdown {
+        var result = RenderedMarkdown()
+        for (unit, style) in zip(units, styles) where !unit.isBlank && !unit.isLineBreak {
+            result.units.append(unit)
+            result.styles.append(style)
+        }
+        return result
+    }
+
+    /// What the editor makes of `text`.
+    init(spans: [InlineSpan], of text: String) {
+        let styled: [(InlineSpan.Kind, MarkdownInlineStyle)] = [
+            (.strong, .bold), (.emphasis, .italic), (.strikethrough, .strikethrough), (.code, .inlineCode)
+        ]
+        let marks = spans.filter { $0.kind != .atom }.flatMap { [$0.opening, $0.closing] }
+        for (offset, unit) in text.utf16.enumerated() where !marks.contains(where: { $0.contains(offset) }) {
+            units.append(unit)
+            styles.append(Set(spans.filter { $0.content.contains(offset) }.flatMap { span in
+                styled.filter { $0.0 == span.kind }.map(\.1)
+            }))
+        }
+    }
+
     init(_ markdown: String) throws {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let text = try AttributedString(markdown: markdown, options: options)

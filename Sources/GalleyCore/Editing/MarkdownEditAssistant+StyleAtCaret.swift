@@ -25,8 +25,13 @@ extension MarkdownEditAssistant {
         return start(style, at: selection, in: pairs)
     }
 
-    /// The styles around `selection`, outermost first, and the text they are in.
-    private func stylePairs(around selection: Range<Int>, openStyles: OpenStyles) -> (placed: PlacedRun, pairs: [StylePair])? {
+    /// The styles around `selection`, outermost first, and the text they are in. `asShown` leaves out marks that only
+    /// pair up once a letter is typed at the caret.
+    private func stylePairs(
+        around selection: Range<Int>,
+        openStyles: OpenStyles,
+        asShown: Bool = false
+    ) -> (placed: PlacedRun, pairs: [StylePair])? {
         var open = openStyles
         open.selectionChanged(to: selection)
         // Inside a known pair, only its own text matters, whatever stands around it.
@@ -36,7 +41,8 @@ extension MarkdownEditAssistant {
         guard let placed, placed.selection.lowerBound >= 0, placed.selection.upperBound <= placed.run.units.count else {
             return nil
         }
-        let seen = placed.run.pairs(around: placed.selection.upperBound).map { $0.shifted(opening: placed.base, closing: placed.base) }
+        let seen = placed.run.pairs(around: placed.selection.upperBound, asShown: asShown)
+            .map { $0.shifted(opening: placed.base, closing: placed.base) }
         // The rules of Markdown may give the delimiters of a known pair other partners, as in `*done.*¦2*3`.
         let pairs = (open.pairs + seen.filter { $0.nests(with: open.pairs) })
             .sorted { $0.opening.lowerBound < $1.opening.lowerBound }
@@ -51,7 +57,7 @@ extension MarkdownEditAssistant {
         let line = source.line(at: selection.upperBound)
         let next = line.units[(selection.upperBound - line.start)...].first { $0 != .space }
         guard let next, "*_~`])".utf16.contains(next),
-              let (placed, pairs) = stylePairs(around: selection, openStyles: openStyles)
+              let (placed, pairs) = stylePairs(around: selection, openStyles: openStyles, asShown: true)
         else {
             return nil
         }
