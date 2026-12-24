@@ -300,11 +300,11 @@ final class V11OraclesTests: XCTestCase {
                     let character = NSRange(location: offset(of: needle, distance), length: 1)
                     return try XCTUnwrap(editor.selectionFrames(for: character).first, needle)
                 }
-                func drawnMark(before source: String, _ markerLength: Int) throws -> [Pixel] {
+                func drawnMark(before source: String, _ markerLength: Int) throws -> Shot {
                     let text = try frame(of: source, markerLength)
                     let mark = NSRect(x: floor(text.minX) - 20, y: floor(text.midY) - 9, width: 18, height: 18)
-                    let drawn = try pixels(in: mark, of: textView)
-                    XCTAssertGreaterThan(drawn.count { $0.differs(from: drawn[0]) }, 12, "\(context): no mark before \(source)")
+                    let drawn = Shot(of: textView, in: mark)
+                    XCTAssertNotNil(drawn.ink(in: drawn.whole, on: drawn.color(0, 0)), "\(context): no mark before \(source)")
                     return drawn
                 }
 
@@ -313,14 +313,14 @@ final class V11OraclesTests: XCTestCase {
                 }
                 let empty = try drawnMark(before: "- [ ] open task", 6)
                 let ticked = try drawnMark(before: "- [x] done task", 6)
-                XCTAssertGreaterThan(zip(empty, ticked).count { $0.differs(from: $1) }, 40, "\(context): both checkboxes look alike")
+                XCTAssertGreaterThan(empty.rows(differingFrom: ticked).count, 16, "\(context): both checkboxes look alike")
 
                 let itemAbove = try frame(of: "- [x] done task", 6)
                 let marker = try frame(of: "---\n\n| Key")
                 let gap = NSRect(x: ceil(marker.minX), y: ceil(itemAbove.maxY), width: 300, height: ceil(marker.maxY - itemAbove.maxY))
-                let drawn = try pixels(in: gap, of: textView)
-                let fullRows = stride(from: 0, to: drawn.count, by: Int(gap.width)).count { row in
-                    drawn[row..<row + Int(gap.width)].allSatisfy { $0.differs(from: drawn[0]) }
+                let drawn = Shot(of: textView, in: gap)
+                let fullRows = (0..<drawn.height).count { y in
+                    (0..<drawn.width).allSatisfy { Shot.differ(drawn.color($0, y), drawn.color(0, 0), by: 4) }
                 }
                 XCTAssertGreaterThan(fullRows, 0, "\(context): no rule between the list and the table")
             }
@@ -354,41 +354,6 @@ final class V11OraclesTests: XCTestCase {
             XCTAssertTrue(spoken.hasPrefix(frontmatter), "frontmatter is read as written")
             XCTAssertEqual(textView.galleyTextStorage.string, text)
             app.assertTextKit2Clean(context: "Tier 1 in \(mode)")
-        }
-    }
-
-    private struct Pixel {
-        let channels: SIMD4<Int16>
-
-        func differs(from other: Pixel) -> Bool {
-            let difference = channels &- other.channels
-            return max(difference.max(), (0 &- difference).max()) > 4
-        }
-    }
-
-    private func pixels(in area: NSRect, of view: NSView) throws -> [Pixel] {
-        let width = Int(area.width), height = Int(area.height)
-        let bitmap = try XCTUnwrap(
-            NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: width,
-                pixelsHigh: height,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: width * 4,
-                bitsPerPixel: 32
-            )
-        )
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            view.cacheDisplay(in: area, to: bitmap)
-        }
-        let bytes = UnsafeRawPointer(try XCTUnwrap(bitmap.bitmapData))
-        return (0..<width * height).map { index -> Pixel in
-            let channels = bytes.loadUnaligned(fromByteOffset: index * 4, as: SIMD4<UInt8>.self)
-            return Pixel(channels: SIMD4<Int16>(truncatingIfNeeded: channels))
         }
     }
 

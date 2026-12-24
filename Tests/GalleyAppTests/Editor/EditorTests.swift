@@ -1491,32 +1491,6 @@ final class EditorTests: XCTestCase {
         XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": " YES "]))
     }
 
-    private func renderFragmentsToBitmap(
-        _ fragments: [GalleyLayoutFragment],
-        appearance: NSAppearance
-    ) {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: 800,
-            height: 200,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            XCTFail("Failed to allocate bitmap CGContext")
-            return
-        }
-        appearance.performAsCurrentDrawingAppearance {
-            for fragment in fragments {
-                let bounds = fragment.renderingSurfaceBounds
-                XCTAssertFalse(bounds.isNull)
-                fragment.draw(at: CGPoint(x: 90, y: 20), in: ctx)
-            }
-        }
-    }
-
     private func paragraphAttributedString(
         atUTF16Offset offset: Int,
         in controller: GalleyEditorController,
@@ -1622,7 +1596,7 @@ final class EditorTests: XCTestCase {
                 let ord2Style = try XCTUnwrap(ord2Info.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
                 XCTAssertGreaterThan(ord2Style.headIndent, ord2Style.firstLineHeadIndent)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [
                         rootInfo.fragment,
                         level2Info.fragment,
@@ -1780,7 +1754,7 @@ final class EditorTests: XCTestCase {
                     NSUnderlineStyle.single.rawValue
                 )
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [openFrag, doneFrag, upperFrag, ordOpenFrag, ordDoneFrag, quotedFrag],
                     appearance: appearance
                 )
@@ -1879,7 +1853,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: starRange), 0.05)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: underRange), 0.05)
 
-                renderFragmentsToBitmap([dashFrag, starFrag, underFrag, quoteFrag], appearance: appearance)
+                assertDrawn([dashFrag, starFrag, underFrag, quoteFrag], appearance: appearance)
 
                 controller.setSelection(NSRange(location: dashRange.location + 1, length: 0))
                 hosted.refreshLayout()
@@ -1892,44 +1866,17 @@ final class EditorTests: XCTestCase {
         }
     }
 
-    private func renderFragmentsToBitmapPixels(
+    /// Each paragraph leaves something on an empty page.
+    private func assertDrawn(
         _ fragments: [GalleyLayoutFragment],
         appearance: NSAppearance,
-        width: Int = 1000,
-        height: Int = 360
-    ) -> [UInt8] {
-        let bytesPerRow = width * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let rendered = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
-            guard let baseAddress = rawBuffer.baseAddress,
-                  let ctx = CGContext(
-                      data: baseAddress,
-                      width: width,
-                      height: height,
-                      bitsPerComponent: 8,
-                      bytesPerRow: bytesPerRow,
-                      space: colorSpace,
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  )
-            else {
-                return false
-            }
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: 1, y: -1)
-            appearance.performAsCurrentDrawingAppearance {
-                var drawY: CGFloat = 16
-                for fragment in fragments {
-                    let bounds = fragment.renderingSurfaceBounds
-                    XCTAssertFalse(bounds.isNull)
-                    fragment.draw(at: CGPoint(x: 80, y: drawY), in: ctx)
-                    drawY += max(1, fragment.layoutFragmentFrame.height)
-                }
-            }
-            return true
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        for fragment in fragments {
+            let shot = Shot(of: [fragment], appearance: appearance, scale: 1)
+            XCTAssertNotNil(shot.ink(in: shot.whole, on: shot.color(0, 0), by: 4), file: file, line: line)
         }
-        XCTAssertTrue(rendered, "Failed to allocate bitmap CGContext")
-        return pixels
     }
 
     private func pipeTableRowModel(
@@ -2073,7 +2020,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.underlineColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.strikethroughColor, at: col1Del.location, effectiveRange: nil) as? NSColor, theme.secondaryTextColor)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [headerInfo.fragment, delimInfo.fragment, bodyInfo.fragment, secondBodyInfo.fragment, quotedInfo.fragment],
                     appearance: appearance
                 )
@@ -2102,7 +2049,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertNil(activeLinkInfo.paragraph.attribute(.link, at: activeLinkInfo.localOffset, effectiveRange: nil))
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escapedPipe.location, length: 1)), 0.05)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [activeHeaderInfo.fragment, activeBodyInfo.fragment, activeSecondInfo.fragment],
                     appearance: appearance
                 )
@@ -2269,11 +2216,11 @@ final class EditorTests: XCTestCase {
         let freshDelimFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: delimOffset, in: controller))
         let freshPr17Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))
         let freshPr18Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr18Offset, in: controller))
-        let lightPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: light)
-        let darkPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: dark)
-        XCTAssertTrue(lightPixels.contains { $0 != 0 }, "Expected non-empty Light bitmap")
-        XCTAssertTrue(darkPixels.contains { $0 != 0 }, "Expected non-empty Dark bitmap")
-        XCTAssertNotEqual(lightPixels, darkPixels, "Expected distinct Light and Dark table renders")
+        let lightTable = Shot(of: [freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: light)
+        let darkTable = Shot(of: [freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: dark)
+        let ground = lightTable.color(lightTable.width / 2, lightTable.height / 2)
+        let darkGround = darkTable.color(darkTable.width / 2, darkTable.height / 2)
+        XCTAssertGreaterThan(Shot.contrast(ground, darkGround), 10, "Expected a light and a dark table")
 
         controller.setSelection(NSRange(location: pr19Offset + 2, length: 0))
         hosted.refreshLayout()
@@ -2572,7 +2519,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: yamlAutolink.location, length: 1)), 2.0)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: yamlBodyStars.location, length: 2)), 0.05)
 
-                renderFragmentsToBitmap([yOpen.fragment, yTitle.fragment, yClose.fragment], appearance: appearance)
+                assertDrawn([yOpen.fragment, yTitle.fragment, yClose.fragment], appearance: appearance)
 
                 controller.loadDocument(text: tomlDoc, stabilize: true)
                 controller.setSelection(NSRange(location: 0, length: 0))
@@ -2595,7 +2542,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: tomlLiteral.location, length: 2)), 4.0)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: tomlBodyItal.location, length: 1)), 0.05)
 
-                renderFragmentsToBitmap([tOpen.fragment, tSection.fragment, tClose.fragment], appearance: appearance)
+                assertDrawn([tOpen.fragment, tSection.fragment, tClose.fragment], appearance: appearance)
 
                 assertZeroTextKit1Fallbacks(controller, context: "frontmatter mode=\(mode) appearance=\(appearanceName.rawValue)")
             }
