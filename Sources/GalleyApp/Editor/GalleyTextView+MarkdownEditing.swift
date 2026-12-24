@@ -10,7 +10,8 @@ extension GalleyTextView {
         guard !commitMarkedText() else {
             return
         }
-        guard let plan = selection.flatMap(editAssistant.insertNewline(selection:)) else {
+        let openStyles = documentState.openStyles
+        guard let plan = selection.flatMap({ editAssistant.insertNewline(selection: $0, openStyles: openStyles) }) else {
             super.insertNewline(sender)
             return
         }
@@ -89,7 +90,7 @@ extension GalleyTextView {
         documentState.openStyles = toggle.openStyles
     }
 
-    /// Returns `false` when no list item is selected, so the key keeps its normal meaning.
+    /// Returns `false` when neither a list item nor several lines are selected, so the key keeps its normal meaning.
     private func shiftListItems(_ direction: ListShiftDirection) -> Bool {
         guard let selection else {
             return false

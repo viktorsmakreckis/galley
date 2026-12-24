@@ -12,7 +12,8 @@ struct MarkdownListItem {
     /// Lines indented at least this far are part of this item. After an empty item that is one column past the
     /// marker, however many spaces the line ends in.
     let contentColumn: Int
-    private let contentStart: Int
+    /// Where the text starts on the line.
+    let contentStart: Int
 
     /// In `- > - a`, the item in the quote, unless the one that holds the quote is asked for with a `quoteDepth` of 0.
     init?(line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int? = nil) {
@@ -20,24 +21,44 @@ struct MarkdownListItem {
         guard let index = quoteDepth == outermost ? outermost : prefix.itemIndex else {
             return nil
         }
+        self.init(line: line, prefix: prefix, index: index)
+    }
+
+    private init(line: SourceLine, prefix: MarkdownLinePrefix, index: Int) {
         let container = prefix.containers[index]
+        let quotes = prefix.containers[..<index].filter(\.marker.isQuote)
         self.line = line
-        self.quoteDepth = prefix.containers[..<index].count { $0.marker.isQuote }
+        quoteDepth = quotes.count
         marker = container.marker
-        indent = container.indent
+        indent = (quotes.last?.end ?? 0)..<container.markerRange.lowerBound
         markerRange = container.markerRange
         contentStart = container.end
-        let origin = Self.columnWidth(of: line.units[..<container.indent.lowerBound])
+        let origin = Self.columnWidth(of: line.units[..<indent.lowerBound])
         self.origin = origin
-        column = Self.columnWidth(of: line.units[container.indent], from: origin)
+        column = Self.columnWidth(of: line.units[indent], from: origin)
         contentColumn = contentStart == line.units.count
             ? Self.columnWidth(of: line.units[indent.lowerBound..<markerRange.upperBound], from: origin) + 1
             : Self.columnWidth(of: line.units[indent.lowerBound..<contentStart], from: origin)
     }
 
+    /// This item and those that start further right on its line, as in `- 1. a`. Their `indent` includes the markers
+    /// in front of them.
+    func withItemsOnItsLine(prefix: MarkdownLinePrefix) -> [MarkdownListItem] {
+        prefix.containers.indices
+            .drop { prefix.containers[$0].markerRange.lowerBound < markerRange.lowerBound }
+            .prefix { !prefix.containers[$0].marker.isQuote }
+            .map { MarkdownListItem(line: line, prefix: prefix, index: $0) }
+    }
+
+    /// Whether blanks in front of the marker need one more, because the first one after `>` is part of that mark.
+    var needsSpaceAfterQuote: Bool {
+        LineIndent(indent, in: line).needsSpaceAfterQuote
+    }
+
     /// `contentColumn` once the line begins with `newIndent` and `digits`. A tab after the marker can make it
     /// move by more or less than the marker does.
     func contentColumn(indent newIndent: [UInt16], digits: [UInt16]) -> Int {
+        let origin = origin + (needsSpaceAfterQuote && !newIndent.isEmpty ? 1 : 0)
         let marker = newIndent + digits + Array(line.units[digitsRange.upperBound..<markerRange.upperBound])
         return contentStart == line.units.count
             ? Self.columnWidth(of: marker[...], from: origin) + 1
@@ -105,12 +126,45 @@ struct LineIndent {
     let units: ArraySlice<UInt16>
     let origin: Int
     let width: Int
+    /// In `>text`. The first blank after `>` is part of that mark, so blanks put here need one more.
+    let needsSpaceAfterQuote: Bool
 
     init(_ range: Range<Int>, in line: SourceLine) {
         self.range = range
         units = line.units[range]
-        origin = MarkdownListItem.columnWidth(of: line.units[..<range.lowerBound])
+        needsSpaceAfterQuote = range.isEmpty && range.lowerBound > 0 && line.units[range.lowerBound - 1] == UInt16(ascii: ">")
+        origin = MarkdownListItem.columnWidth(of: line.units[..<range.lowerBound]) + (needsSpaceAfterQuote ? 1 : 0)
         width = MarkdownListItem.columnWidth(of: units, from: origin)
+    }
+
+    /// `offset` counts from the start of the line.
+    func width(upTo offset: Int) -> Int {
+        MarkdownListItem.columnWidth(of: units.prefix(max(0, offset - range.lowerBound)), from: origin)
+    }
+
+    /// How many of the blanks end within `columns`. A tab can reach across that point.
+    func endOfUnits(before columns: Int, includingTabAcross: Bool) -> Int {
+        var count = 0
+        var width = 0
+        while count < units.count, width < columns {
+            width = MarkdownListItem.columnWidth(of: units.prefix(count + 1), from: origin)
+            count += width <= columns || includingTabAcross ? 1 : 0
+        }
+        return count
+    }
+
+    /// The first `columns` and what comes after them. A tab that reaches across turns into spaces.
+    func split(at columns: Int) -> (outer: [UInt16], inner: [UInt16]) {
+        let end = endOfUnits(before: columns, includingTabAcross: false)
+        var outer = Array(units.prefix(end))
+        var inner = Array(units.dropFirst(end))
+        let missing = columns - MarkdownListItem.columnWidth(of: outer[...], from: origin)
+        if missing > 0, !inner.isEmpty {
+            let tabWidth = MarkdownListItem.columnWidth(of: units.prefix(end + 1), from: origin) - columns
+            outer += [UInt16](repeating: .space, count: missing)
+            inner.replaceSubrange(..<1, with: [UInt16](repeating: .space, count: tabWidth))
+        }
+        return (outer, inner)
     }
 
     /// The same blanks with the first `outerWidth` columns made `columns` wider or narrower. What comes after them
@@ -119,20 +173,7 @@ struct LineIndent {
         func width(_ units: ArraySlice<UInt16>) -> Int {
             MarkdownListItem.columnWidth(of: units, from: origin)
         }
-        var end = units.startIndex
-        while end < units.endIndex, width(units[...end]) <= outerWidth {
-            end += 1
-        }
-        var outer = Array(units[..<end])
-        var code = Array(units[end...])
-        let missing = outerWidth - width(outer[...])
-        if missing > 0, !code.isEmpty {
-            // A tab reaches from the item into the code.
-            let tabWidth = width(units[...end]) - outerWidth
-            outer += [UInt16](repeating: .space, count: missing)
-            code.replaceSubrange(..<1, with: [UInt16](repeating: .space, count: tabWidth))
-        }
-
+        var (outer, code) = split(at: outerWidth)
         if let added, let split = (0...outer.count).first(where: { width(outer[..<$0]) == added.column }) {
             let widened = Array(outer[..<split]) + added.units + Array(outer[split...])
             // A tab further right can swallow what was added.

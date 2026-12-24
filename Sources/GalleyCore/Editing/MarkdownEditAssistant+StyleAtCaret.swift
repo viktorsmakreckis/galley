@@ -5,20 +5,10 @@ extension MarkdownEditAssistant {
     /// text moves the caret behind the closing delimiter, and another press goes back in. In the middle of
     /// styled text the delimiters go away.
     func toggle(_ style: MarkdownInlineStyle, at selection: Range<Int>, openStyles: OpenStyles) -> MarkdownStyleToggle? {
-        var open = openStyles
-        open.selectionChanged(to: selection)
-        // Inside a known pair, only its own text matters, whatever stands around it.
-        let container = open.pairs.last { $0.content.encloses(selection) }
-        let placed = container.map { placedRun($0.content, selection: selection) } ?? inlineRuns(touching: selection).first
-        guard let placed else {
+        guard let (placed, pairs) = stylePairs(around: selection, openStyles: openStyles) else {
             return nil
         }
         let caret = selection.upperBound
-        let seen = placed.run.pairs(around: placed.selection.upperBound).map { $0.shifted(opening: placed.base, closing: placed.base) }
-        // The rules of Markdown may give the delimiters of a known pair other partners, as in `*done.*¦2*3`.
-        let pairs = (open.pairs + seen.filter { $0.nests(with: open.pairs) })
-            .sorted { $0.opening.lowerBound < $1.opening.lowerBound }
-
         if let index = pairs.lastIndex(where: { $0.style == style && caret < $0.closing.upperBound }) {
             let isInClosing = caret > pairs[index].closing.lowerBound
             let end = pairs[index].closing.lowerBound
@@ -33,6 +23,70 @@ extension MarkdownEditAssistant {
             return nil
         }
         return start(style, at: selection, in: pairs)
+    }
+
+    /// The styles around `selection`, outermost first, and the text they are in.
+    private func stylePairs(around selection: Range<Int>, openStyles: OpenStyles) -> (placed: PlacedRun, pairs: [StylePair])? {
+        var open = openStyles
+        open.selectionChanged(to: selection)
+        // Inside a known pair, only its own text matters, whatever stands around it.
+        let container = open.pairs.last { $0.content.encloses(selection) }
+        let placed = container.map { placedRun($0.content, selection: selection) } ?? inlineRuns(touching: selection).first
+        // A selection can reach over more than one run.
+        guard let placed, placed.selection.lowerBound >= 0, placed.selection.upperBound <= placed.run.units.count else {
+            return nil
+        }
+        let seen = placed.run.pairs(around: placed.selection.upperBound).map { $0.shifted(opening: placed.base, closing: placed.base) }
+        // The rules of Markdown may give the delimiters of a known pair other partners, as in `*done.*¦2*3`.
+        let pairs = (open.pairs + seen.filter { $0.nests(with: open.pairs) })
+            .sorted { $0.opening.lowerBound < $1.opening.lowerBound }
+        return (placed, pairs)
+    }
+
+    /// Replaces `selection` so that every style and link whose closing marks come right after it ends before a line
+    /// break. `nil` when there are none.
+    ///
+    /// Spaces before the marks go behind them, because `**word **` is not bold. A style without text goes away.
+    func endingStyles(at selection: Range<Int>, openStyles: OpenStyles) -> TextSplice? {
+        let line = source.line(at: selection.upperBound)
+        let next = line.units[(selection.upperBound - line.start)...].first { $0 != .space }
+        guard let next, "*_~`])".utf16.contains(next),
+              let (placed, pairs) = stylePairs(around: selection, openStyles: openStyles)
+        else {
+            return nil
+        }
+        let styles = pairs.map { (opening: $0.opening, closing: $0.closing, style: Optional($0.style)) }
+        let links = placed.run.spans.filter { $0.kind == .link || $0.kind == .image }.map { span in
+            let (opening, closing) = (span.opening.shifted(by: placed.base), span.closing.shifted(by: placed.base))
+            return (opening: opening, closing: closing, style: MarkdownInlineStyle?.none)
+        }
+        var range = selection
+        var marks: [UInt16] = []
+        var movesSpaces = false
+        let innermostFirst = (styles + links).sorted { $0.opening.lowerBound > $1.opening.lowerBound }
+        for (opening, closing, style) in innermostFirst
+        where opening.upperBound <= selection.lowerBound && closing.lowerBound <= range.upperBound
+            && range.upperBound < closing.upperBound {
+            // A link only ends at the end of its text or of its address.
+            guard style != nil || [closing.lowerBound, closing.upperBound - 1].contains(range.upperBound) else {
+                break
+            }
+            let text = source.units(in: opening.upperBound..<range.lowerBound)
+            if style != nil, marks.isEmpty, text.allSatisfy(\.isBlank) {
+                range = opening.lowerBound..<closing.upperBound
+                continue
+            }
+            if marks.isEmpty, style != nil, style != .inlineCode {
+                movesSpaces = true
+            }
+            marks += source.units(in: range.upperBound..<closing.upperBound)
+            range = range.lowerBound..<closing.upperBound
+        }
+        guard range != selection else {
+            return nil
+        }
+        let spaces = movesSpaces ? source.units(in: line.start..<max(line.start, range.lowerBound)).suffix(while: \.isBlank) : []
+        return TextSplice(range.lowerBound - spaces.count..<range.upperBound, marks + spaces)
     }
 
     private func start(_ style: MarkdownInlineStyle, at selection: Range<Int>, in pairs: [StylePair]) -> MarkdownStyleToggle? {

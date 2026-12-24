@@ -8,6 +8,8 @@ extension MarkdownEditAssistant {
     /// - Indentation follows the list's own style: aligned with the text above, a number of spaces, or tabs.
     /// - A moved item takes the next number of the list it joins, or 1 when it starts one. The list it left closes
     ///   the gap. A list numbered `1. 1. 1.` stays that way.
+    /// - Without a list item, several selected lines of code move by one step of their own indentation. Other text
+    ///   stays as it is.
     public func shiftListItems(_ direction: ListShiftDirection, selection: UTF16Range) -> ListShiftResult {
         let selection = source.snapped(selection)
         let lines = source.lines(in: selection)
@@ -18,7 +20,7 @@ extension MarkdownEditAssistant {
             guard let item = listItem(on: line) else {
                 continue
             }
-            var walk = ListShiftWalk(direction, from: item, through: lines[lines.count - 1], in: self)
+            var walk = ListWalk(.shift(direction), from: item, through: lines[lines.count - 1], in: self)
             walk.run()
             guard foundItem || direction == .outdent || walk.firstItemMoved else {
                 return .atLimit
@@ -28,7 +30,7 @@ extension MarkdownEditAssistant {
             splices += walk.splices
         }
         guard foundItem else {
-            return .notAList
+            return shiftLinesOfCode(direction, selection: selection, lines: lines)
         }
         splices.sort { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }
         return plan(splices, selection: selection).map(ListShiftResult.edit) ?? .atLimit
@@ -90,7 +92,7 @@ extension MarkdownEditAssistant {
 
     /// 0 when the list of `item` repeats one number, 1 when it counts, `nil` when `item` is alone in it.
     /// Items left of `contentColumn` are outside the parent of that list.
-    fileprivate func countingStep(around item: MarkdownListItem, contentColumn: Int) -> Int? {
+    func countingStep(around item: MarkdownListItem, contentColumn: Int) -> Int? {
         let searchLimit = 200
         func step(to neighbor: MarkdownListItem?) -> Int? {
             guard let neighbor, neighbor.marker.continuesList(of: item.marker) else {
@@ -98,7 +100,9 @@ extension MarkdownEditAssistant {
             }
             return neighbor.number == item.number ? 0 : 1
         }
-        let above = listItems(from: item, .up).prefix(searchLimit).first { $0.column <= item.column }
+        // In `- 1. a`, no line above can hold an item of the same list.
+        let isFirst = item.line.units[item.indent].contains { !$0.isBlank }
+        let above = isFirst ? nil : listItems(from: item, .up).prefix(searchLimit).first { $0.column <= item.column }
         if let above, lineBelow(extent(of: above))?.start == item.line.start, let step = step(to: above) {
             return step
         }
@@ -128,7 +132,7 @@ extension MarkdownEditAssistant {
         listItem(on: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
     }
 
-    fileprivate func listItem(on line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int?) -> MarkdownListItem? {
+    func listItem(on line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int?) -> MarkdownListItem? {
         let depth = quoteDepth ?? prefix.containers.prefix { $0.marker.isQuote }.count
         guard let item = MarkdownListItem(line: line, prefix: prefix, quoteDepth: depth),
               prefix.isContentBlank || !source.continuesParagraph(line),
@@ -160,27 +164,22 @@ extension MarkdownEditAssistant {
     }
 
     /// Whether `item` carries on a list, instead of starting one.
-    /// An item that starts with code does not count, and ends the search when it is not indented.
     func hasItemAbove(_ item: MarkdownListItem) -> Bool {
-        listItems(from: item, .up, countsItemsThatStartWithCode: false).contains { _ in true }
+        listItems(from: item, .up).contains { _ in true }
     }
 
     /// Items of the same list in the given direction, nearest first. Stops at whatever ends the list:
     /// a heading, a rule, a fence, a different quote depth, or a new unindented paragraph.
     private func listItems(
         from item: MarkdownListItem,
-        _ direction: ListSearchDirection,
-        countsItemsThatStartWithCode: Bool = true
+        _ direction: ListSearchDirection
     ) -> some Sequence<MarkdownListItem> {
         sequence(state: (line: item.line, crossedBlank: false, sawOutsideText: false)) { state in
             while let line = direction == .up ? source.line(before: state.line) : source.line(after: state.line) {
                 state.line = line
                 let prefix = MarkdownLinePrefix(line.units)
                 if let candidate = MarkdownListItem(line: line, prefix: prefix, quoteDepth: item.quoteDepth),
-                   candidate.quoteDepth == item.quoteDepth,
-                   countsItemsThatStartWithCode
-                   ? !isInLiteralBlock(candidate)
-                   : source.literalBlockQuoteDepth(on: line) == nil
+                   candidate.quoteDepth == item.quoteDepth, !isInLiteralBlock(candidate)
                 {
                     state.crossedBlank = false
                     state.sawOutsideText = false
@@ -213,11 +212,11 @@ extension MarkdownEditAssistant {
     }
 
     /// Leading whitespace after `quoteDepth` quote markers, or `nil` when the line is not quoted that deep.
-    fileprivate func textIndent(of line: SourceLine, quoteDepth: Int) -> LineIndent? {
+    func textIndent(of line: SourceLine, quoteDepth: Int) -> LineIndent? {
         textIndent(of: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
     }
 
-    fileprivate func textIndent(of line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int) -> LineIndent? {
+    func textIndent(of line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int) -> LineIndent? {
         let containers = prefix.containers
         guard containers.count >= quoteDepth, containers.prefix(quoteDepth).allSatisfy(\.marker.isQuote) else {
             return nil
@@ -227,9 +226,21 @@ extension MarkdownEditAssistant {
     }
 }
 
-/// One walk down a list that moves its selected items and settles every line below them on the way. A line only
+/// One walk down a list that changes some items and settles every line below them on the way. A line only
 /// depends on what is above it, so indentation and numbers come out in one go.
-private struct ListShiftWalk {
+struct ListWalk {
+    enum Change {
+        /// Tab and Shift+Tab, on every selected item.
+        case shift(ListShiftDirection)
+        /// A new item below the last item on the first line, which takes over the rest of that item. The text down to
+        /// the last line goes away.
+        case split
+        /// A new item right above the first one, with the number that one has now.
+        case insertAbove
+        /// The last item on the first line goes away.
+        case remove
+    }
+
     /// An item, or the space outside all items, that lines can be inside.
     private struct Container {
         /// `nil` outside all items.
@@ -280,18 +291,20 @@ private struct ListShiftWalk {
         let contentColumn: Int
     }
 
-    /// Text indented this many columns past its container is code.
-    private static let codeIndent = 4
+    private static let codeIndent = MarkdownEditAssistant.codeIndent
 
     private let assistant: MarkdownEditAssistant
-    private let direction: ListShiftDirection
+    private let change: Change
     private let selected: ClosedRange<Int>
     private let firstItem: MarkdownListItem
+    private let lastLine: SourceLine
 
     private(set) var splices: [TextSplice] = []
     /// Starts of the selected lines that need no other walk.
     private(set) var visited: Set<Int> = []
     private(set) var firstItemMoved = false
+    /// The number of the item that `split` adds.
+    private(set) var newNumber: Int?
 
     private var containers = [Container()]
     /// The containers that the current line was inside before the edit, outermost first.
@@ -306,21 +319,30 @@ private struct ListShiftWalk {
     private var outermostChanged: Int?
 
     init(
-        _ direction: ListShiftDirection,
+        _ change: Change,
         from item: MarkdownListItem,
         through lastLine: SourceLine,
         in assistant: MarkdownEditAssistant
     ) {
         self.assistant = assistant
-        self.direction = direction
+        self.change = change
+        self.lastLine = lastLine
         selected = item.line.start...lastLine.start
         firstItem = item
+    }
+
+    private var direction: ListShiftDirection? {
+        guard case .shift(let direction) = change else {
+            return nil
+        }
+        return direction
     }
 
     mutating func run() {
         var line: SourceLine? = (assistant.itemsAbove(firstItem).first ?? firstItem).line
         while let current = line, visit(current) {
-            line = assistant.source.line(after: current)
+            let skipsReplacedText = direction == nil && current.start == firstItem.line.start
+            line = assistant.source.line(after: skipsReplacedText ? lastLine : current)
         }
     }
 
@@ -409,8 +431,9 @@ private struct ListShiftWalk {
             let old = containers[oldParent]
             let new = containers[old.successor ?? oldParent]
             let startsOnMarkerLine = sourceBlock.startByte < line.byteRange.lowerBound
-            let isAtContentColumn = sourceBlock.isIndentedCode || startsOnMarkerLine
-            let codeIndent = sourceBlock.isIndentedCode ? Self.codeIndent : 0
+            let isIndentedCode = sourceBlock.kind == .indentedCode
+            let isAtContentColumn = isIndentedCode || startsOnMarkerLine
+            let codeIndent = isIndentedCode ? Self.codeIndent : 0
             literalBlock = LiteralBlock(
                 startByte: sourceBlock.startByte,
                 textColumn: isAtContentColumn ? old.oldContentColumn + codeIndent : indent.width,
@@ -452,10 +475,21 @@ private struct ListShiftWalk {
         }
 
         let oldParent = open[open.count - 1]
+        if case .insertAbove = change, start == firstItem.line.start {
+            let step = countingStep(around: item, in: oldParent)
+            addItem(Container(
+                item: item,
+                parent: oldParent,
+                column: item.column,
+                contentColumn: item.contentColumn,
+                number: item.number,
+                countingStep: step
+            ))
+        }
         var placed = Container(item: item, parent: containers[oldParent].successor ?? oldParent)
         placed.column = place(item.column, from: oldParent)
         var isMoved = false
-        if selected.contains(start), !movedRange.contains(start) {
+        if direction != nil, selected.contains(start), !movedRange.contains(start) {
             visited.insert(start)
             if let target = target(for: item, in: oldParent) {
                 (placed.parent, placed.column) = target
@@ -490,15 +524,80 @@ private struct ListShiftWalk {
             placed.contentColumn = item.contentColumn(indent: indent, digits: digits)
         }
 
+        let siblingBefore = containers[placed.parent]
+        append(placed, to: oldParent)
+        if start == firstItem.line.start {
+            changeLastItem(on: item.line, siblingBefore: siblingBefore)
+        }
+
+        let isUnchanged = placed.parent == oldParent && placed.column == item.column
+            && placed.number == item.number && placed.contentColumn == item.contentColumn
+        return !(isPastSelection && isUnchanged && oldParent == outermostChanged)
+    }
+
+    private mutating func append(_ placed: Container, to oldParent: Int) {
         open.append(containers.count)
         containers[oldParent].lastItemBefore = containers.count
         containers[placed.parent].lastItem = containers.count
         containers[placed.parent].lastItemIsOpen = true
         containers.append(placed)
+    }
 
-        let isUnchanged = placed.parent == oldParent && placed.column == item.column
-            && placed.number == item.number && placed.contentColumn == item.contentColumn
-        return !(isPastSelection && isUnchanged && oldParent == outermostChanged)
+    /// Splits or removes the last item on the first line. `siblingBefore` is its parent before that line.
+    private mutating func changeLastItem(on line: SourceLine, siblingBefore: Container) {
+        let outermost = open.count
+        switch change {
+        case .shift, .insertAbove:
+            break
+        case .split:
+            openItemsInside(line)
+            let above = open[open.count - 1]
+            var new = containers[above]
+            guard let item = new.item, let number = item.number else {
+                return
+            }
+            let step = countingStep(around: item, in: new.parent)
+            newNumber = number + step
+            new.number = newNumber
+            new.countingStep = step
+            new.contentColumn = item.contentColumn(
+                indent: Array(line.units[item.indent]),
+                digits: MarkdownLinePrefix.orderedDigits(number + step, replacing: line.units[item.digitsRange])
+            )
+            containers[above].successor = containers.count
+            addItem(new)
+        case .remove:
+            openItemsInside(line)
+            let parent = containers[open[open.count - 1]].parent
+            let isOnlyItemOnLine = open.count == outermost
+            containers[parent].lastItem = isOnlyItemOnLine ? siblingBefore.lastItem : nil
+            containers[parent].lastItemIsOpen = isOnlyItemOnLine && siblingBefore.lastItemIsOpen
+            outermostChanged = parent
+        }
+    }
+
+    private func countingStep(around item: MarkdownListItem, in parent: Int) -> Int {
+        assistant.countingStep(around: item, contentColumn: containers[parent].oldContentColumn) ?? 1
+    }
+
+    /// The items further right on the line of the last one, as in `- 1. a`.
+    private mutating func openItemsInside(_ line: SourceLine) {
+        let prefix = MarkdownLinePrefix(line.units)
+        for item in containers[open[open.count - 1]].item!.withItemsOnItsLine(prefix: prefix).dropFirst() {
+            let parent = open[open.count - 1]
+            append(
+                Container(item: item, parent: parent, column: item.column, contentColumn: item.contentColumn, number: item.number),
+                to: parent
+            )
+        }
+    }
+
+    /// Puts an item that has no line in the old text at the end of its parent.
+    private mutating func addItem(_ new: Container) {
+        containers[new.parent].lastItem = containers.count
+        containers[new.parent].lastItemIsOpen = true
+        outermostChanged = new.parent
+        containers.append(new)
     }
 
     /// Where Tab or Shift+Tab puts `item`, or `nil` when it stays.
@@ -515,12 +614,12 @@ private struct ListShiftWalk {
             return nil
         }
         let column = childColumn(in: containers[sibling], for: item)
-        let indent = item.line.units[item.indent]
+        let indent = LineIndent(item.indent, in: item.line)
         var units: [UInt16] = []
-        while style == .tabs, MarkdownListItem.columnWidth(of: indent + units, from: item.origin) < column {
+        while style == .tabs, MarkdownListItem.columnWidth(of: indent.units + units, from: indent.origin) < column {
             units.append(.tab)
         }
-        if MarkdownListItem.columnWidth(of: indent + units, from: item.origin) != column {
+        if MarkdownListItem.columnWidth(of: indent.units + units, from: indent.origin) != column {
             units = [UInt16](repeating: .space, count: max(0, column - item.column))
         }
         addedIndent = AddedIndent(column: item.column, units: units)
@@ -585,14 +684,21 @@ private struct ListShiftWalk {
         let changesList = placed.parent != oldParent
         placed.changedList = changesList
 
+        // Return counts on up to the first gap only.
+        let oldNumber = oldSibling?.item?.number
+        if direction == nil, let oldNumber, number != oldNumber + 1 {
+            return
+        }
         guard let newSibling, let newNumber = newSibling.number, !(changesList && isBelowText) else {
-            if changesList && (isMoved || isBelowText) || oldSibling != nil {
+            if direction == nil, let oldNumber {
+                placed.number = oldNumber
+            } else if changesList && (isMoved || isBelowText) || oldSibling != nil {
                 placed.number = 1
                 placed.countingStep = stepWithoutSibling()
             }
             return
         }
-        if !changesList, let oldNumber = oldSibling?.item?.number {
+        if !changesList, let oldNumber {
             placed.countingStep = number == oldNumber ? 0 : 1
             let isSameSibling = containers[oldParent].lastItemBefore == containers[oldParent].lastItem
             if !isSameSibling || newNumber != oldNumber {
@@ -624,10 +730,11 @@ private struct ListShiftWalk {
             adding: movedRange.contains(line.start) ? addedIndent : nil
         )
         let common = zip(indent.units, new).prefix { $0 == $1 }.count
+        let space: [UInt16] = indent.needsSpaceAfterQuote && !new.isEmpty ? [.space] : []
         splices.append(
             TextSplice(
                 line.start + indent.range.lowerBound + common..<line.start + indent.range.upperBound,
-                Array(new[common...])
+                space + new[common...]
             )
         )
         return new

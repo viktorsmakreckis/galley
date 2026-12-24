@@ -320,7 +320,7 @@ final class ListShiftEditingTests: XCTestCase {
         assertNotAList("```\n- code¦\n```")
         assertNotAList("---\n- a¦\n---\n")
         assertNotAList("| a | b |\n|---|---|\n| c¦ | d |")
-        assertNotAList("‹plain\ntext›\n- a")
+        assertNotAList("‹plain› text\n- a")
     }
 
     func testTabThenShiftTabReturnsTheOriginal() throws {
@@ -337,5 +337,49 @@ final class ListShiftEditingTests: XCTestCase {
             }
             XCTAssertEqual(indented.applying(back), start)
         }
+    }
+
+    func testSeveralLinesOfCodeMoveByOneStep() {
+        // A tab if the block has one, else its smallest indentation, else four spaces.
+        assertTab("```\n‹a\nb›\n```", "```\n    ‹a\n    b›\n```")
+        assertTab("```\n‹a\n  b\nc›\n    d\n```", "```\n  ‹a\n    b\n  c›\n    d\n```")
+        assertTab("```\n‹a\n\tb›\n  c\n```", "```\n\t‹a\n\t\tb›\n  c\n```")
+        assertTab("a\n\n    ‹x\n    y›", "a\n\n        ‹x\n        y›")
+        assertTab("---\n‹a: 1\nb:\n  c: 2›\n---\n", "---\n  ‹a: 1\n  b:\n    c: 2›\n---\n")
+        assertTab("```\r\n‹a\r\nb›\r\n```", "```\r\n    ‹a\r\n    b›\r\n```")
+        assertTab("> ```\n> ‹a\n> b›\n> ```", "> ```\n>     ‹a\n>     b›\n> ```")
+        assertTab("- a\n  ```\n  ‹x\n  y›\n  ```", "- a\n  ```\n      ‹x\n      y›\n  ```")
+        // Blank lines and the lines around the code stay. A selection that ends at the start of a line leaves it out.
+        assertTab("‹```\na\n\nb\n```›", "‹```\n    a\n\n    b\n```›")
+        assertTab("```\n‹a\n›b\n```", "```\n    ‹a\n›b\n```")
+    }
+
+    func testShiftTabInCodeStopsAtTheFence() {
+        assertShiftTab("```\n  ‹a\n    b›\n```", "```\n‹a\n  b›\n```")
+        assertShiftTab("```\n\t‹a\n\t\tb›\n```", "```\n‹a\n\tb›\n```")
+        assertShiftTab("```\n    a\n‹   b\n  c›\n```", "```\n    a\n‹ b\nc›\n```")
+        assertShiftTab("- a\n  ```\n  ‹x\n    y›\n  ```", "- a\n  ```\n  ‹x\n  y›\n  ```")
+        assertShiftTab("> ```\n>   ‹a\n>   b›\n> ```", "> ```\n> ‹a\n> b›\n> ```")
+        assertShiftTab("a\n\n        ‹x\n    y›", "a\n\n    ‹x\n    y›")
+        assertAtLimit(.outdent, "```\n‹a\nb›\n```")
+        assertAtLimit(.outdent, "- a\n  ```\n  ‹x\n  y›\n  ```")
+        assertAtLimit(.outdent, "a\n\n    ‹x\n    y›")
+    }
+
+    func testSeveralLinesOfAnythingElseStayAsTheyAre() {
+        for text in [
+            "‹plain\ntext›", "‹plain\ntext›\n- a", "> ‹quoted\n> text›", "- a\n  ‹wrapped\n  text›", "‹# a\n\ntext›",
+            "‹| a | b |\n|---|---|\n| c | d |›", "‹text\n\n```\na\n```›", "```\n‹a\n```\ntext›", "```\n‹a\n```\n\n```\nb›\n```",
+            "<div>\n‹a\nb›\n</div>", "‹\n\n›"
+        ] {
+            assertAtLimit(.indent, text)
+            assertAtLimit(.outdent, text)
+        }
+    }
+
+    func testOneLineOfCodeKeepsTheStandardTab() {
+        assertNotAList("```\n‹a› b\n```")
+        assertNotAList("```\n‹a b›\nc\n```")
+        assertNotAList("---\na: ¦1\n---\n")
     }
 }

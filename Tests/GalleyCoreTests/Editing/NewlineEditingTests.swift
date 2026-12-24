@@ -67,9 +67,6 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("1. one\n2. ¦", "1. one\n\n¦")
         assertEnter("- one\n- [ ] ¦", "- one\n\n¦")
         assertEnter("- one\n- [ ]¦", "- one\n\n¦")
-        assertEnter("- one\n  - ¦", "- one\n\n¦")
-        assertEnter("- one\n  - two\n  - ¦", "- one\n  - two\n\n¦")
-        assertEnter("- one\n\t- [x] ¦\n", "- one\n\n¦\n")
         assertEnter("- one\n- ¦   \nafter", "- one\n\n¦\nafter")
         assertEnter("- one\n  wrapped\n- ¦", "- one\n  wrapped\n\n¦")
         assertEnter("- one\nwrapped\n- ¦", "- one\nwrapped\n\n¦")
@@ -94,7 +91,6 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> one\n>¦", "> one\n\n¦")
         assertEnter("> > two\n> > ¦", "> > two\n\n¦")
         assertEnter("> - one\n> - ¦", "> - one\n>\n> ¦")
-        assertEnter("> - one\n>   - ¦", "> - one\n>\n> ¦")
         assertEnter("- > one\n  > ¦", "- > one\n\n¦")
         assertEnter("- > - one\n  > - ¦", "- > - one\n  >\n  > ¦")
         assertEnter("> ¦", "¦")
@@ -105,7 +101,7 @@ final class NewlineEditingTests: XCTestCase {
     /// Judged by the grammar: what is typed after the list is a paragraph of its own.
     func testTextTypedAfterAListIsNotPartOfIt() {
         let lists = [
-            "- one\n- ¦", "1. one\n2. ¦", "- [ ] one\n- [ ] ¦", "- one\n  - two\n  - ¦", "- one\n  wrapped\n- ¦",
+            "- one\n- ¦", "1. one\n2. ¦", "- [ ] one\n- [ ] ¦", "- one\n  - two\n- ¦", "- one\n  wrapped\n- ¦",
             "> - one\n> - ¦",
         ]
         for list in lists {
@@ -200,16 +196,13 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("```\n- one¦\n```")
         assertPlainEnter("```\n- one¦")
         assertPlainEnter("~~~\n1. one\n> ¦\n~~~\n")
-        assertPlainEnter("- item\n  ```\n  - code¦\n  ```")
-        assertPlainEnter("- ```swift¦")
-        assertPlainEnter("text\n\n    - indented code¦")
         assertPlainEnter("---\ntags:\n- one¦\n---\n")
         assertPlainEnter("+++\n- one¦\n+++\n")
         assertPlainEnter("<div>\n- one¦\n</div>")
         assertPlainEnter("```\r- one¦\r```\r")
         assertEnter("```\ncode\n```\n- one¦", "```\ncode\n```\n- one\n- ¦")
         assertEnter("- ```\n  code\n  ```\n- one¦", "- ```\n  code\n  ```\n- one\n- ¦")
-        assertEnter("- ```\n  code\n  ```\n- ¦", "- ```\n  code\n  ```\n¦")
+        assertEnter("- ```\n  code\n  ```\n- ¦", "- ```\n  code\n  ```\n\n¦")
         assertEnter("---\na: b\n---\n- one¦", "---\na: b\n---\n- one\n- ¦")
     }
 
@@ -232,5 +225,185 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("**bold**¦")
         assertPlainEnter("- one\n¦")
         assertPlainEnter("- one\n  wrapped¦")
+    }
+
+    func testAParentGetsANewFirstChild() {
+        assertEnter("- a¦\n  - b\n- c", "- a\n  - ¦\n  - b\n- c")
+        assertEnter("- a¦\n    * b", "- a\n    * ¦\n    * b")
+        assertEnter("- a¦\n\t- b", "- a\n\t- ¦\n\t- b")
+        assertEnter("- a¦\n  - [x] b", "- a\n  - [ ] ¦\n  - [x] b")
+        assertEnter("- [x] a¦\n  - b", "- [x] a\n  - ¦\n  - b")
+        assertEnter("> - a¦\n>   - b", "> - a\n>   - ¦\n>   - b")
+        assertEnter(">- a¦\n>   - b", ">- a\n>   - ¦\n>   - b")
+        assertEnter("- a¦\r\n  - b\r\n", "- a\r\n  - ¦\r\n  - b\r\n")
+        assertEnter("- a ‹b\n- c›\n  - d", "- a \n  - ¦\n  - d")
+        // The empty one of `- - ` holds nothing yet, but the first one does.
+        assertEnter("- - a¦\n    - b", "- - a\n    - ¦\n    - b")
+        assertEnter("- - a¦\n  - b", "- - a\n  - ¦\n  - b")
+        // In the middle of the text, the children go with the second half, which is right above them.
+        assertEnter("- a¦b\n  - c", "- a\n- ¦b\n  - c")
+    }
+
+    func testANewFirstChildStandsWhereItStaysAChild() {
+        // Right below `a`, it would take in what is there.
+        assertEnter("- a¦\n\n  text\n\n  - b", "- a\n  - ¦\n\n  text\n\n  - b")
+        assertEnter("- a¦\n\n      code\n\n  - b", "- a\n\n      code\n\n  - ¦\n  - b")
+        assertEnter("- a¦\nwrapped\n  - b", "- a\nwrapped\n  - ¦\n  - b")
+        // Right below text, only the number 1 starts a list.
+        assertEnter("- a¦\n\n  5. b\n  6. c", "- a\n\n  5. ¦\n  6. b\n  7. c")
+    }
+
+    func testReturnTwiceInAParentGivesTheTextBack() {
+        for text in ["- a¦\n  - b\n", "1. a¦\n   1. b\n   2. c\n", "> - a¦\n>   - [ ] b\n", "- a¦\n\n  5. b\n  6. c\n"] {
+            let start = MarkedText(text)
+            var end = start
+            for _ in 0..<2 {
+                end = end.assistant().insertNewline(selection: end.selection).map(end.applying) ?? end
+            }
+            XCTAssertEqual(end.text, start.text, "\(end)")
+        }
+    }
+
+    func testNumbersBelowANewItemCountOn() {
+        assertEnter("1. a¦\n2. b\n3. c", "1. a\n2. ¦\n3. b\n4. c")
+        assertEnter("1. a¦\n   1. b\n   2. c\n2. d", "1. a\n   1. ¦\n   2. b\n   3. c\n2. d")
+        assertEnter("1. a¦\n2. b\n\n   text\n3. c", "1. a\n2. ¦\n3. b\n\n   text\n4. c")
+        // Up to the first gap.
+        assertEnter("1. a¦\n2. b\n5. c\n6. d", "1. a\n2. ¦\n3. b\n5. c\n6. d")
+        assertEnter("1. a¦\n3. c", "1. a\n2. ¦\n3. c")
+        // A list that repeats its number goes on doing so.
+        assertEnter("1. a¦\n1. b\n1. c", "1. a\n1. ¦\n1. b\n1. c")
+        assertEnter("1. a\n1. b¦", "1. a\n1. b\n1. ¦")
+        // A longer number needs more room.
+        assertEnter("8. a¦\n9. b\n   - c\n\n   text\n10. d", "8. a\n9. ¦\n10. b\n    - c\n\n    text\n11. d")
+        assertEnter("1. a¦\r\n2. b\r\n", "1. a\r\n2. ¦\r\n3. b\r\n")
+        assertEnter("> 1. a¦\n> 2. b", "> 1. a\n> 2. ¦\n> 3. b")
+        // Another list.
+        assertEnter("1. a¦\n\ntext\n\n2. b", "1. a\n2. ¦\n\ntext\n\n2. b")
+        assertEnter("1. a¦\n- x\n2. b", "1. a\n2. ¦\n- x\n2. b")
+    }
+
+    func testANestedEmptyItemMovesOut() {
+        assertEnter("- a\n  - b\n  - ¦", "- a\n  - b\n- ¦")
+        assertEnter("- a\n  - ¦\n- c", "- a\n- ¦\n- c")
+        assertEnter("- a\n  - b\n    - ¦\n  - c", "- a\n  - b\n  - ¦\n  - c")
+        assertEnter("- a\n\t- b\n\t- [ ] ¦", "- a\n\t- b\n- [ ] ¦")
+        assertEnter("1. a\n   1. b\n   2. ¦\n2. c", "1. a\n   1. b\n2. ¦\n3. c")
+        assertEnter("> - a\n>   - ¦", "> - a\n> - ¦")
+        assertEnter("- a\r\n  - ¦\r\n", "- a\r\n- ¦\r\n")
+    }
+
+    func testANestedEmptyItemWithSiblingsBelowGoesAway() {
+        assertEnter("- a\n  - b\n  - ¦\n  - c", "- a\n  - b¦\n  - c")
+        assertEnter("- a\n  - ¦\n  - c", "- a¦\n  - c")
+        assertEnter("- a\n  1. b\n  2. ¦\n  3. c\n  4. d", "- a\n  1. b¦\n  2. c\n  3. d")
+        assertEnter("- a\n  1. b\n  2. ¦\n  3. c\n  7. d", "- a\n  1. b¦\n  2. c\n  7. d")
+        assertEnter("> - a\n>   - [ ] ¦\n>   - c", "> - a¦\n>   - c")
+        assertEnter("- a\r\n  - b\r\n  - ¦\r\n  - c", "- a\r\n  - b¦\r\n  - c")
+        assertEnter("- a\n  - ¦\n    - c", "- a\n  - \n    - ¦\n    - c")
+    }
+
+    func testAnItemThatStartsWithCodeEndsLikeAnyOther() {
+        assertEnter("- a\n- ```\n  x\n  ```\n- ¦", "- a\n- ```\n  x\n  ```\n\n¦")
+        assertEnter("- ```\n  x\n  ```\n  - ¦", "- ```\n  x\n  ```\n- ¦")
+        assertEnter("1. ```\n   x\n   ```\n2. b¦\n3. c", "1. ```\n   x\n   ```\n2. b\n3. ¦\n4. c")
+    }
+
+    func testReturnRightBeforeClosingMarksEndsTheStyle() {
+        for mark in ["**", "*", "_", "__", "~~", "`", "``"] {
+            assertEnter("- \(mark)one¦\(mark)", "- \(mark)one\(mark)\n- ¦")
+            assertEnter("> \(mark)one¦\(mark) two", "> \(mark)one\(mark)\n> ¦two")
+            assertEnter("1. a \(mark)one¦\(mark)\r\n2. b", "1. a \(mark)one\(mark)\r\n2. ¦\r\n3. b")
+            assertEnter("- [x] \(mark)one¦\(mark)", "- [x] \(mark)one\(mark)\n- [ ] ¦")
+            assertEnter("- \(mark)one¦\(mark)\n  - b", "- \(mark)one\(mark)\n  - ¦\n  - b")
+            // On a later line of the item, the new line stays plain.
+            assertEnter("- a\n  \(mark)one¦\(mark)", "- a\n  \(mark)one\(mark)\n¦")
+        }
+        // Not right before them.
+        assertEnter("- **o¦ne**", "- **o\n- ¦ne**")
+        assertEnter("- **one**¦", "- **one**\n- ¦")
+        // Outside lists and quotes, Return is what it was.
+        assertPlainEnter("**one¦**")
+        assertPlainEnter("# **one¦**")
+    }
+
+    func testNestedClosingMarksAllEnd() {
+        assertEnter("- ***one¦***", "- ***one***\n- ¦")
+        assertEnter("- **a *b¦***", "- **a *b***\n- ¦")
+        assertEnter("- ~~**one¦**~~", "- ~~**one**~~\n- ¦")
+        assertEnter("- **`one¦`**", "- **`one`**\n- ¦")
+        // Between two closing runs, and between the two characters of one.
+        assertEnter("- ~~**one**¦~~", "- ~~**one**~~\n- ¦")
+        assertEnter("- **one*¦*", "- **one**\n- ¦")
+        // Only the inner style ends here.
+        assertEnter("- **a *b¦* c**", "- **a *b*\n- ¦c**")
+    }
+
+    func testReturnAtTheEndOfALink() {
+        assertEnter("- [one¦](u)", "- [one](u)\n- ¦")
+        assertEnter("- [one](u¦)", "- [one](u)\n- ¦")
+        assertEnter("- [**one¦**](u)", "- [**one**](u)\n- ¦")
+        assertEnter("- **[one¦](u)**", "- **[one](u)**\n- ¦")
+        assertEnter("- [**one**¦](u)", "- [**one**](u)\n- ¦")
+        assertEnter("- **[one](u¦)**", "- **[one](u)**\n- ¦")
+        assertEnter("- [o¦ne](u)", "- [o\n- ¦ne](u)")
+        assertEnter("- [one](u¦v)", "- [one](u\n- ¦v)")
+    }
+
+    func testSpacesBeforeClosingMarks() {
+        // `**one **` is not bold, so the space goes behind the marks.
+        assertEnter("- `` a` ¦``", "- `` a` ``\n- ¦")
+        assertEnter("- `` a`¦ ``", "- `` a` ``\n- ¦")
+        let bold = MarkedText("- ¦").pressing(.bold)?.typing("one ")
+        let end = bold.flatMap { bold in
+            bold.assistant().insertNewline(selection: bold.selection, openStyles: bold.openStyles).map(bold.applying)
+        }
+        XCTAssertEqual(end, MarkedText("- **one** \n- ¦"))
+    }
+
+    func testAStyleWithoutTextGoesAway() {
+        for style in MarkdownInlineStyle.allCases {
+            let start = MarkedText("- a¦").pressing(style)
+            let end = start.flatMap { start in
+                start.assistant().insertNewline(selection: start.selection, openStyles: start.openStyles).map(start.applying)
+            }
+            XCTAssertEqual(end, MarkedText("- a\n- ¦"), "\(style)")
+        }
+    }
+
+    func testCodeStartsTheNewLineWithTheIndentationOfThisOne() {
+        assertEnter("```\n  a¦\n```", "```\n  a\n  ¦\n```")
+        assertEnter("```\n\t  a¦b\n```", "```\n\t  a\n\t  ¦b\n```")
+        assertEnter("```\n    a\n  ¦  b\n```", "```\n    a\n  \n  ¦  b\n```")
+        assertEnter("```\r\n  a¦\r\n```", "```\r\n  a\r\n  ¦\r\n```")
+        assertEnter("a\n\n    code¦", "a\n\n    code\n    ¦")
+        assertEnter("---\na:\n  b: 1¦\n---\n", "---\na:\n  b: 1\n  ¦\n---\n")
+        assertPlainEnter("```\na¦\n```")
+        assertPlainEnter("---\na: 1¦\n---\n")
+    }
+
+    func testCodeInAnItemStaysInTheItem() {
+        assertEnter("1. a\n   ```\n   x¦\n   ```\n2. b", "1. a\n   ```\n   x\n   ¦\n   ```\n2. b")
+        assertEnter("1. a\n   ```¦\n   ```\n2. b", "1. a\n   ```\n   ¦\n   ```\n2. b")
+        assertEnter("- ```¦\n  ```", "- ```\n  ¦\n  ```")
+        assertEnter("- ```swift¦", "- ```swift\n  ¦")
+        assertEnter("- a\n\t```\n\t\tx¦\n\t```", "- a\n\t```\n\t\tx\n\t\t¦\n\t```")
+        assertEnter("> - ```\n>   x¦\n>   ```", "> - ```\n>   x\n>   ¦\n>   ```")
+        // A blank line in code can be shorter than the item needs.
+        assertEnter("- a\n  ```\n  x\n¦\n  ```", "- a\n  ```\n  x\n\n  ¦\n  ```")
+        assertEnter("- a\n  <div>¦\n  </div>", "- a\n  <div>\n  ¦\n  </div>")
+    }
+
+    func testThreeLinesTypedInTheCodeOfAStepLeaveTheNextStepAnItem() throws {
+        var text = MarkedText("1. a\n   ```¦\n   ```\n2. b\n")
+        for line in ["if x {", "  y", "}"] {
+            text = try XCTUnwrap(text.assistant().insertNewline(selection: text.selection).map(text.applying)).typing(line)
+        }
+        XCTAssertEqual(text.text, "1. a\n   ```\n   if x {\n     y\n     }\n   ```\n2. b\n")
+        let outline = ConcealmentPlan.build(engine: DualGrammarEngine(text.text), selection: nil, chromeMode: .technicalIDE)
+        XCTAssertEqual(outline.listItems.map(\.depth), [1, 1])
+        let document = try AttributedString(markdown: text.text, options: .init(interpretedSyntax: .full))
+        let last = try XCTUnwrap(document.runs.reversed().first)
+        XCTAssertEqual(last.presentationIntent?.components.contains { $0.kind == .listItem(ordinal: 2) }, true)
     }
 }
