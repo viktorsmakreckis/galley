@@ -146,6 +146,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     )
 
     private var undoCleanTracker = UndoCleanTracker()
+    /// The text NSTextView just put back or took out for Undo or Redo.
+    private var restoredTyping: NSRange?
     private(set) var editRevision: UInt64 = 0
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
@@ -1236,12 +1238,25 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordUndo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
+        showRestoredTyping()
     }
 
     private func handleRedoPerformed() {
         flushPendingPostEditDirtyRanges()
         let returnedToClean = undoCleanTracker.recordRedo()
         applyUndoCleanTransition(returnedToClean: returnedToClean)
+        showRestoredTyping()
+    }
+
+    /// NSTextView leaves the scroll position alone, and with TextKit 2 the caret too. `perform` does both itself.
+    private func showRestoredTyping() {
+        guard let range = restoredTyping else {
+            return
+        }
+        restoredTyping = nil
+        let caret = NSRange(location: NSMaxRange(range), length: 0)
+        setSelection(caret)
+        jump(to: caret, placing: .onPage)
     }
 
     private func applyUndoCleanTransition(returnedToClean: Bool) {
@@ -1565,6 +1580,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.clearSelectionAnchor()
         setSelection(selection)
         scrollIntoView(edit.selection?.after ?? edit.editedRange)
+        restoredTyping = nil
     }
 
     /// Leaves the scroll position alone when part of a selection is already on screen.
@@ -2214,6 +2230,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editedRange: NSRange,
         changeInLength delta: Int
     ) {
+        if editedMask.contains(.editedCharacters) {
+            textView.endTypingStep()
+        }
         guard editedMask.contains(.editedCharacters),
               syncPhase != .replacingDocument,
               syncPhase != .refreshingAttributes
@@ -2223,6 +2242,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         editRevision &+= 1
         restored = nil
+        if editorUndoManager.isUndoing || editorUndoManager.isRedoing {
+            restoredTyping = editedRange
+        }
         if let fileURL = currentFileURL,
            case .clean = bufferSyncState,
            !editorUndoManager.isUndoing,
