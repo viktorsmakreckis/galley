@@ -5,6 +5,13 @@ enum MarkdownRichTextExtractor {
         let engine: DualGrammarEngine
         let selection: UTF8ByteRange
         var referenceIndex: LinkReferenceDefinitionIndex?
+        /// The innermost list item or quote around the block that is being read.
+        private var container: TSNode?
+
+        init(engine: DualGrammarEngine, selection: UTF8ByteRange) {
+            self.engine = engine
+            self.selection = selection
+        }
 
         mutating func lookupReference(_ rawLabel: String) -> LinkReferenceDefinition? {
             let index = referenceIndex ?? LinkReferenceDefinitionIndex(engine: engine)
@@ -309,7 +316,7 @@ enum MarkdownRichTextExtractor {
             let segments = LinkMarkup.segments(of: node, in: engine.buffer)
             var outBytes = extractCodeLines(
                 segments: segments,
-                stripMode: .indentedCodeColumns(4),
+                stripMode: .indentedCode(contentColumn: containerContentColumn()),
                 selection: selection
             )
             if selection.upperBound.rawValue >= nodeEnd {
@@ -338,9 +345,61 @@ enum MarkdownRichTextExtractor {
             return .codeBlock(language: nil, code: String(decoding: outBytes, as: UTF8.self))
         }
 
+        /// Where the text of `container` starts, counted from the end of the `>` in front of it. A `>` can stand
+        /// at another column on every line, and the text moves with it.
+        private func containerContentColumn() -> Int {
+            guard let container else {
+                return 0
+            }
+            if SyntaxNode.isType(container, "block_quote") {
+                return 1
+            }
+            let start = Int(ts_node_start_byte(container))
+            var end = start
+            while byte(at: end) == 0x20 || byte(at: end) == 0x09 {
+                end += 1
+            }
+            while let next = byte(at: end), !isASCIIWhitespaceOrLineBreak(next) {
+                end += 1
+            }
+            let markerEnd = column(of: end)
+            while byte(at: end) == 0x20 || byte(at: end) == 0x09 {
+                end += 1
+            }
+            let isBlank = byte(at: end).map { $0 == 0x0A || $0 == 0x0D } ?? true
+            let spaces = column(of: end) - markerEnd
+            return markerEnd + (isBlank || spaces > 4 ? 1 : spaces) - quoteMarkerColumn(before: start)
+        }
+
+        /// The column behind the last `>` between the start of the line and `offset`, or 0.
+        private func quoteMarkerColumn(before offset: Int) -> Int {
+            var end = offset
+            while end > 0, let previous = byte(at: end - 1), previous != 0x0A {
+                if previous == UInt8(ascii: ">") {
+                    return column(of: end)
+                }
+                end -= 1
+            }
+            return 0
+        }
+
+        private func column(of offset: Int) -> Int {
+            var lineStart = offset
+            while lineStart > 0, byte(at: lineStart - 1) != 0x0A {
+                lineStart -= 1
+            }
+            return (lineStart..<offset).reduce(0) { column, index in
+                byte(at: index) == 0x09 ? (column / 4 + 1) * 4 : column + 1
+            }
+        }
+
+        private func byte(at offset: Int) -> UInt8? {
+            UTF8ByteOffset(exact: offset).flatMap { engine.buffer.byte(at: $0) }
+        }
+
         private enum CodeIndentStripMode {
             case upToSpaces(Int)
-            case indentedCodeColumns(Int)
+            case indentedCode(contentColumn: Int)
         }
 
         private func extractCodeLines(
@@ -360,6 +419,7 @@ enum MarkdownRichTextExtractor {
 
             var atLineStart = true
             var strippedColumns = 0
+            var codeColumn = 0
             var pendingCR = false
 
             @inline(__always)
@@ -372,6 +432,16 @@ enum MarkdownRichTextExtractor {
             for seg in segments {
                 var idx = 0
                 let count = seg.bytes.count
+                if case .indentedCode(let contentColumn) = stripMode {
+                    // The parser takes all, a part or nothing of the indentation in front of a segment.
+                    // A tab can reach past the indentation, and the columns that are left belong to the code.
+                    codeColumn = quoteMarkerColumn(before: seg.startByte) + contentColumn + 4
+                    strippedColumns = column(of: seg.startByte)
+                    atLineStart = strippedColumns < codeColumn
+                    for _ in codeColumn..<max(codeColumn, strippedColumns) {
+                        emitByteIfSelected(0x20, at: seg.startByte - 1)
+                    }
+                }
                 while idx < count {
                     let byte = seg.bytes[idx]
                     let docOffset = seg.startByte + idx
@@ -415,24 +485,24 @@ enum MarkdownRichTextExtractor {
                             }
                             atLineStart = false
 
-                        case .indentedCodeColumns(let limit):
-                            if byte == 0x20 && strippedColumns < limit {
+                        case .indentedCode:
+                            if byte == 0x20 && strippedColumns < codeColumn {
                                 strippedColumns += 1
                                 idx += 1
                                 continue
                             }
-                            if byte == 0x09 && strippedColumns < limit {
+                            if byte == 0x09 && strippedColumns < codeColumn {
                                 let nextStop = ((strippedColumns / 4) + 1) * 4
-                                if nextStop <= limit {
+                                if nextStop <= codeColumn {
                                     strippedColumns = nextStop
                                     idx += 1
                                     continue
                                 } else {
-                                    let leftover = nextStop - limit
+                                    let leftover = nextStop - codeColumn
                                     for _ in 0..<leftover {
                                         emitByteIfSelected(0x20, at: docOffset)
                                     }
-                                    strippedColumns = limit
+                                    strippedColumns = codeColumn
                                     atLineStart = false
                                     idx += 1
                                     continue
@@ -456,6 +526,9 @@ enum MarkdownRichTextExtractor {
         }
 
         private mutating func extractBlockQuote(_ node: TSNode) -> RichTextBlock? {
+            let outer = container
+            container = node
+            defer { container = outer }
             var innerBlocks: [RichTextBlock] = []
             let count = ts_node_named_child_count(node)
             for idx in 0..<count {
@@ -514,6 +587,9 @@ enum MarkdownRichTextExtractor {
         }
 
         private mutating func extractListItem(_ node: TSNode) -> (ListKind, RichTextListItem)? {
+            let outer = container
+            container = node
+            defer { container = outer }
             var kind: ListKind = .unordered
             var taskState: TaskListState?
             var taskMarkerOverlapsSelection = false
@@ -589,6 +665,15 @@ enum MarkdownRichTextExtractor {
             var rows: [[[RichTextInline]]] = []
 
             let count = ts_node_named_child_count(node)
+            let delimiterRow = (0..<count).lazy
+                .map { ts_node_named_child(node, $0) }
+                .first { SyntaxNode.isType($0, "pipe_table_delimiter_row") }
+            guard let delimiterRow else {
+                return nil
+            }
+            let columnCount = (0..<ts_node_named_child_count(delimiterRow)).count(where: {
+                SyntaxNode.isType(ts_node_named_child(delimiterRow, $0), "pipe_table_delimiter_cell")
+            })
             for idx in 0..<count {
                 let child = ts_node_named_child(node, idx)
                 let childStart = Int(ts_node_start_byte(child))
@@ -600,12 +685,12 @@ enum MarkdownRichTextExtractor {
                     continue
                 }
                 if SyntaxNode.isType(child, "pipe_table_header") {
-                    let extracted = extractPipeTableRow(child)
+                    let extracted = extractPipeTableRow(child, columnCount: columnCount)
                     if !extracted.isEmpty {
                         headers = extracted
                     }
                 } else if SyntaxNode.isType(child, "pipe_table_row") {
-                    let extracted = extractPipeTableRow(child)
+                    let extracted = extractPipeTableRow(child, columnCount: columnCount)
                     if !extracted.isEmpty {
                         rows.append(extracted)
                     }
@@ -618,55 +703,73 @@ enum MarkdownRichTextExtractor {
             return .table(headers: headers, rows: rows)
         }
 
-        private mutating func extractPipeTableRow(_ rowNode: TSNode) -> [[RichTextInline]] {
+        /// The selected cells of a row. As on GitHub, a short row is filled up to `columnCount` and a longer one is cut.
+        private mutating func extractPipeTableRow(_ rowNode: TSNode, columnCount: Int) -> [[RichTextInline]] {
             var cells: [[RichTextInline]] = []
-            var anyMatched = false
+            var column = 0
+            var afterPipe = false
+            var endsSelected = false
 
-            let count = ts_node_named_child_count(rowNode)
-            for idx in 0..<count {
-                let cell = ts_node_named_child(rowNode, idx)
-                guard SyntaxNode.isType(cell, "pipe_table_cell") else {
+            func isSelected(emptyCellAt offset: Int) -> Bool {
+                offset >= selection.lowerBound.rawValue && offset <= selection.upperBound.rawValue
+            }
+
+            let count = ts_node_child_count(rowNode)
+            for idx in 0..<count where column < columnCount {
+                let child = ts_node_child(rowNode, idx)
+                let childStart = Int(ts_node_start_byte(child))
+                let childEnd = Int(ts_node_end_byte(child))
+                if SyntaxNode.isType(child, "|") {
+                    // The tree has no node for a cell with nothing between its pipes.
+                    if afterPipe {
+                        column += 1
+                        endsSelected = isSelected(emptyCellAt: childStart)
+                        if endsSelected {
+                            cells.append([])
+                        }
+                    }
+                    afterPipe = true
                     continue
                 }
-                let cellStart = Int(ts_node_start_byte(cell))
-                let cellEnd = Int(ts_node_end_byte(cell))
-                if cellEnd > selection.lowerBound.rawValue && cellStart < selection.upperBound.rawValue {
-                    let trimmed = trimOuterASCIISpacesAndTabs(SyntaxNode.byteRange(of: cell))
-                    if let clipped = intersect(trimmed, selection) {
-                        let inlines = extractInlineNode(cell, clipRange: clipped, inPipeTableCell: true)
-                        cells.append(inlines)
-                        anyMatched = true
-                    } else if selection.lowerBound.rawValue <= cellStart && selection.upperBound.rawValue >= cellEnd {
+                guard SyntaxNode.isType(child, "pipe_table_cell") else {
+                    continue
+                }
+                afterPipe = false
+                column += 1
+                let trimmed = trimOuterASCIISpacesAndTabs(SyntaxNode.byteRange(of: child))
+                if let clipped = intersect(trimmed, selection) {
+                    cells.append(extractInlineNode(child, clipRange: clipped, inPipeTableCell: true))
+                    endsSelected = true
+                } else {
+                    endsSelected = trimmed.isEmpty
+                        && selection.lowerBound.rawValue <= childStart
+                        && selection.upperBound.rawValue >= childEnd
+                    if endsSelected {
                         cells.append([])
-                        anyMatched = true
                     }
-                } else if cellStart == cellEnd
-                    && cellStart >= selection.lowerBound.rawValue
-                    && cellStart <= selection.upperBound.rawValue
-                {
-                    cells.append([])
-                    anyMatched = true
                 }
             }
 
-            return anyMatched ? cells : []
+            if endsSelected, selection.upperBound.rawValue >= Int(ts_node_end_byte(rowNode)) {
+                cells += Array(repeating: [], count: columnCount - column)
+            }
+            return cells
         }
 
         private func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {
-            let nodeEnd = Int(ts_node_end_byte(node))
             let segments = LinkMarkup.segments(of: node, in: engine.buffer)
-            var out = extractCodeLines(
-                segments: segments,
-                stripMode: .upToSpaces(0),
-                selection: selection
-            )
-            if selection.upperBound.rawValue >= nodeEnd, out.last == 0x0A {
-                out.removeLast()
+            var selected = 0..<0
+            var bytes: [UInt8] = []
+            for segment in segments {
+                let lower = min(max(selection.lowerBound.rawValue - segment.startByte, 0), segment.bytes.count)
+                let upper = min(max(selection.upperBound.rawValue - segment.startByte, 0), segment.bytes.count)
+                if lower < upper {
+                    selected = (selected.isEmpty ? bytes.count + lower : selected.lowerBound)..<(bytes.count + upper)
+                }
+                bytes += segment.bytes
             }
-            guard !out.isEmpty else {
-                return nil
-            }
-            return .paragraph([.text(String(decoding: out, as: UTF8.self))])
+            let inlines = HTMLBlockText.inlines(in: bytes, selected: selected)
+            return inlines.isEmpty ? nil : .paragraph(inlines)
         }
 
         private mutating func extractInlineNode(
@@ -1628,7 +1731,7 @@ enum MarkdownRichTextExtractor {
         return RichTextDocument(blocks: blocks)
     }
 
-    private static func appendText(_ text: String, to out: inout [RichTextInline]) {
+    fileprivate static func appendText(_ text: String, to out: inout [RichTextInline]) {
         guard !text.isEmpty else {
             return
         }
@@ -1663,5 +1766,133 @@ enum MarkdownRichTextExtractor {
             idx += 1
         }
         return idx == end
+    }
+}
+
+/// The text of an HTML block without its comments and tags.
+private enum HTMLBlockText {
+    /// Tags that stand inside a line of text. Any other tag starts a new line, so that `<td>a</td><td>b</td>`
+    /// does not become one word.
+    private static let inlineTags: Set<String> = [
+        "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "dfn", "em", "font", "i", "img", "ins", "kbd",
+        "label", "mark", "picture", "q", "rp", "rt", "ruby", "s", "samp", "small", "source", "span", "strike",
+        "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+    ]
+
+    /// `bytes` is the whole block, because a selection can start inside a comment or a tag.
+    static func inlines(in bytes: [UInt8], selected: Range<Int>) -> [RichTextInline] {
+        var out: [RichTextInline] = []
+        var text: [UInt8] = []
+        var pendingSpace = false
+        var pendingBreak: Bool?
+
+        func flush() {
+            MarkdownRichTextExtractor.appendText(String(decoding: text, as: UTF8.self), to: &out)
+            text.removeAll()
+        }
+
+        func append(_ piece: some Sequence<UInt8>) {
+            if let hard = pendingBreak {
+                flush()
+                if !out.isEmpty {
+                    out.append(.lineBreak(hard: hard))
+                }
+            } else if pendingSpace, !(out.isEmpty && text.isEmpty) {
+                text.append(0x20)
+            }
+            pendingBreak = nil
+            pendingSpace = false
+            text.append(contentsOf: piece)
+        }
+
+        let lastTagEnd = bytes.lastIndex(of: UInt8(ascii: ">")) ?? 0
+        var idx = 0
+        while idx < bytes.count {
+            if bytes[idx] == UInt8(ascii: "<"), let markup = markup(at: idx, in: bytes, lastTagEnd: lastTagEnd) {
+                if markup.startsLine, selected.overlaps(idx..<markup.end) {
+                    pendingBreak = true
+                }
+                idx = markup.end
+                continue
+            }
+            var end = idx + 1
+            var piece = bytes[idx..<end]
+            if bytes[idx] == UInt8(ascii: "&"),
+               let semicolon = bytes[idx...].prefix(32).firstIndex(of: UInt8(ascii: ";"))
+            {
+                let raw = String(decoding: bytes[idx...semicolon], as: UTF8.self)
+                if let decoded = LinkMarkup.decodeNumericCharacterReference(raw) ?? LinkMarkup.decodeNamedEntity(raw) {
+                    end = semicolon + 1
+                    piece = ArraySlice(decoded.utf8)
+                }
+            }
+            if selected.overlaps(idx..<end) {
+                switch bytes[idx] {
+                case 0x0A, 0x0D:
+                    pendingBreak = pendingBreak ?? false
+                case 0x20, 0x09:
+                    pendingSpace = true
+                default:
+                    append(piece)
+                }
+            }
+            idx = end
+        }
+        flush()
+        return out
+    }
+
+    /// The comment, tag, declaration or instruction that starts at the `<` at `start`, or nil when that is plain text.
+    /// `lastTagEnd` is the last `>` of the block. Without it a block full of `<a` is scanned to its end for each one.
+    private static func markup(at start: Int, in bytes: [UInt8], lastTagEnd: Int) -> (end: Int, startsLine: Bool)? {
+        let rest = bytes[start...]
+        // `<!-->` is a whole comment, so its end may share the two dashes of its start.
+        for (open, close, overlap) in [("<!--", "-->", 2), ("<![CDATA[", "]]>", 0), ("<?", "?>", 0), ("<!", ">", 0)]
+        where rest.starts(with: open.utf8) {
+            return (end(of: close, in: bytes, from: start + open.utf8.count - overlap) ?? bytes.count, false)
+        }
+
+        var nameStart = start + 1
+        if nameStart < bytes.count, bytes[nameStart] == UInt8(ascii: "/") {
+            nameStart += 1
+        }
+        let name = bytes[min(nameStart, bytes.count)...].prefix { isLetterOrDigit($0) }
+        guard let first = name.first, !(0x30...0x39).contains(first), name.endIndex <= lastTagEnd else {
+            return nil
+        }
+        var quote: UInt8?
+        var tagEnd: Int?
+        for index in name.endIndex..<bytes.count {
+            let byte = bytes[index]
+            if let open = quote {
+                quote = byte == open ? nil : open
+            } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                quote = byte
+            } else if byte == UInt8(ascii: ">") {
+                tagEnd = index + 1
+                break
+            }
+        }
+        // With a quote that never closes, the first `>` ends the tag, so that the text behind it survives.
+        guard let end = tagEnd ?? end(of: ">", in: bytes, from: name.endIndex) else {
+            return nil
+        }
+        return (end, !inlineTags.contains(String(decoding: name, as: UTF8.self).lowercased()))
+    }
+
+    private static func end(of marker: String, in bytes: [UInt8], from start: Int) -> Int? {
+        let marker = Array(marker.utf8)
+        var index = start
+        while index + marker.count <= bytes.count {
+            if bytes[index..<index + marker.count].elementsEqual(marker) {
+                return index + marker.count
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    private static func isLetterOrDigit(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
     }
 }

@@ -289,6 +289,112 @@ final class ClipboardTests: XCTestCase {
         XCTAssertEqual(payload.plainText, "Name\tValue\nKey\ta | b\nSite\told")
     }
 
+    func testTrialTablesCopyTheSameCellsAsGitHub() throws {
+        func rowHTML(_ cells: [String], tag: String) -> String {
+            "<tr>" + cells.map { "<\(tag)>\($0)</\(tag)>" }.joined() + "</tr>"
+        }
+        for table in try TrialTable.loadAll() {
+            let payload = try renderAll(table.markdown + "\nAfter\n")
+            let html = payload.html
+                .replacingOccurrences(of: "<code>", with: "")
+                .replacingOccurrences(of: "</code>", with: "")
+            let start = try XCTUnwrap(html.range(of: "<table>"), table.name)
+            let end = try XCTUnwrap(html.range(of: "</table>"), table.name)
+            let body = table.rows.map { rowHTML($0, tag: "td") }.joined()
+            XCTAssertEqual(
+                String(html[start.upperBound..<end.lowerBound]),
+                "<thead>\(rowHTML(table.header, tag: "th"))</thead><tbody>\(body)</tbody>",
+                table.name
+            )
+            XCTAssertTrue(html[end.upperBound...].contains("<p>After</p>"), "\(table.name): \(html)")
+        }
+    }
+
+    func testPartOfAShortTableRowIsCopiedWithoutExtraCells() throws {
+        let markdown = "| A | B | C |\n|---|---|---|\n| one two |\n| x || z |\n"
+        let engine = DualGrammarEngine(markdown)
+        func html(_ selection: String) throws -> String {
+            let range = try byteRange(of: selection, in: markdown)
+            return try XCTUnwrap(ClipboardFormatter.formatRenderedRichText(in: engine, utf8Range: range)).html
+        }
+        XCTAssertTrue(try html("two").contains("<tbody><tr><td>two</td></tr></tbody>"))
+        XCTAssertTrue(try html("| one two |").contains("<tbody><tr><td>one two</td><td></td><td></td></tr></tbody>"))
+        XCTAssertTrue(try html("x || z").contains("<tbody><tr><td>x</td><td></td><td>z</td></tr></tbody>"))
+        XCTAssertEqual(ClipboardFormatter.formatMarkdown(in: engine, utf8Range: engine.buffer.fullRange), markdown)
+    }
+
+    func testHTMLBlocksLoseCommentsAndTagsAndKeepTheirText() throws {
+        let cases: [(markdown: String, html: String)] = [
+            ("Before\n\n<!-- internal -->\n\nAfter", "<p>Before</p><p>After</p>"),
+            ("Before\n\n<!-- internal\n\n**still** internal\n-->\n\nAfter", "<p>Before</p><p>After</p>"),
+            ("<!-- internal --><div>visible</div>", "<p>visible</p>"),
+            ("<div>one <!-- a > b --> two</div>", "<p>one two</p>"),
+            ("Before\n\n<!-- never closed\n\ninternal", "<p>Before</p>"),
+            ("<!--> visible", "<p>visible</p>"),
+            ("<details>\n<summary>More</summary>\n\nHidden *text*.\n\n</details>", "<p>More</p><p>Hidden <em>text</em>.</p>"),
+            ("<p align=\"center\">\n  <b>Bold</b> and\n  <a href=\"x\">link</a><br>\n  next\n</p>", "<p>Bold and\nlink<br>next</p>"),
+            ("<table><tr><td>a</td><td>b</td></tr></table>", "<p>a<br>b</p>"),
+            ("<p title=\"5 > 4\">kept</p>", "<p>kept</p>"),
+            ("<p title=\"open>kept</p>", "<p>kept</p>"),
+            ("<div>Fish &amp; chips &lt;b&gt; 3 < 4 &nope;</div>", "<p>Fish &amp; chips &lt;b&gt; 3 &lt; 4 &amp;nope;</p>"),
+            ("<?php echo \"a > b\"; ?>\n\nAfter", "<p>After</p>"),
+            ("<!DOCTYPE html>\n\nAfter", "<p>After</p>"),
+            ("> <!-- internal\n> note -->\n> said", "<blockquote><p>said</p></blockquote>"),
+            ("- <div>\n  日本語 text\n  </div>", "<ul><li>日本語 text</li></ul>"),
+        ]
+        for (markdown, html) in cases {
+            let payload = try renderAll(markdown)
+            XCTAssertTrue(payload.html.contains("<body>\(html)</body>"), "\(markdown.debugDescription): \(payload.html)")
+            for text in [payload.html, payload.rtf, payload.plainText] {
+                XCTAssertFalse(text.contains("internal"), markdown.debugDescription)
+            }
+        }
+    }
+
+    func testSelectionInsideAnHTMLBlockCopiesOnlyTheSelectedText() throws {
+        let markdown = "<!-- internal --><div class=\"wide\">first second</div>\n"
+        let engine = DualGrammarEngine(markdown)
+        for (selection, copied) in [
+            ("nal --><div class=\"wide\">first", "first"),
+            ("second</div>", "second"),
+            ("inter", ""),
+            ("wide", ""),
+        ] {
+            let payload = ClipboardFormatter.formatRenderedRichText(
+                in: engine,
+                utf8Range: try byteRange(of: selection, in: markdown)
+            )
+            XCTAssertEqual(payload?.plainText, copied, selection)
+        }
+    }
+
+    func testIndentedCodeKeepsItsIndentation() throws {
+        let cases: [(markdown: String, code: String)] = [
+            ("    def f(x):\n        if x:\n            return 1\n", "def f(x):\n    if x:\n        return 1"),
+            ("    a\n\n      b\n    c\n", "a\n\n  b\nc"),
+            ("\ta\n\t\tb\n", "a\n\tb"),
+            ("  \tfoo\n \t bar\n", "foo\n bar"),
+            ("- x\n\n      a\n          b\n", "a\n    b"),
+            ("- x\n\n      a\n\n          b\n\n      c\n", "a\n\n    b\n\nc"),
+            ("-\tx\n\n\t\ta\n\n\t\t\tb\n", "a\n\n\tb"),
+            ("-     a\n          b\n", "a\n    b"),
+            ("-\t\tfoo\n", "  foo"),
+            ("- x\n\n\t    a\n\t        b\n", "  a\n      b"),
+            (">     a\n>         b\n", "a\n    b"),
+            (">     a\n >         b\n", "a\n    b"),
+            (" >     a\n>         b\n", "a\n    b"),
+            (">\t\tfoo\n", "  foo"),
+            ("> - q\n>\n>       a\n>         b\n", "a\n  b"),
+        ]
+        for (markdown, code) in cases {
+            let payload = try renderAll(markdown)
+            XCTAssertTrue(
+                payload.html.contains("<pre><code>\(code)</code></pre>"),
+                "\(markdown.debugDescription): \(payload.html.debugDescription)"
+            )
+        }
+    }
+
     func testHTMLEscapingAndUnsafeURLNeutralization() throws {
         let markdown = """
         Text with 5 < 6 & "quotes" & 'apos'.
@@ -319,7 +425,7 @@ final class ClipboardTests: XCTestCase {
         XCTAssertFalse(payload.html.contains("src=\"javascript:"))
         XCTAssertFalse(payload.html.contains("src=\"data:"))
         XCTAssertFalse(payload.html.contains("<script>"))
-        XCTAssertTrue(payload.html.contains("&lt;script&gt;alert(&#39;raw&#39;)&lt;/script&gt;"))
+        XCTAssertTrue(payload.html.contains("<p>alert(&#39;raw&#39;)</p>"))
 
         XCTAssertFalse(payload.rtf.contains("HYPERLINK \"javascript:"))
         XCTAssertFalse(payload.rtf.contains("HYPERLINK \"vbscript:"))
