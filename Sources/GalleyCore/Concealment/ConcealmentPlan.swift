@@ -2,7 +2,6 @@ import CTreeSitter
 import CTreeSitterMarkdown
 import CTreeSitterMarkdownInline
 
-/// Immutable viewport concealment snapshot produced from `DualGrammarEngine` block and inline trees.
 /// The table row that shows its Markdown. Selected text does not open a row.
 public enum OpenTableRow: Sendable, Equatable {
     case atCaret
@@ -10,6 +9,7 @@ public enum OpenTableRow: Sendable, Equatable {
     case none
 }
 
+/// Immutable viewport concealment snapshot produced from `DualGrammarEngine` block and inline trees.
 public struct ConcealmentPlan: Sendable, Equatable {
     public let viewportUTF8Range: UTF8ByteRange
     public let viewportUTF16Range: UTF16Range
