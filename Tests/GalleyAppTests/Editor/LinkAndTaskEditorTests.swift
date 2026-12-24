@@ -5,10 +5,8 @@ import XCTest
 
 @MainActor
 final class LinkAndTaskEditorTests: XCTestCase {
-    private typealias Editor = EditorHarness
-
     func testEveryDrawnCharacterOfALinkHitsItAndItsSurroundingsDoNot() {
-        let editor = Editor("""
+        let editor = openEditor("""
         Top
 
         A [one](a.md), [two **bold** 👍 né](<b c.md> "T")[three](c.md) and [four][r] plus [r].
@@ -36,7 +34,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testBlankSpaceAfterALineThatEndsInALinkIsNotTheLink() {
-        let editor = Editor("Top\n\nEnds in [a link](a.md)\n\n[only](b.md)\n\n# Title [here](c.md)\n")
+        let editor = openEditor("Top\n\nEnds in [a link](a.md)\n\n[only](b.md)\n\n# Title [here](c.md)\n")
         for label in ["a link", "only", "here"] {
             let range = editor.range(label)
             let last = editor.frame(at: NSMaxRange(range) - 1)
@@ -54,7 +52,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
 
     func testALinkThatWrapsHitsOnBothLinesButNotBesideThem() {
         let label = Array(repeating: "word", count: 40).joined(separator: " ")
-        let editor = Editor("Top\n\nStart [\(label)](a.md) end\n", width: 600)
+        let editor = openEditor("Top\n\nStart [\(label)](a.md) end\n", width: 600)
         let range = editor.range(label)
         let first = editor.frame(at: range.location)
         let last = editor.frame(at: NSMaxRange(range) - 1)
@@ -65,7 +63,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testARevealedLinkCanBeFollowedFromItsVisibleSource() {
-        let editor = Editor("See [guide](docs/a.md) now\n")
+        let editor = openEditor("See [guide](docs/a.md) now\n")
         editor.controller.setSelection(NSRange(location: editor.range("guide").location, length: 0))
         editor.layout()
         XCTAssertGreaterThan(editor.frame(at: editor.range("docs").location).width, 3)
@@ -74,7 +72,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testLinksInARenderedTableHitOnlyOnTheirText() throws {
-        let editor = Editor("""
+        let editor = openEditor("""
         Top
 
         | Left | Center | Right |
@@ -108,7 +106,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testCommandClickFollowsOnReleaseAndLeavesTheCaretAlone() {
-        let editor = Editor("Top\n\nSee [guide](a.md#x) now\n")
+        let editor = openEditor("Top\n\nSee [guide](a.md#x) now\n")
         let link = editor.center(of: "guide")
 
         editor.click(link, .command)
@@ -122,7 +120,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testAPlainClickOnALinkOnlyPlacesTheCaret() {
-        let editor = Editor("Top\n\nSee [guide](https://example.com) and <https://example.com/x>\n")
+        let editor = openEditor("Top\n\nSee [guide](https://example.com) and <https://example.com/x>\n")
         for label in ["guide", "example.com/x"] {
             let range = editor.range(label)
             editor.click(editor.center(of: label))
@@ -135,10 +133,10 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertEqual(editor.followed, [])
     }
 
-    func testMarkedTextBlocksFollowingAndToggling() {
-        let editor = Editor("Top \n\nSee [guide](a.md)\n\n- [ ] task\n")
+    func testMarkedTextBlocksFollowingAndToggling() throws {
+        let editor = openEditor("Top \n\nSee [guide](a.md)\n\n- [ ] task\n")
         let link = editor.center(of: "guide")
-        let checkbox = editor.checkboxCenter(onLineOf: "- [ ] task")!
+        let checkbox = try XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task"))
         editor.controller.setSelection(NSRange(location: 4, length: 0))
         editor.textView.setMarkedText(
             "か",
@@ -166,7 +164,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
 
     func testAReferenceLinkFollowsItsLatestDefinition() {
         for newline in ["\n", "\r\n"] {
-            let editor = Editor(["See [guide].", "", "[guide]: old.md", "  \"The Guide\"", ""].joined(separator: newline))
+            let editor = openEditor(["See [guide].", "", "[guide]: old.md", "  \"The Guide\"", ""].joined(separator: newline))
             func target() -> String? {
                 editor.controller.setSelection(NSRange(location: editor.range("guide").location, length: 0))
                 editor.followed = []
@@ -195,7 +193,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testFollowLinkUsesTheLinkAroundOrBeforeTheCaret() {
-        let editor = Editor("x[a](a.md)[b](b.md) y\n")
+        let editor = openEditor("x[a](a.md)[b](b.md) y\n")
         func target(at offset: Int) -> String? {
             editor.controller.setSelection(NSRange(location: offset, length: 0))
             if case .relativeFile(let path, _)? = editor.textView.linkAtCaret?.target { return path }
@@ -215,7 +213,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
     }
 
     func testThePointingHandFollowsTheCommandKeyThePointerAndTheKeyWindow() {
-        let editor = Editor("Top\n\nSee [guide](a.md) and [undefined] now\n")
+        let editor = openEditor("Top\n\nSee [guide](a.md) and [undefined] now\n")
         let link = editor.center(of: "guide")
         func move(_ point: NSPoint, _ modifiers: NSEvent.ModifierFlags = []) {
             editor.textView.mouseMoved(with: editor.event(.mouseMoved, at: point, modifiers))
@@ -266,7 +264,7 @@ final class LinkAndTaskEditorTests: XCTestCase {
         ]
         for newline in ["\n", "\r\n"] {
             let text = source.joined(separator: newline) + newline
-            let editor = Editor(text)
+            let editor = openEditor(text)
             editor.controller.setSelection(NSRange(location: 1, length: 1))
             editor.layout()
 
@@ -302,11 +300,11 @@ final class LinkAndTaskEditorTests: XCTestCase {
         }
     }
 
-    func testACheckboxClickIsItsOwnUndoStepAfterTyping() {
-        let editor = Editor("Top\n\n- [ ] task\n")
+    func testACheckboxClickIsItsOwnUndoStepAfterTyping() throws {
+        let editor = openEditor("Top\n\n- [ ] task\n")
         editor.controller.setSelection(NSRange(location: 3, length: 0))
         editor.type("a")
-        editor.click(editor.checkboxCenter(onLineOf: "- [ ] task")!)
+        try editor.click(XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task")))
         editor.finishEvent()
         editor.type("b")
         XCTAssertEqual(editor.text, "Topab\n\n- [x] task\n")
@@ -318,38 +316,38 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, "Top\n\n- [ ] task\n")
     }
 
-    func testClicksLandCorrectlyAfterTextAboveThemChanged() {
+    func testClicksLandCorrectlyAfterTextAboveThemChanged() throws {
         let below = "\n\n- [ ] task\n\n| Head |\n| --- |\n| go [cell](c.md) |\n\nSee [guide](a.md)\n"
-        let editor = Editor("Top" + below)
+        let editor = openEditor("Top" + below)
         for (typed, top) in [("abc", "Topabc"), ("👍é", "Topabc👍é"), ("\n\nnew ", "Topabc👍é\n\nnew ")] {
             editor.controller.setSelection(NSRange(location: (editor.text as NSString).range(of: below).location, length: 0))
             editor.type(typed)
 
             editor.followed = []
             editor.click(editor.center(of: "guide"), .command)
-            editor.click(editor.tableTextPoint(onRowOf: "| go", target: "c.md")!, .command)
+            try editor.click(XCTUnwrap(editor.tableTextPoint(onRowOf: "| go", target: "c.md")), .command)
             XCTAssertEqual(editor.followed, ["a.md", "c.md"].map { .relativeFile(path: $0, anchor: nil) }, typed)
 
-            editor.click(editor.checkboxCenter(onLineOf: "- [ ] task")!)
+            try editor.click(XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task")))
             XCTAssertEqual(editor.text, top + below.replacingOccurrences(of: "[ ]", with: "[x]"), typed)
-            editor.click(editor.checkboxCenter(onLineOf: "- [x] task")!)
+            try editor.click(XCTUnwrap(editor.checkboxCenter(onLineOf: "- [x] task")))
             XCTAssertEqual(editor.text, top + below, typed)
             editor.finishEvent()
         }
-        editor.click(editor.tableTextPoint(onRowOf: "| go", target: "c.md")!)
+        try editor.click(XCTUnwrap(editor.tableTextPoint(onRowOf: "| go", target: "c.md")))
         XCTAssertTrue(NSLocationInRange(editor.textView.selectedRange().location, editor.range("[cell](c.md)")))
     }
 
-    func testACheckboxClickKeepsTheScrollPositionAndUndoBringsItBackIntoView() {
+    func testACheckboxClickKeepsTheScrollPositionAndUndoBringsItBackIntoView() throws {
         let lines = (0..<300).map { "- [ ] task \($0) with some words\n" }.joined()
-        let editor = Editor("Top\n\n" + lines)
+        let editor = openEditor("Top\n\n" + lines)
         editor.controller.setSelection(NSRange(location: 0, length: 0))
         editor.textView.scrollRangeToVisible(editor.range("task 150 "))
         editor.layout()
         let scrollY = editor.scrollY
         XCTAssertGreaterThan(scrollY, 1_000)
 
-        editor.click(editor.checkboxCenter(onLineOf: "- [ ] task 150 ")!)
+        try editor.click(XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task 150 ")))
         XCTAssertTrue(editor.text.contains("- [x] task 150 "))
         XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01)
         XCTAssertEqual(editor.textView.selectedRange().location, 0)
@@ -362,9 +360,9 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertTrue(editor.textView.visibleRect.contains(editor.frame(at: editor.range("task 150 ").location)))
     }
 
-    func testClicksOnARevealedTaskOrBesideTheCheckboxPlaceTheCaret() {
-        let editor = Editor("Top\n\n- [ ] task\n- [ ] other\n")
-        let checkbox = editor.checkboxCenter(onLineOf: "- [ ] task")!
+    func testClicksOnARevealedTaskOrBesideTheCheckboxPlaceTheCaret() throws {
+        let editor = openEditor("Top\n\n- [ ] task\n- [ ] other\n")
+        let checkbox = try XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task"))
         editor.controller.setSelection(NSRange(location: editor.range("task").location, length: 0))
         editor.layout()
         XCTAssertNil(editor.checkboxCenter(onLineOf: "- [ ] task"))
@@ -377,9 +375,9 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertTrue(NSLocationInRange(editor.textView.selectedRange().location, editor.range("other")))
     }
 
-    func testReleasingOffTheCheckboxCancels() {
-        let editor = Editor("Top\n\n- [ ] task\n")
-        editor.click(editor.checkboxCenter(onLineOf: "- [ ] task")!, releaseAt: editor.center(of: "Top"))
+    func testReleasingOffTheCheckboxCancels() throws {
+        let editor = openEditor("Top\n\n- [ ] task\n")
+        try editor.click(XCTUnwrap(editor.checkboxCenter(onLineOf: "- [ ] task")), releaseAt: editor.center(of: "Top"))
         XCTAssertEqual(editor.text, "Top\n\n- [ ] task\n")
         XCTAssertFalse(editor.textView.undoManager!.canUndo)
     }

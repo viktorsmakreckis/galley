@@ -52,7 +52,7 @@ final class WorkspaceTests: XCTestCase {
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
         autoWatchFiles: Bool = false
     ) throws -> MainWindowController {
-        _ = NSApplication.shared
+        TestApplication.start()
         let store: SessionStore
         if let sessionStore {
             store = sessionStore
@@ -69,12 +69,10 @@ final class WorkspaceTests: XCTestCase {
             warmCapacity: warmCapacity
         )
         controller.window?.orderBack(nil)
-        addTeardownBlock {
-            Task { @MainActor in
-                controller.shutdownWorkspaces()
-                controller.window?.orderOut(nil)
-                controller.close()
-            }
+        addTeardownBlock { @MainActor in
+            controller.shutdownWorkspaces()
+            controller.window?.orderOut(nil)
+            controller.close()
         }
         return controller
     }

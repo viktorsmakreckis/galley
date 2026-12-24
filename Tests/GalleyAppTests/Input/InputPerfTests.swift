@@ -62,7 +62,7 @@ final class InputPerfTests: XCTestCase {
             "Set GALLEY_BENCH=1 to run Release input dispatch and validation benchmarks"
         )
 
-        _ = NSApplication.shared
+        TestApplication.start()
         let tempDir = try makeTempDirectory(prefix: "galley-input-perf-dispatch")
         let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
@@ -250,7 +250,7 @@ final class InputPerfTests: XCTestCase {
             return
         }
 
-        _ = NSApplication.shared
+        TestApplication.start()
         let savedPasteboard = GalleyPasteboardSnapshot.capture(from: .general)
         defer {
             savedPasteboard.restore(to: .general)

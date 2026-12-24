@@ -316,7 +316,7 @@ assert_contains "cask version stanza" "$CASK_TEXT" 'version "1.2.3"'
 assert_contains "cask sha256 stanza" "$CASK_TEXT" "sha256 \"$VALID_SHA\""
 assert_contains "cask url stanza" "$CASK_TEXT" 'url "https://github.com/viktorsmakreckis/galley/releases/download/v#{version}/Galley-#{version}-arm64.zip"'
 assert_contains "cask arch stanza" "$CASK_TEXT" 'depends_on arch: :arm64'
-assert_contains "cask macos stanza" "$CASK_TEXT" 'depends_on macos: :sonoma'
+assert_contains "cask macos stanza" "$CASK_TEXT" 'depends_on macos: :sequoia'
 assert_contains "cask app stanza" "$CASK_TEXT" 'app "Galley.app"'
 assert_contains "cask binary stanza" "$CASK_TEXT" 'binary "#{appdir}/Galley.app/Contents/SharedSupport/galley"'
 assert_contains "cask zap config" "$CASK_TEXT" '"~/.config/galley"'

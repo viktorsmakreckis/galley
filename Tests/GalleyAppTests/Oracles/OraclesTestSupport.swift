@@ -393,7 +393,7 @@ internal final class HostedOracleApp {
         documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
         appearanceController: AppearanceController = .shared
     ) throws {
-        _ = NSApplication.shared
+        TestApplication.start()
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-oracle-app-\(UUID().uuidString)", isDirectory: true)

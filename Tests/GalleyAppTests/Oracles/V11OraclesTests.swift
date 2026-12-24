@@ -119,9 +119,7 @@ final class V11OraclesTests: XCTestCase {
         let application = NSApplication.shared
         let previous = application.appearance
         addTeardownBlock { @MainActor in application.appearance = previous }
-        let suite = "com.galley.tests.v11.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeTestDefaults()
 
         let markdown = """
         ---
@@ -544,6 +542,7 @@ final class V11OraclesTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        let length = text.length
         var milliseconds: [String: [Double]] = [:]
         func measure(_ name: String, endingAt caret: Int, _ move: () throws -> Void) rethrows {
             redrawn = 0
@@ -552,7 +551,7 @@ final class V11OraclesTests: XCTestCase {
             app.refreshLayout()
             milliseconds[name, default: []].append(EditorBenchRunner.milliseconds(from: start.duration(to: .now)))
             XCTAssertEqual(controller.editorController.textView.selectedRange().location, caret, name)
-            XCTAssertLessThan(redrawn, 20_000, "\(name) to \(caret): redrew \(redrawn) of \(text.length)")
+            XCTAssertLessThan(redrawn, 20_000, "\(name) to \(caret): redrew \(redrawn) of \(length)")
         }
         for _ in 1...3 {
             for (id, caret) in zip(ids, carets) {

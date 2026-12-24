@@ -43,6 +43,13 @@ extension EditorHarness {
         layout()
     }
 
+    func searchEnds() async throws {
+        for _ in 0..<4_000 where !find.isUpToDate {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(find.isUpToDate, "the search never ended")
+    }
+
     func waitForScrolling() {
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
         layout()
@@ -88,7 +95,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Opening
 
     func testCommandFFillsTheFieldFromAOneLineSelection() {
-        let editor = EditorHarness("alpha beta\nalpha gamma\nalpha delta\n")
+        let editor = openEditor("alpha beta\nalpha gamma\nalpha delta\n")
         editor.select(NSRange(location: 11, length: 5))
         editor.find.open()
         XCTAssertEqual(editor.bar.query, "alpha")
@@ -102,7 +109,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testCommandFAgainSelectsTheQuery() {
-        let editor = EditorHarness("one two three\n")
+        let editor = openEditor("one two three\n")
         editor.openFind("two")
         editor.fieldEditor?.setSelectedRange(NSRange(location: 3, length: 0))
         editor.find.open()
@@ -111,7 +118,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testASelectionIsEscapedWhenPatternsAreOn() {
-        let editor = EditorHarness("cost (net) 1.5\ncost xnetx 1x5\n")
+        let editor = openEditor("cost (net) 1.5\ncost xnetx 1x5\n")
         editor.openFind("cost", .regularExpression)
         editor.press(.escape)
         editor.select(editor.range("(net) 1.5"))
@@ -122,7 +129,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testTheFirstMatchShownIsTheOneNearestTheCaret() {
-        let editor = EditorHarness("word a\nword b\nword c\nword d\n")
+        let editor = openEditor("word a\nword b\nword c\nword d\n")
         editor.select(NSRange(location: 9, length: 0))
         editor.openFind("word")
         XCTAssertEqual(editor.count, "3 of 4")
@@ -130,7 +137,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testTypingMoreKeepsSearchingFromTheCaret() {
-        let editor = EditorHarness("start\nca\ncat\ncar\ncart\n")
+        let editor = openEditor("start\nca\ncat\ncar\ncart\n")
         editor.select(NSRange(location: 2, length: 0))
         editor.openFind("ca")
         XCTAssertEqual(editor.selection.location, 6)
@@ -142,7 +149,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Stepping
 
     func testReturnStepsBothWaysAndWraps() {
-        let editor = EditorHarness("word a\nword b\nword c\n")
+        let editor = openEditor("word a\nword b\nword c\n")
         editor.openFind("word")
         var counts = [editor.count]
         for key in [EditorHarness.Key.enter, .enter, .enter, .shiftEnter, .shiftEnter] {
@@ -156,7 +163,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testSteppingFromTheEditorStartsAtTheCaret() {
-        let editor = EditorHarness("word a\nword b\nword c\nword d\n")
+        let editor = openEditor("word a\nword b\nword c\nword d\n")
         editor.openFind("word")
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 16, length: 0))
@@ -172,7 +179,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testSteppingWorksAfterTheBarIsClosedAndOpensItWithoutAQuery() {
-        let editor = EditorHarness("word a\nword b\n")
+        let editor = openEditor("word a\nword b\n")
         editor.find.step(.forward)
         XCTAssertTrue(editor.find.isOpen)
         editor.typeInField("word")
@@ -187,7 +194,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testEmptyMatchesAreCountedAndSteppedOneByOne() {
-        let editor = EditorHarness("a\n\nb\n")
+        let editor = openEditor("a\n\nb\n")
         editor.openFind("^", .regularExpression)
         XCTAssertEqual(editor.count, "1 of 3")
         editor.press(.enter)
@@ -200,7 +207,7 @@ final class FindEditorTests: XCTestCase {
 
     func testSteppingRevealsMatchesInHiddenText() {
         let table = "| Name | Link |\n| --- | --- |\n| cell | [site](https://hidden.example) |\n"
-        let editor = EditorHarness("Intro\n\nSome **bold** text and [a link](https://hidden.example/path).\n\n\(table)\nEnd\n")
+        let editor = openEditor("Intro\n\nSome **bold** text and [a link](https://hidden.example/path).\n\n\(table)\nEnd\n")
         editor.openFind("hidden.example")
         XCTAssertEqual(editor.count, "1 of 2")
         XCTAssertTrue(editor.currentMatchIsVisible, "in a link's address")
@@ -218,7 +225,7 @@ final class FindEditorTests: XCTestCase {
 
     func testAMatchFarAwayIsScrolledToTheMiddle() {
         for (query, options) in [("Line 1500 ", DocumentSearchOptions()), ("(?=1500 )", .regularExpression)] {
-            let editor = EditorHarness(numbered)
+            let editor = openEditor(numbered)
             editor.openFind(query, options)
             editor.waitForScrolling()
             XCTAssertEqual(editor.count, "1 of 1")
@@ -229,7 +236,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testAMatchFarAwayIsCenteredAtOnceWithoutAnimation() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.window.orderOut(nil)
         editor.controller.reveal(editor.range("Line 1500 "))
         let line = editor.frame(at: editor.range("Line 1500 ").location)
@@ -237,7 +244,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testAStallDoesNotLeaveTheScrollingUnfinished() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.controller.reveal(editor.range("Line 1500 "))
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
         Thread.sleep(forTimeInterval: 0.5)
@@ -247,7 +254,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testANewDocumentStopsTheScrollingInTheOldOne() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.controller.reveal(editor.range("Line 1500 "))
         editor.controller.loadDocument(text: numbered, stabilize: true)
         editor.waitForScrolling()
@@ -257,7 +264,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Closing
 
     func testEscapeReturnsToTheExactPlace() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.select(NSRange(location: 40, length: 3))
         let scrollY = editor.scrollY
         editor.find.open()
@@ -274,7 +281,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testEscapeAfterMovingTheCaretStaysThere() {
-        let editor = EditorHarness("word a\nword b\nword c\n")
+        let editor = openEditor("word a\nword b\nword c\n")
         editor.openFind("word")
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 12, length: 0))
@@ -284,7 +291,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testEscapeAfterSteppingStaysOnTheMatch() {
-        let editor = EditorHarness("word a\nword b\nword c\n")
+        let editor = openEditor("word a\nword b\nword c\n")
         editor.openFind("word", replacement: "x")
         editor.window.makeFirstResponder(editor.bar.queryField)
         editor.press(.enter)
@@ -295,7 +302,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testOpeningAndClosingLeavesTheTextWhereItIs() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         func screenY(_ offset: Int) -> CGFloat {
             editor.textView.convert(editor.frame(at: offset), to: nil).minY
         }
@@ -328,7 +335,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Fields
 
     func testReturnAndTabInTheFieldsStayInTheFields() {
-        let editor = EditorHarness("- item\n- item\n")
+        let editor = openEditor("- item\n- item\n")
         editor.openFind("item", replacement: "x")
         editor.window.makeFirstResponder(editor.bar.queryField)
         editor.press(.tab)
@@ -341,7 +348,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testComposingInTheFieldSearchesOnlyWhenCommitted() {
-        let editor = EditorHarness("東京と京都\n東京\n")
+        let editor = openEditor("東京と京都\n東京\n")
         editor.find.open()
         let field = editor.fieldEditor!
         let anywhere = NSRange(location: NSNotFound, length: 0)
@@ -358,7 +365,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testUndoInTheFieldUndoesTheTypingThere() {
-        let editor = EditorHarness("word\n")
+        let editor = openEditor("word\n")
         editor.type("typed ")
         editor.openFind("word")
         editor.bar.undo(nil)
@@ -368,7 +375,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testClosingShowsTheSelectionAndLeavesNothingRunning() {
-        let editor = EditorHarness("word a\nword b\n")
+        let editor = openEditor("word a\nword b\n")
         editor.openFind("word")
         editor.press(.enter)
         XCTAssertTrue(editor.textView.selectedTextAttributes.isEmpty)
@@ -376,7 +383,7 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.selectedText, "word")
         XCTAssertFalse(editor.textView.selectedTextAttributes.isEmpty)
 
-        let searching = EditorHarness(EditorHarness.slowText)
+        let searching = openEditor(EditorHarness.slowText)
         searching.startSlowSearch(replacement: "dog")
         searching.find.findBarReplaceAll(searching.bar)
         searching.find.close()
@@ -387,7 +394,7 @@ final class FindEditorTests: XCTestCase {
 
     func testEscapeStopsTheScrollingUnderWay() {
         for start in [CGFloat(0), 3_000] {
-            let editor = EditorHarness(numbered)
+            let editor = openEditor(numbered)
             editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: start))
             editor.layout()
             let line = editor.textView.characterIndexForInsertion(at: NSPoint(x: 200, y: start + 300))
@@ -409,7 +416,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Editing while the bar is open
 
     func testTypingInTheDocumentMovesTheHighlightsAndRecounts() {
-        let editor = EditorHarness("word a\nword b\nword c\n")
+        let editor = openEditor("word a\nword b\nword c\n")
         editor.openFind("word")
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 7, length: 0))
@@ -429,7 +436,7 @@ final class FindEditorTests: XCTestCase {
 
     func testALongDocumentIsCountedAgainAfterAnEdit() {
         for options in [DocumentSearchOptions(), .regularExpression] {
-            let editor = EditorHarness(String(repeating: numbered, count: 10))
+            let editor = openEditor(String(repeating: numbered, count: 10))
             editor.openFind("word", options)
             editor.window.makeFirstResponder(editor.textView)
             editor.select(NSRange(location: 0, length: 0))
@@ -440,7 +447,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testAnEditStopsTheSearchForAPattern() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.openFind("Line 7 ", .regularExpression)
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 0, length: 0))
@@ -453,7 +460,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testAnEditWithTheBarClosedDropsTheMatches() {
-        let editor = EditorHarness("word a\nword b\n")
+        let editor = openEditor("word a\nword b\n")
         editor.openFind("word")
         editor.press(.escape)
         editor.find.step(.forward)
@@ -469,7 +476,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Replacing
 
     func testEscapeAfterReplacingStaysThere() {
-        let editor = EditorHarness(numbered)
+        let editor = openEditor(numbered)
         editor.openFind("Line 1500 ", replacement: "Row 1500 ")
         editor.waitForScrolling()
         func screenY() -> CGFloat {
@@ -483,7 +490,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testReplaceGoesOneByOneWithAnUndoStepEach() {
-        let editor = EditorHarness("one cat\ntwo cat\nthree cat\n")
+        let editor = openEditor("one cat\ntwo cat\nthree cat\n")
         editor.openFind("cat", replacement: "dog")
         editor.press(.enter)
         XCTAssertEqual(editor.text, "one dog\ntwo cat\nthree cat\n")
@@ -499,7 +506,7 @@ final class FindEditorTests: XCTestCase {
 
     func testReplaceAllIsOneUndoStepFromTheBarOrTheEditor() {
         let original = "cat one\ncat two\n\n| cat | b |\n| --- | --- |\n| c | cat |\n"
-        let editor = EditorHarness(original)
+        let editor = openEditor(original)
         editor.openFind("cat", replacement: "horse")
         editor.bar.replaceAllButton.performClick(nil)
         editor.finishEvent()
@@ -521,7 +528,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testMatchesInsideTheReplacementCanStillBeVisited() {
-        let editor = EditorHarness("cat one\ncat two\n")
+        let editor = openEditor("cat one\ncat two\n")
         editor.openFind("cat", replacement: "cats")
         editor.bar.replaceAllButton.performClick(nil)
         editor.layout()
@@ -533,7 +540,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testReplaceAllKeepsTheCaretInItsText() {
-        let editor = EditorHarness("cat cat here cat\n")
+        let editor = openEditor("cat cat here cat\n")
         editor.openFind("cat", replacement: "horse")
         editor.window.makeFirstResponder(editor.textView)
         editor.select(NSRange(location: 10, length: 0))
@@ -542,7 +549,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testReplacingEmptyMatchesMovesOn() {
-        let editor = EditorHarness("a\nb\n")
+        let editor = openEditor("a\nb\n")
         editor.openFind("$", replacement: ";", .regularExpression)
         editor.press(.enter)
         editor.waitForSearch()
@@ -560,7 +567,7 @@ final class FindEditorTests: XCTestCase {
             )
         }
         for field in [\FindBarView.queryField, \.replacementField] {
-            let editor = EditorHarness("cat cat\n")
+            let editor = openEditor("cat cat\n")
             editor.openFind("cat", replacement: "dog")
             compose(in: editor, editor.bar[keyPath: field])
             editor.bar.replaceButton.performClick(nil)
@@ -572,7 +579,7 @@ final class FindEditorTests: XCTestCase {
 
         for replace in [FindController.findBarReplace, FindController.findBarReplaceAll] {
             for composesFirst in [true, false] {
-                let waiting = EditorHarness(EditorHarness.slowText)
+                let waiting = openEditor(EditorHarness.slowText)
                 waiting.select(waiting.range("cat"))
                 waiting.startSlowSearch(replacement: "dog")
                 if composesFirst {
@@ -591,7 +598,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testAnEditIsOnlyAppliedToTheTextItWasComputedFor() {
-        let editor = EditorHarness("cat dog\n")
+        let editor = openEditor("cat dog\n")
         let edit = DocumentSearchEdit(range: UTF16Range(nsRange: editor.range("dog"))!, replacement: "bird")
         let revision = editor.controller.editRevision
         func apply(for revision: UInt64) -> Bool {
@@ -606,7 +613,7 @@ final class FindEditorTests: XCTestCase {
         XCTAssertTrue(apply(for: editor.controller.editRevision))
         XCTAssertEqual(editor.text, "cow bird\n")
 
-        let emptied = EditorHarness("cat cat\n")
+        let emptied = openEditor("cat cat\n")
         emptied.openFind("cat", replacement: "dog")
         let storage = emptied.textView.galleyTextStorage
         storage.delegate = nil
@@ -618,7 +625,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testNothingIsReplacedDuringAComposition() {
-        let editor = EditorHarness("cat cat\n")
+        let editor = openEditor("cat cat\n")
         editor.openFind("cat", replacement: "dog")
         editor.compose("か")
         let text = editor.text
@@ -629,7 +636,7 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, text)
         XCTAssertTrue(editor.textView.hasMarkedText())
 
-        let match = EditorHarness("cat\n")
+        let match = openEditor("cat\n")
         match.openFind("か", replacement: "dog")
         match.window.makeFirstResponder(match.textView)
         match.textView.setMarkedText(
@@ -645,15 +652,13 @@ final class FindEditorTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString).md")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         try Data("one, two\r\nthree, four\r\n".utf8).write(to: url)
-        let editor = EditorHarness("")
+        let editor = openEditor("")
         try editor.controller.loadFile(at: url)
         editor.find.open(showingReplace: true)
         editor.bar.regularExpressionButton.performClick(nil)
         editor.typeInField(", ")
         editor.bar.replacementField.stringValue = #"\n"#
-        while !editor.find.isUpToDate {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await editor.searchEnds()
         editor.bar.replaceAllButton.performClick(nil)
         XCTAssertEqual(editor.text, "one\ntwo\nthree\nfour\n")
         _ = try await editor.controller.saveDocument()
@@ -664,7 +669,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Status
 
     func testTheReadoutSaysWhatWentWrong() {
-        let editor = EditorHarness("word\n")
+        let editor = openEditor("word\n")
         editor.openFind("zebra")
         XCTAssertEqual(editor.count, "No matches")
         XCTAssertFalse(editor.bar.nextButton.isEnabled)
@@ -682,7 +687,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testASlowPatternSaysSoAndGivesWayToTheNextQuery() {
-        let editor = EditorHarness(String(repeating: "a", count: 5_000) + "b\n")
+        let editor = openEditor(String(repeating: "a", count: 5_000) + "b\n")
         editor.openFind("b", .regularExpression)
         XCTAssertEqual(editor.highlighted, ["b"])
         editor.bar.query = "(a+)+$"
@@ -700,7 +705,7 @@ final class FindEditorTests: XCTestCase {
     }
 
     func testASearchThatWasGivenUpChangesNothingWhileItStillRuns() {
-        let editor = EditorHarness(String(repeating: "a", count: 40_000) + "\n")
+        let editor = openEditor(String(repeating: "a", count: 40_000) + "\n")
         editor.bar.query = #"(a*)\1\1c"#
         editor.bar.regularExpressionButton.state = .on
         editor.find.open()
@@ -764,7 +769,7 @@ final class FindEditorTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString).md")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         try Data(EditorHarness.slowText.utf8).write(to: url)
-        let editor = EditorHarness("")
+        let editor = openEditor("")
         try editor.controller.loadFile(at: url)
         editor.openFind("cat")
         XCTAssertEqual(editor.count, "1 of 2")
@@ -779,9 +784,7 @@ final class FindEditorTests: XCTestCase {
         editor.find.findBarReplaceAll(editor.bar)
         try Data(EditorHarness.slowText.utf8).write(to: url)
         _ = try await editor.controller.reloadFromDisk()
-        while !editor.find.isUpToDate {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await editor.searchEnds()
         XCTAssertEqual(editor.text, EditorHarness.slowText)
         XCTAssertEqual(editor.count, "2 matches")
         editor.controller.stopWatching()
@@ -796,7 +799,7 @@ final class FindEditorTests: XCTestCase {
         try Data("word word word\n".utf8).write(to: first)
         try Data("other\n\none word\n".utf8).write(to: second)
 
-        let editor = EditorHarness("")
+        let editor = openEditor("")
         try editor.controller.loadFile(at: first)
         editor.select(NSRange(location: 7, length: 0))
         editor.openFind("word")
@@ -816,7 +819,7 @@ final class FindEditorTests: XCTestCase {
     // MARK: Drawing
 
     func testHighlightsLeaveRenderingAttributesEmpty() {
-        let editor = EditorHarness("# word\n\nword `word` **word**\n\n| word | b |\n| --- | --- |\n| word | c |\n\n```\nword\n```\n")
+        let editor = openEditor("# word\n\nword `word` **word**\n\n| word | b |\n| --- | --- |\n| word | c |\n\n```\nword\n```\n")
         editor.openFind("word")
         for _ in 0..<7 {
             XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())

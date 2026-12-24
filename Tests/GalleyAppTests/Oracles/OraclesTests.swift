@@ -1078,7 +1078,7 @@ final class OraclesTests: XCTestCase {
         let htmlAttr = try XCTUnwrap(
             NSAttributedString(
                 html: htmlData,
-                options: [.characterEncoding: String.Encoding.utf8.rawValue],
+                options: [.characterEncoding: String.Encoding.utf8.rawValue, .timeout: 20],
                 documentAttributes: nil
             )
         )

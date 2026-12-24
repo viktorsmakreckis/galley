@@ -1,11 +1,27 @@
 name: CI
 
 on:
+  pull_request:
+  workflow_call:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the old one. Every other run is alone in its group.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# GitHub runs five macOS jobs at a time, and there are five here.
 jobs:
   build-and-test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -29,33 +45,16 @@ jobs:
           test -s .build/test-corpus/nav_benchmark/paths_35k.txt
           test -s .build/test-corpus/nav_benchmark/queries_labeled.json
 
-      - name: Build release
-        run: swift build -c release
+      - name: Check the watchdog
+        run: ./scripts/test-watchdog.sh
 
-      - name: Verify GalleyCore has no AppKit dependency
-        run: |
-          if grep -rnE '^\s*import\s+(AppKit|Cocoa)\b' Sources/GalleyCore; then
-            echo "GalleyCore must not import AppKit or Cocoa" >&2
-            exit 1
-          fi
-          BIN_DIR="$(swift build -c release --show-bin-path)"
-          FOUND=0
-          while IFS= read -r obj; do
-            FOUND=1
-            OTOOL_L="$(otool -L "$obj")"
-            if printf '%s\n' "$OTOOL_L" | grep -iqE 'AppKit|Cocoa'; then
-              echo "GalleyCore must not link AppKit or Cocoa: $obj" >&2
-              exit 1
-            fi
-            OTOOL_LOAD="$(otool -l "$obj")"
-            if printf '%s\n' "$OTOOL_LOAD" | grep -iqE 'AppKit|Cocoa'; then
-              echo "GalleyCore must not reference AppKit or Cocoa linker options: $obj" >&2
-              exit 1
-            fi
-          done < <(find "$BIN_DIR" \( -path '*GalleyCore*.build/*.o' -o -name 'GalleyCore.o' -o -name 'libGalleyCore.a' \))
-          test "$FOUND" -eq 1
+      - name: Check the packaging scripts
+        run: ./scripts/test-packaging.sh
 
-      - name: Build and verify Galley.app bundle
+      # On macos-15 the oracle gate does this, and checks that GalleyCore does without AppKit. The app is built
+      # without testability, so it shares nothing with the tests and costs a build of its own.
+      - name: Build and launch Galley.app
+        if: matrix.os != 'macos-15'
         run: |
           ./scripts/build-app.sh release
           codesign --verify --strict .build/release/Galley.app
@@ -65,38 +64,42 @@ jobs:
       - name: Run unit tests in release, OraclesTests with zero skips
         run: |
           set -o pipefail
-          swift test -c release 2>&1 | tee .build/unit-tests.log
+          ./scripts/run-with-watchdog.sh -- swift test -c release 2>&1 | tee .build/unit-tests.log
           if grep -E "Test Case '.*OraclesTests .*' skipped" .build/unit-tests.log; then
             echo "OraclesTests must not skip any tests" >&2
             exit 1
           fi
 
+      - name: Check that the tests left no preference files
+        run: |
+          if ls ~/Library/Preferences/com.galley.tests.*; then
+            echo "Tests must delete their preference files" >&2
+            exit 1
+          fi
+
   tsan-gate:
     runs-on: macos-15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate offline test corpus
-        run: python3 scripts/generate-corpus.py
-
       - name: Run Thread Sanitizer gate
-        run: swift test --scratch-path .build/tsan --sanitize=thread --filter "FileSystemTests|WorktreeTests"
+        run: ./scripts/verify-oracles.sh --sanitizer thread
 
   asan-gate:
     runs-on: macos-15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate offline test corpus
-        run: python3 scripts/generate-corpus.py
-
       - name: Run Address Sanitizer gate
-        run: swift test --scratch-path .build/asan --sanitize=address --filter "FileSystemTests|WorktreeTests"
+        run: ./scripts/verify-oracles.sh --sanitizer address
 
   oracle-gate:
     runs-on: macos-15
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4

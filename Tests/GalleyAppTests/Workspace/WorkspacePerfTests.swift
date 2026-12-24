@@ -31,7 +31,7 @@ final class WorkspacePerfTests: XCTestCase {
             "Set GALLEY_BENCH=1 to run Release Workspace performance benchmarks"
         )
 
-        _ = NSApplication.shared
+        TestApplication.start()
         let corpusURL = Self.repoRootURL
             .appendingPathComponent(".build")
             .appendingPathComponent("test-corpus")
@@ -392,7 +392,7 @@ final class WorkspacePerfTests: XCTestCase {
         let warmupCycles = 10
         let measuredCycles = isBenchmark ? 200 : 20
 
-        _ = NSApplication.shared
+        TestApplication.start()
         let base = try makeTempDirectory(prefix: "galley-note-cycles")
         let folder = base.appendingPathComponent("folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -418,8 +418,12 @@ final class WorkspacePerfTests: XCTestCase {
         func save(to url: URL) async throws {
             saveTo = url
             controller.saveDocumentAs(nil)
+            let deadline = ContinuousClock.now + .seconds(20)
             while controller.activeFileURL?.lastPathComponent != url.lastPathComponent, errorCount == 0 {
                 try await Task.sleep(for: .milliseconds(1))
+                if ContinuousClock.now > deadline {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "\(url.lastPathComponent) was never saved"])
+                }
             }
         }
         func runCycle(_ index: Int) async throws {

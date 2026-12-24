@@ -78,10 +78,8 @@ final class InputTests: XCTestCase {
 
     private func makeIsolatedPasteboard() -> NSPasteboard {
         let pb = NSPasteboard.withUniqueName()
-        addTeardownBlock {
-            Task { @MainActor in
-                pb.releaseGlobally()
-            }
+        addTeardownBlock { @MainActor in
+            pb.releaseGlobally()
         }
         return pb
     }
@@ -91,7 +89,7 @@ final class InputTests: XCTestCase {
         initialMode: EditorChromeMode = .technicalIDE,
         appearanceController: AppearanceController = .shared
     ) throws -> (controller: MainWindowController, coordinator: GalleyInputCoordinator) {
-        _ = NSApplication.shared
+        TestApplication.start()
         let tempDir = try makeTempDirectory(prefix: "galley-input-session")
         let sessionStore = SessionStore(fileURL: tempDir.appendingPathComponent("session.json"))
         let controller = MainWindowController(
@@ -108,13 +106,11 @@ final class InputTests: XCTestCase {
         coordinator.attach(to: controller, installEventMonitor: false)
         controller.window?.orderBack(nil)
 
-        addTeardownBlock {
-            Task { @MainActor in
-                coordinator.detach()
-                controller.shutdownWorkspaces()
-                controller.window?.orderOut(nil)
-                controller.close()
-            }
+        addTeardownBlock { @MainActor in
+            coordinator.detach()
+            controller.shutdownWorkspaces()
+            controller.window?.orderOut(nil)
+            controller.close()
         }
         return (controller, coordinator)
     }
@@ -450,11 +446,7 @@ final class InputTests: XCTestCase {
     }
 
     func testAppearanceMenuCheckmarksSyncWithAppearanceController() throws {
-        let suiteName = "com.galley.tests.input.appearance.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
+        let defaults = try makeTestDefaults()
 
         var appliedNames: [NSAppearance.Name?] = []
         let appearanceController = AppearanceController(userDefaults: defaults) { appearance in
@@ -1272,7 +1264,7 @@ final class InputTests: XCTestCase {
         let decodedHTML = try XCTUnwrap(
             NSAttributedString(
                 html: htmlData,
-                options: [.characterEncoding: String.Encoding.utf8.rawValue],
+                options: [.characterEncoding: String.Encoding.utf8.rawValue, .timeout: 20],
                 documentAttributes: nil
             )
         )

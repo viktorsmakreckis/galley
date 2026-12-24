@@ -19,8 +19,8 @@ final class AppQuitTests: FileLifecycleTestCase {
         let menu = NSApplication.shared.mainMenu
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         addTeardownBlock { @MainActor in
-            delegate.windowController?.window?.orderOut(nil)
             delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            delegate.windowController?.close()
             NSApplication.shared.mainMenu = menu
         }
         return delegate

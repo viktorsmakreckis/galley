@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 MODE="full"
+SANITIZER=""
 TRIALS=5
 REPORT_PATH="$REPO_ROOT/.build/oracle-report.json"
 SCREENSHOTS_DIR="$REPO_ROOT/.build/oracle-screenshots"
@@ -18,7 +19,9 @@ run TSan and ASan gates, capture final review screenshots in Light and Dark, and
 emit an auditable JSON report at .build/oracle-report.json.
 
 Options:
-  --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation
+  --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation.
+                           Leaves out the TSan and ASan gates, which CI runs at the same time with --sanitizer
+  --sanitizer <name>       Run only the TSan (thread) or ASan (address) gate
   --trials <N>             Trial sweeps for xctrace-audit.sh in full mode (default: 5)
   --output <path>          Report JSON output path (default: .build/oracle-report.json)
   --screenshots-dir <dir>  Directory for PNG screenshots (default: .build/oracle-screenshots)
@@ -31,6 +34,10 @@ while [[ $# -gt 0 ]]; do
         --headless-ci)
             MODE="headless_ci"
             shift
+            ;;
+        --sanitizer)
+            SANITIZER="${2:?Missing value for --sanitizer}"
+            shift 2
             ;;
         --trials)
             TRIALS="${2:?Missing value for --trials}"
@@ -67,6 +74,28 @@ fi
 
 cd "$REPO_ROOT"
 
+SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
+# Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
+SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
+TSAN_GATE=(swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP")
+ASAN_GATE=(swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP")
+
+if [[ -n "$SANITIZER" ]]; then
+    case "$SANITIZER" in
+        thread) GATE=("${TSAN_GATE[@]}") ;;
+        address) GATE=("${ASAN_GATE[@]}") ;;
+        *) echo "Invalid --sanitizer value '$SANITIZER': expected thread or address" >&2; exit 2 ;;
+    esac
+    python3 "$SCRIPT_DIR/generate-corpus.py"
+    SANITIZER_LOG="$REPO_ROOT/.build/sanitizer-$SANITIZER.log"
+    "$SCRIPT_DIR/run-with-watchdog.sh" -- "${GATE[@]}" 2>&1 | tee "$SANITIZER_LOG"
+    if ! grep -q "Test Case '.*' passed" "$SANITIZER_LOG" || grep "Test Case '.*' skipped" "$SANITIZER_LOG"; then
+        echo "The $SANITIZER sanitizer gate must run its tests and skip none" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
 RUN_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/galley-verify-oracles.XXXXXX")"
 RESULTS_DIR="$RUN_TMP_DIR/results"
 mkdir -p "$RESULTS_DIR" "$SCREENSHOTS_DIR"
@@ -93,6 +122,11 @@ run_step() {
     local out_file="$RESULTS_DIR/${step_id}.log"
     local rc_file="$RESULTS_DIR/${step_id}.rc"
     echo "[verify-oracles] Running $step_id..."
+    # The output of a step is only shown once it ends, so a frozen one would leave no trace.
+    # The xctrace audit is left out, because it is quiet while it records.
+    if [[ "$(type -t "$1")" == file && "$step_id" != xctrace_audit ]]; then
+        set -- "$SCRIPT_DIR/run-with-watchdog.sh" --silence 600 -- "$@"
+    fi
     set +e
     "$@" > "$out_file" 2>&1
     local rc=$?
@@ -100,7 +134,13 @@ run_step() {
     printf '%d\n' "$rc" > "$rc_file"
     if [[ "$rc" -ne 0 ]]; then
         echo "[verify-oracles] FAILED $step_id (exit=$rc)" >&2
-        tail -n 40 "$out_file" >&2 || true
+        if [[ "$rc" -eq 124 ]]; then
+            sed -n '/^::group::/,$p' "$out_file" >&2
+        else
+            # The failed test is often not among the last lines.
+            grep -E "error:|Test Case '.*' failed" "$out_file" | head -n 40 >&2 || true
+            tail -n 40 "$out_file" >&2 || true
+        fi
     else
         echo "[verify-oracles] OK $step_id"
     fi
@@ -185,7 +225,8 @@ run_live_ax_inspect() {
 #   Class/test    the test ran in one of the steps below, and passed every time
 #   step:<id>     the step succeeded
 #   v1.0          all six v1.0 oracles pass
-#   full:<check>  needs a real display and an idle machine, so only full mode runs it
+#   full:<check>  needs a real display and an idle machine, so only full mode runs it.
+#                 The sanitizer gates are here because CI runs them in jobs of their own
 #   manual:<why>  nothing here proves it
 V11_CLAUSES="$RUN_TMP_DIR/v11-clauses.txt"
 cat > "$V11_CLAUSES" <<'EOF'
@@ -214,7 +255,7 @@ cat > "$V11_CLAUSES" <<'EOF'
 5 | Cmd+W asks Save, Don't Save or Cancel, and no answer loses an edit by accident | FileLifecycleTests/testClosingAFileWithUnsavedEdits; FileLifecycleTests/testClosingAnUntitledDocumentAsksWhereToSave; FileLifecycleTests/testAFailedSaveKeepsTheDocumentOpen; FileLifecycleTests/testOnlyDontSaveDiscards; LinkNavigationEditorTests/testTheSheetButtonsDoWhatTheySay
 5 | Cmd+Q asks the same for every unsaved document | AppQuitTests/testTheAppAsksBeforeItQuits; FileLifecycleTests/testQuittingAsksAboutEveryUnsavedDocument; FileLifecycleTests/testCancellingAQuitLeavesEveryDocument; FileLifecycleTests/testAFailedSaveStopsTheQuit
 6 | The menu and the Command Palette enable the same commands in every focus context | OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity; PanelsTests/test35CoreAndFull150MenuToPaletteParityAcrossAllFocusStates
-6 | No TSan race and no ASan error | step:sanitizer_tsan; step:sanitizer_asan
+6 | No TSan race and no ASan error | full:step:sanitizer_tsan; full:step:sanitizer_asan
 6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
 EOF
 V11_TESTS="$(grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$V11_CLAUSES" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -)"
@@ -246,11 +287,10 @@ fi
 run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
 
 run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
-SANITIZER_FILTER="FileSystemTests|WorktreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|FindAndFilesTests|DocumentSearchTests"
-# Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
-SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
-run_step "sanitizer_tsan" swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
-run_step "sanitizer_asan" swift test --scratch-path .build/asan --sanitize=address --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP"
+if [[ "$MODE" == "full" ]]; then
+    run_step "sanitizer_tsan" "${TSAN_GATE[@]}"
+    run_step "sanitizer_asan" "${ASAN_GATE[@]}"
+fi
 
 run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
 run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
@@ -539,6 +579,8 @@ asan_pass = (
     and asan_tests["failures"] == 0
     and asan_tests["skipped"] == 0
 )
+tsan_status = "PASS" if tsan_pass else "FAIL" if mode == "full" else "skipped_headless_ci"
+asan_status = "PASS" if asan_pass else "FAIL" if mode == "full" else "skipped_headless_ci"
 o4_xctrace_ok = True
 o4_xctrace_metrics = {"status": "skipped_headless_ci"}
 if mode == "full":
@@ -554,8 +596,7 @@ o4_pass = (
     and o4_tests["executed"] >= 6
     and o4_tests["failures"] == 0
     and o4_tests["skipped"] == 0
-    and tsan_pass
-    and asan_pass
+    and "FAIL" not in (tsan_status, asan_status)
     and o4_xctrace_ok
 )
 
@@ -751,8 +792,8 @@ report = {
         "oracle_4_worktree_and_filesystem": {
             "status": "PASS" if o4_pass else "FAIL",
             "tests": o4_tests,
-            "tsan": {"status": "PASS" if tsan_pass else "FAIL", **tsan_tests},
-            "asan": {"status": "PASS" if asan_pass else "FAIL", **asan_tests},
+            "tsan": {"status": tsan_status, **tsan_tests},
+            "asan": {"status": asan_status, **asan_tests},
             "xctrace": o4_xctrace_metrics,
         },
         "oracle_5_switcher_and_workspaces": {
@@ -782,8 +823,8 @@ report = {
         "slowest_ms": freeze_benches,
     },
     "sanitizers": {
-        "tsan": {"status": "PASS" if tsan_pass else "FAIL", "exit_code": steps["sanitizer_tsan"]["exit_code"], **tsan_tests},
-        "asan": {"status": "PASS" if asan_pass else "FAIL", "exit_code": steps["sanitizer_asan"]["exit_code"], **asan_tests},
+        "tsan": {"status": tsan_status, "exit_code": steps["sanitizer_tsan"]["exit_code"], **tsan_tests},
+        "asan": {"status": asan_status, "exit_code": steps["sanitizer_asan"]["exit_code"], **asan_tests},
     },
     "xctrace_summary": (
         xctrace_data

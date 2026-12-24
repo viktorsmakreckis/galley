@@ -25,7 +25,7 @@ final class BannerPerfTests: XCTestCase {
         let line25000Index: DocumentLineIndex
 
         init(chromeMode: EditorChromeMode = .monospaceWriter) throws {
-            _ = NSApplication.shared
+            TestApplication.start()
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],

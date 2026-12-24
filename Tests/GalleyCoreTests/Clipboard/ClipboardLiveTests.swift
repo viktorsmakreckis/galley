@@ -27,12 +27,13 @@ final class ClipboardLiveTests: XCTestCase {
     }
 
     private func decodeHTML(_ payload: RenderedRichTextPayload) throws -> NSAttributedString {
-        let direct = try XCTUnwrap(NSAttributedString(html: payload.htmlData, documentAttributes: nil))
+        let direct = try XCTUnwrap(NSAttributedString(html: payload.htmlData, options: [.timeout: 20], documentAttributes: nil))
         let throwing = try NSAttributedString(
             data: payload.htmlData,
             options: [
                 .documentType: NSAttributedString.DocumentType.html,
-                .characterEncoding: String.Encoding.utf8.rawValue
+                .characterEncoding: String.Encoding.utf8.rawValue,
+                .timeout: 20
             ],
             documentAttributes: nil
         )

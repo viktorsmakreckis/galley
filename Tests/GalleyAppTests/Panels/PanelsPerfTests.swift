@@ -89,7 +89,7 @@ final class PanelsPerfTests: XCTestCase {
             throw XCTSkip("Set GALLEY_BENCH=1 to run PanelsPerfTests")
         }
 
-        _ = NSApplication.shared
+        TestApplication.start()
         let (paths, queries) = try loadNavBenchmarkCorpus()
         XCTAssertEqual(paths.count, 35_000)
         XCTAssertEqual(queries.count, 80)

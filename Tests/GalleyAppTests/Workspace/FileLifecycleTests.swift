@@ -293,9 +293,11 @@ final class FileLifecycleTests: FileLifecycleTestCase {
             desk.type("edit ")
             desk.answers = [answer]
             desk.press("w")
+            let openFiles = stays ? ["other.md", "a.md"] : ["other.md"]
+            try await waitUntil("\(answer)") { desk.openFiles == openFiles }
             try await giveWrongFollowUpsTime()
             XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "a.md")], "\(answer)")
-            XCTAssertEqual(desk.openFiles, stays ? ["other.md", "a.md"] : ["other.md"], "\(answer)")
+            XCTAssertEqual(desk.openFiles, openFiles, "\(answer)")
             XCTAssertEqual(desk.text, stays ? "edit # A\n" : "# Other\n", "\(answer)")
             XCTAssertEqual(try desk.contents("notes/a.md"), saved, "\(answer)")
             if stays {
@@ -587,13 +589,14 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.openFiles, ["a.md"])
 
         let otherSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+        otherSheet.isReleasedWhenClosed = false
         window.beginSheet(otherSheet)
         desk.press("w")
         XCTAssertEqual(desk.quit(), .terminateCancel, "there is no room for the question")
         XCTAssertEqual(desk.openFiles, ["a.md"])
         XCTAssertEqual(desk.text, "edit # A\n")
         window.endSheet(otherSheet)
-        otherSheet.orderOut(nil)
+        otherSheet.close()
 
         desk.press("w")
         try click("Don’t Save", in: window.attachedSheet)

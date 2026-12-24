@@ -17,7 +17,7 @@ final class LinkNavigationEditorTests: XCTestCase {
         var text: String { editor.textView.galleyTextStorage.string }
 
         init(files: [String: String]) throws {
-            _ = NSApplication.shared
+            TestApplication.start()
             let base = FileManager.default.temporaryDirectory
                 .appendingPathComponent("galley-links-\(UUID().uuidString)", isDirectory: true)
             root = base.appendingPathComponent("work space", isDirectory: true)

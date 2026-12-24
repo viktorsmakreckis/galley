@@ -255,6 +255,12 @@ public final class PanelCoordinator: NSObject, GalleyPaletteFocusSource {
         }
     }
 
+    public func closePanels() {
+        dismissActivePanel(restoreFocus: false)
+        quickSwitcherPanel.window.close()
+        commandPalettePanel.window.close()
+    }
+
     public func recordFileVisit(
         relativePath: String,
         workspaceId: WorkspaceID,
