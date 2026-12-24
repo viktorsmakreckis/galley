@@ -735,7 +735,7 @@ struct ListWalk {
         guard let newSibling, let newNumber = newSibling.number, !(changesList && isBelowText) else {
             if direction == nil, let oldNumber {
                 placed.number = oldNumber
-            } else if changesList && (isMoved || isBelowText) || oldSibling != nil {
+            } else if changesList && (isMoved || direction != nil && isBelowText) || oldSibling != nil {
                 placed.number = 1
                 placed.countingStep = stepWithoutSibling()
             }

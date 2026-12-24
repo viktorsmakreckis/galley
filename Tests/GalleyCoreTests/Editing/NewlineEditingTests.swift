@@ -190,6 +190,9 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("1. We meet on\n   3. May¦")
         assertEnter("1. We meet on¦\n   3. May\n   4) June", "1. We meet on\n2. ¦\n   3. May\n   4) June")
         assertEnter("3. a¦\n   8. b\n\n      c\n   9. d", "3. a\n4. ¦\n   8. b\n\n      c\n   9. d")
+        // What stands in between ends the text, and the last line is an item.
+        assertEnter("1. a¦\n   3. b\n      > c\n   4. d", "1. a\n2. ¦\n   3. b\n      > c\n   4. d")
+        assertEnter("1. a¦\n   3. b\n      ```\n      c\n      ```\n   4. d", "1. a\n2. ¦\n   3. b\n      ```\n      c\n      ```\n   4. d")
         // The text ends at a blank line and where a list can start.
         assertEnter("1. On\n   3. May\n\n   4. b¦", "1. On\n   3. May\n\n   4. b\n   5. ¦")
         assertEnter("1. On\n   3. May\n   1. b¦", "1. On\n   3. May\n   1. b\n   2. ¦")
