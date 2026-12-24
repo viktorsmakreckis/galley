@@ -76,12 +76,6 @@ public final class CoordinatedDocumentIO: Sendable {
         }
     }
 
-    public func reloadFromDisk(url: URL) async throws -> DocumentSnapshot {
-        try await runOnIOQueue(for: url) {
-            try self.reloadFromDiskSync(url: url)
-        }
-    }
-
     public func evaluateExternalChange(
         at url: URL
     ) async throws -> (outcome: DocumentReloadOutcome, state: BufferSyncState)? {
@@ -268,28 +262,6 @@ public final class CoordinatedDocumentIO: Sendable {
         if track {
             stateLock.withLock { state in
                 let epoch = state.nextEpoch()
-                state.buffers[snapshot.canonicalPath] = TrackedBufferRecord(
-                    url: url,
-                    state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256),
-                    saveEpoch: epoch,
-                    pendingSelfSaves: []
-                )
-            }
-        }
-        return snapshot
-    }
-
-    private func reloadFromDiskSync(url: URL) throws -> DocumentSnapshot {
-        let snapshot = try coordinatedReadSync(url: url)
-        stateLock.withLock { state in
-            let epoch = state.nextEpoch()
-            if var existing = state.buffers[snapshot.canonicalPath] {
-                existing.url = url
-                existing.state = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
-                existing.saveEpoch = epoch
-                existing.pendingSelfSaves.removeAll(keepingCapacity: true)
-                state.buffers[snapshot.canonicalPath] = existing
-            } else {
                 state.buffers[snapshot.canonicalPath] = TrackedBufferRecord(
                     url: url,
                     state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256),

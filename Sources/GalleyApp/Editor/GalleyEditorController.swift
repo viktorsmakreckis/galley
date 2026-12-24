@@ -149,6 +149,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private(set) var editRevision: UInt64 = 0
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
+    /// Goes up when the user asks for a reload, and when they decide against it while the disk is still answering.
+    private var reloadRequest: UInt64 = 0
+    /// The last reload nobody asked for, and the `editRevision` it left.
+    private var silentReload: (step: Reload, revision: UInt64)?
 
     private var isUpdatingSelectionProgrammatically = false
     private var isKeepingTextInPlace = false
@@ -399,7 +403,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             inode: snapshot.identity.inode,
             sha256: snapshot.identity.sha256
         )
-        documentIO.registerBuffer(url: url, state: cleanState)
+        documentIO.registerBuffer(
+            url: url,
+            state: cleanState
+        )
 
         currentFileURL = url
         bufferSyncState = cleanState
@@ -640,6 +647,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 return
 
             case .autoReloaded(let snapshot):
+                // The user can have reloaded this version while the watcher was still reading it.
+                guard snapshot.identity.sha256 != bufferSyncState?.knownDiskSHA256 else {
+                    return
+                }
                 if let currentState = bufferSyncState, currentState.isDirty {
                     let conflictState: BufferSyncState = .conflict(
                         baseInode: currentState.baseInode,
@@ -661,6 +672,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 }
 
             case .conflictDetected(let diskInode, let diskSHA256, let diskText):
+                if case .clean(_, sha256: diskSHA256) = bufferSyncState {
+                    return
+                }
                 let resolvedState: BufferSyncState
                 if case .conflict = reportedState {
                     resolvedState = reportedState
@@ -686,52 +700,73 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
     }
 
+    // MARK: - Reload
+
+    /// A whole version of the document, and where the reader was in it.
+    private struct Version {
+        let text: String
+        var metadata: DocumentMetadata
+        var position: ReadingPosition?
+        var selection: NSRange
+    }
+
+    /// One undo step. Undo and Redo both put `other` on the page and register the version they replace.
+    private final class Reload {
+        let other: Version
+        /// Where the step left the reader. Somebody who is still there gets the exact place of `other` back.
+        var position: ReadingPosition?
+        var selection = NSRange()
+
+        init(replacing other: Version) {
+            self.other = other
+        }
+    }
+
+    private var currentVersion: Version {
+        Version(
+            // The storage hands out a string that can change with it.
+            text: documentState.engine.buffer.fullString(),
+            metadata: documentState.metadata,
+            position: readingPosition,
+            selection: textView.selectedRange()
+        )
+    }
+
     public func applyCleanAutoReload(_ snapshot: DocumentSnapshot) {
-        let position = readingPosition
-        let savedSelection = textView.selectedRange()
+        reload(snapshot, isSilent: true)
+    }
 
-        completeEditToFrameInterval()
-        pendingPostEditDirtyRanges.removeAll()
-        editRevision &+= 1
+    private func reload(_ snapshot: DocumentSnapshot, isSilent: Bool) {
+        let current = currentVersion
+        // A file that was empty or cut off for a while is no version to come back to, for Undo or for the place.
+        let unfinished = silentReload.flatMap { last in
+            isSilent && last.revision == editRevision && last.step.other.text.utf8.starts(with: current.text.utf8)
+                ? last.step : nil
+        }
+        var next = Version(text: snapshot.text, metadata: snapshot.metadata, selection: current.selection)
+        follow(current, since: unfinished, to: &next)
 
-        syncPhase = .replacingDocument
-        documentState.replaceDocument(
-            text: snapshot.text,
-            metadata: snapshot.metadata,
-            stabilize: true
-        )
-        layoutManagerDelegate.resetTrackedFragments()
-
-        let storage = textView.galleyTextStorage
-        storage.beginEditing()
-        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: snapshot.text)
-        storage.endEditing()
-
-        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
-        textView.applyTheme(theme)
-        editorUndoManager.removeAllActions()
-        textView.clearSelectionAnchor()
+        let step = unfinished ?? Reload(replacing: current)
+        if unfinished == nil {
+            textView.breakUndoCoalescing()
+            // A group that ends here, so that what is typed next in the same event is a step of its own.
+            editorUndoManager.groupsByEvent = false
+            editorUndoManager.beginUndoGrouping()
+            registerUndo(of: step)
+            editorUndoManager.endUndoGrouping()
+            editorUndoManager.groupsByEvent = true
+        }
+        replaceDocument(with: next)
+        step.position = readingPosition
+        step.selection = textView.selectedRange()
+        silentReload = isSilent ? (step, editRevision) : nil
         undoCleanTracker.resetToClean()
-
-        let clampedSelection = Self.clampedSafeUTF16Selection(
-            savedSelection,
-            in: storage.string as NSString
-        )
-        isUpdatingSelectionProgrammatically = true
-        textView.setSelectedRange(clampedSelection)
-        isUpdatingSelectionProgrammatically = false
-        _ = documentState.updateSelection(UTF16Range(nsRange: clampedSelection))
-
-        syncPhase = .idle
-
-        restore(position)
-        find.documentWasReplaced()
 
         let cleanState: BufferSyncState = .clean(
             inode: snapshot.identity.inode,
             sha256: snapshot.identity.sha256
         )
-        currentFileURL = snapshot.url
+        currentFileURL = currentFileURL ?? snapshot.url
         bufferSyncState = cleanState
         dismissConflictDiffSheet()
         setConflictBannerState(.hidden)
@@ -739,22 +774,123 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onSyncStateChange?(cleanState)
     }
 
+    private func registerUndo(of step: Reload) {
+        editorUndoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated {
+                editor.undo(step)
+            }
+        }
+        editorUndoManager.setActionName("Reload from Disk")
+    }
+
+    /// Also redoes it. The file on disk stays the one that was read last, so the next save knows what it replaces.
+    private func undo(_ step: Reload) {
+        let current = currentVersion
+        var next = step.other
+        next.metadata.posixPermissions = current.metadata.posixPermissions
+        follow(current, since: step, to: &next)
+
+        let reversed = Reload(replacing: current)
+        registerUndo(of: reversed)
+        replaceDocument(with: next)
+        reversed.position = readingPosition
+        reversed.selection = textView.selectedRange()
+    }
+
+    /// Finds the reader's line and the selection of `current` in `next`. What hasn't moved since `step` counts from the
+    /// version before it.
+    private func follow(_ current: Version, since step: Reload?, to next: inout Version) {
+        let text = next.text
+        lazy var fromCurrent = BufferDiff.lineMap(from: current.text, to: text)
+        lazy var fromOther = BufferDiff.lineMap(from: step?.other.text ?? "", to: text)
+        let other = step?.other
+
+        if let other, step?.position == current.position,
+           let position = other.position, fromOther.place(of: position.character)?.old == position.character
+        {
+            next.position = follow(position, through: fromOther, isOnPage: false)
+        } else {
+            next.position = current.position.map { follow($0, through: fromCurrent, isOnPage: true) }
+        }
+        if let other, step?.selection == current.selection, let selection = follow(other.selection, through: fromOther) {
+            next.selection = selection
+        } else {
+            next.selection = follow(current.selection, through: fromCurrent) ?? current.selection
+        }
+    }
+
+    private func follow(_ position: ReadingPosition, through map: LineMap, isOnPage: Bool) -> ReadingPosition {
+        guard let place = map.place(of: position.character) else {
+            return ReadingPosition(character: map.placeByShare(of: position.character), y: position.y)
+        }
+        // A line next to the one that is gone keeps its own height, so that the rest of the page stands still.
+        if isOnPage, place.old != position.character,
+           let y = y(ofLineWith: place.old), abs(y - position.y) < scrollView.contentView.bounds.height
+        {
+            return ReadingPosition(character: place.new, y: y)
+        }
+        return ReadingPosition(character: place.new, y: position.y)
+    }
+
+    private func follow(_ selection: NSRange, through map: LineMap) -> NSRange? {
+        guard let start = map.place(of: selection.location) else {
+            return nil
+        }
+        guard selection.length > 0, let last = map.place(of: NSMaxRange(selection) - 1) else {
+            return NSRange(location: start.new, length: 0)
+        }
+        let end = last.old == NSMaxRange(selection) - 1 ? last.new + 1 : last.new
+        return NSRange(location: start.new, length: max(0, end - start.new))
+    }
+
+    /// Runs in the phase `.replacingDocument`. No offset from before is good for anything afterwards.
+    private func replaceDocument(with version: Version) {
+        editRevision &+= 1
+        restored = nil
+        keepingText(at: version.position) {
+            exchangeText(
+                version.text,
+                metadata: version.metadata,
+                stabilize: true,
+                selection: Self.clampedSafeUTF16Selection(version.selection, in: version.text as NSString)
+            )
+            syncPhase = .idle
+        }
+        find.documentWasReplaced()
+    }
+
+    /// Text that is typed while the disk takes its time stays. The banner then asks again, about the version just read.
     @discardableResult
     public func reloadFromDisk() async throws -> DocumentSnapshot {
         guard let fileURL = currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
+        // Undo has to bring this text back too.
+        _ = textView.commitMarkedText()
+        reloadRequest &+= 1
+        let capturedRequest = reloadRequest
+        let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
-        let capturedCanonicalPath = CanonicalFilePath(url: fileURL)
 
-        let snapshot = try await documentIO.reloadFromDisk(url: fileURL)
+        let snapshot = try await documentIO.load(url: fileURL, track: false)
         guard documentLoadGeneration == capturedLoadGeneration,
-              currentFileURL.map(CanonicalFilePath.init(url:)) == capturedCanonicalPath
+              reloadRequest == capturedRequest,
+              isCurrentFile(fileURL),
+              // Another workspace took the memory of this one.
+              scrollView.documentView != nil
         else {
             return snapshot
         }
+        guard editRevision == capturedEditRevision else {
+            showVersionOnDisk(snapshot)
+            return snapshot
+        }
 
-        applyCleanAutoReload(snapshot)
+        documentIO.registerBuffer(
+            url: fileURL,
+            state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
+        )
+        reload(snapshot, isSilent: false)
         return snapshot
     }
 
@@ -762,6 +898,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let fileURL = currentFileURL, var updatedState = bufferSyncState else {
             return
         }
+        reloadRequest &+= 1
         if case .conflict(_, let diskInode, let diskSHA256) = updatedState {
             updatedState = .dirty(baseInode: diskInode, baseSHA256: diskSHA256)
         }
@@ -830,17 +967,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         watcherBox.currentWatcher()?.flushSync()
     }
 
-    private func replaceEditorContents(
-        text: String,
-        metadata: DocumentMetadata,
-        stabilize: Bool
-    ) {
+    /// Leaves `syncPhase` at `.replacingDocument`, for what the caller still has to put right.
+    private func exchangeText(_ text: String, metadata: DocumentMetadata, stabilize: Bool, selection: NSRange) {
         completeEditToFrameInterval()
         pendingPostEditDirtyRanges.removeAll()
 
         syncPhase = .replacingDocument
-
         documentState.replaceDocument(text: text, metadata: metadata, stabilize: stabilize)
+        // Before AppKit lays out the line of the caret, or the line would hide its marks.
+        _ = documentState.updateSelection(UTF16Range(nsRange: selection))
         layoutManagerDelegate.resetTrackedFragments()
 
         let storage = textView.galleyTextStorage
@@ -848,14 +983,23 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
         storage.endEditing()
 
-        let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
-        textView.applyTheme(theme)
-        editorUndoManager.removeAllActions()
+        textView.applyTheme(GalleyEditorTheme.theme(for: documentState.chromeMode))
         textView.clearSelectionAnchor()
 
         isUpdatingSelectionProgrammatically = true
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.setSelectedRange(selection)
         isUpdatingSelectionProgrammatically = false
+    }
+
+    private func replaceEditorContents(
+        text: String,
+        metadata: DocumentMetadata,
+        stabilize: Bool
+    ) {
+        exchangeText(text, metadata: metadata, stabilize: stabilize, selection: NSRange(location: 0, length: 0))
+        let storage = textView.galleyTextStorage
+        editorUndoManager.removeAllActions()
+        silentReload = nil
         // The caret was at the end of the new text for a moment, and AppKit laid out the empty last line in the
         // style of typed text. It would get another height and indent after the next edit.
         if let lastCharacter = makeTextRange(for: NSRange(location: max(0, storage.length - 1), length: 1)) {

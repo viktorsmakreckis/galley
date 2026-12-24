@@ -303,8 +303,13 @@ final class BannerTests: XCTestCase {
         XCTAssertFalse(hosted.window.isDocumentEdited)
 
         XCTAssertLessThanOrEqual(controller.drift(from: expectedPosition), 1)
-        XCTAssertEqual(controller.textView.selectedRange(), expectedSelection)
-        XCTAssertFalse(controller.textView.undoManager?.canUndo ?? true)
+        XCTAssertEqual(
+            (updatedText as NSString).substring(from: controller.textView.selectedRange().location),
+            (initialText as NSString).substring(from: expectedSelection.location),
+            "the selection moves with its text"
+        )
+        XCTAssertEqual(controller.textView.selectedRange().length, expectedSelection.length)
+        XCTAssertEqual(controller.textView.undoManager?.undoMenuItemTitle, "Undo Reload from Disk")
         assertTextKit2Invariants(controller)
 
         let emojiText = "Hi 😀"

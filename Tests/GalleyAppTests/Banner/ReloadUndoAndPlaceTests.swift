@@ -1,0 +1,535 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+private extension Reader {
+    /// The first line that starts on the page.
+    var topLine: Line? {
+        lines.first { $0.top >= -0.5 }
+    }
+
+    func scroll(to share: CGFloat) {
+        let page = editor.scrollView.contentView
+        for _ in 0..<4 {
+            page.scroll(to: NSPoint(x: 0, y: ((textView.frame.height - page.bounds.height) * share).rounded()))
+            editor.scrollView.reflectScrolledClipView(page)
+            finishEvent()
+        }
+        turnWheel(by: 7)
+        turnWheel(by: 0)
+    }
+
+    /// What the watcher reports when another app has saved the file.
+    func showOnDisk(_ text: String) {
+        let file = editor.currentFileURL!
+        let identity = FileIdentity(inode: 9, sha256: FileIdentity.sha256(of: Data(text.utf8)))
+        editor.handleWatcherEvent(.documentReloaded(
+            url: file,
+            outcome: .autoReloaded(DocumentSnapshot(
+                url: file,
+                canonicalPath: CanonicalFilePath(url: file),
+                text: text,
+                metadata: editor.documentState.metadata,
+                identity: identity
+            )),
+            state: .clean(inode: identity.inode, sha256: identity.sha256)
+        ))
+        finishEvent()
+    }
+
+    func redo() {
+        textView.undoManager!.redo()
+        finishEvent()
+    }
+
+    var text: String { textView.galleyTextStorage.string }
+}
+
+@MainActor
+final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
+    private static let spec = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/v1.1_SPEC.md")
+    private static let twentyLines = "# Added by another app\n" + (1...19).map { "- [ ] New task \($0), long enough to be a real line.\n" }.joined()
+
+    private func assertStays(
+        _ before: Reader.Line?, movedDownBy added: Int = 0, in reader: Reader, _ what: String, line: UInt = #line
+    ) throws {
+        let before = try XCTUnwrap(before, what, line: line)
+        let after = reader.lines.first { $0.number == before.number + added }
+        XCTAssertEqual(try XCTUnwrap(after, "\(what): line \(before.number) left the page", line: line).top, before.top, accuracy: 1, what, line: line)
+    }
+
+    private func open(_ share: CGFloat, mode: EditorChromeMode = .technicalIDE) throws -> (Reader, String) {
+        let reader = try Reader(Self.spec, mode: mode)
+        addTeardownBlock { @MainActor in reader.close() }
+        reader.scroll(to: share)
+        return (reader, reader.text)
+    }
+
+    // MARK: - The reader's place
+
+    func testLinesAddedAboveLeaveTheTextAlone() throws {
+        for spot in 0..<12 {
+            let mode: EditorChromeMode = spot % 2 == 0 ? .technicalIDE : .monospaceWriter
+            let (reader, text) = try open(0.04 + CGFloat(spot) * 0.08, mode: mode)
+            let before = reader.topLine
+            reader.showOnDisk(Self.twentyLines + text)
+            try assertStays(before, movedDownBy: 20, in: reader, "spot \(spot)")
+            reader.undo()
+            XCTAssertEqual(reader.text, text)
+            try assertStays(before, in: reader, "spot \(spot), undone")
+            reader.redo()
+            try assertStays(before, movedDownBy: 20, in: reader, "spot \(spot), redone")
+            reader.close()
+        }
+    }
+
+    func testAChangedOrDeletedTopLineLeavesTheRestOfThePageAlone() throws {
+        for spot in 1...6 {
+            for replacement in [nil, "Something else entirely stands here now."] {
+                let (reader, text) = try open(CGFloat(spot) * 0.13)
+                let place = try XCTUnwrap(reader.editor.readingPosition).character
+                let top = (text as NSString).substring(to: place).components(separatedBy: "\n").count
+                let next = reader.lines.first { $0.number > top }
+                var lines = text.components(separatedBy: "\n")
+                lines.replaceSubrange((top - 1)...(top - 1), with: replacement.map { [$0] } ?? [])
+                reader.showOnDisk(lines.joined(separator: "\n"))
+                try assertStays(next, movedDownBy: replacement == nil ? -1 : 0, in: reader, "spot \(spot)")
+                reader.close()
+            }
+        }
+    }
+
+    /// The gap can be longer than Galley waits for the rest of a file.
+    func testThePlaceComesBackWithTheTextAfterAnEmptyOrCutOffFile() throws {
+        for kept in [CGFloat(0), 0.1, 0.4] {
+            let (reader, text) = try open(0.6)
+            let caret = (text as NSString).length * 6 / 10
+            reader.editor.setSelection(NSRange(location: caret, length: 5))
+            reader.finishEvent()
+            let before = reader.topLine
+            reader.showOnDisk(String(text.prefix(Int(CGFloat(text.count) * kept))))
+            reader.showOnDisk(Self.twentyLines + text)
+            try assertStays(before, movedDownBy: 20, in: reader, "\(kept) was left")
+            XCTAssertEqual(reader.textView.selectedRange(), NSRange(location: caret + Self.twentyLines.utf16.count, length: 5))
+            reader.undo()
+            XCTAssertEqual(reader.text, text, "one step for both")
+            try assertStays(before, in: reader, "undone")
+            XCTAssertEqual(reader.textView.selectedRange(), NSRange(location: caret, length: 5))
+            XCTAssertFalse(reader.textView.undoManager!.canUndo)
+            reader.close()
+        }
+    }
+
+    func testUndoKeepsTheLineTheReaderScrolledTo() throws {
+        let (reader, text) = try open(0.3)
+        reader.showOnDisk(Self.twentyLines + text)
+        reader.scroll(to: 0.7)
+        let before = reader.topLine
+        reader.undo()
+        try assertStays(before, movedDownBy: -20, in: reader, "undone")
+        reader.redo()
+        try assertStays(before, in: reader, "redone")
+    }
+
+    func testTheLastHeadingStaysAtTheTop() throws {
+        let (reader, text) = try open(0.5)
+        let heading = try XCTUnwrap(reader.controller.symbols.last)
+        reader.editor.reducesMotion = { true }
+        reader.editor.jump(to: heading.utf16Range.nsRange, placing: .top)
+        reader.finishEvent()
+        let before = reader.topLine
+        reader.showOnDisk("One\n\n" + text)
+        try assertStays(before, movedDownBy: 2, in: reader, "two lines above")
+    }
+
+    func testCaretAndSelectionStayOnTheirText() throws {
+        let text = try String(contentsOf: Self.spec, encoding: .utf8)
+        let word = (text as NSString).range(of: "checklist", options: [], range: NSRange(location: 6_000, length: text.utf16.count - 6_000))
+        let ranges = word.location == NSNotFound ? NSRange(location: 6_000, length: 9) : word
+        for selection in [ranges, NSRange(location: ranges.location, length: 0), NSRange(location: text.utf16.count, length: 0)] {
+            let reader = try Reader(Self.spec, mode: .technicalIDE)
+            defer { reader.close() }
+            reader.editor.setSelection(selection)
+            reader.showOnDisk(Self.twentyLines + text)
+            XCTAssertEqual(reader.textView.selectedRange().location, selection.location + Self.twentyLines.utf16.count)
+            XCTAssertEqual(reader.textView.selectedRange().length, selection.length)
+            reader.undo()
+            XCTAssertEqual(reader.textView.selectedRange(), selection)
+        }
+    }
+
+    func testTheLineOfTheCaretKeepsShowingItsMarks() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let (reader, text) = try open(0.55, mode: mode)
+            let name = (text as NSString).range(of: "New File` (")
+            func x(movedBy added: Int = 0) -> CGFloat {
+                let range = NSRange(location: name.location + added, length: name.length)
+                return reader.textView.firstRect(forCharacterRange: range, actualRange: nil).minX
+            }
+            let withoutMarks = x()
+            reader.editor.setSelection(NSRange(location: name.location - 3, length: 0))
+            reader.finishEvent()
+            let withMarks = x()
+            XCTAssertGreaterThan(withMarks, withoutMarks + 5)
+            reader.showOnDisk(Self.twentyLines + text)
+            XCTAssertEqual(x(movedBy: Self.twentyLines.utf16.count), withMarks, accuracy: 0.5, "\(mode)")
+            reader.undo()
+            XCTAssertEqual(x(), withMarks, accuracy: 0.5, "\(mode), undone")
+            reader.close()
+        }
+    }
+
+    // MARK: - Undo
+
+    /// A desk with `notes/a.md` open, watched, and with the unsaved word "mine" in front.
+    private func deskWithBanner(_ theirs: String = "theirs\n") async throws -> Desk {
+        let desk = try makeDesk(notes, watches: true)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        desk.editor.setSelection(NSRange(location: 0, length: 0))
+        desk.typeKeys("mine ")
+        try Data(theirs.utf8).write(to: desk.url("notes/a.md"))
+        try await waitUntil("no banner") { desk.editor.conflictBannerState.isVisible }
+        return desk
+    }
+
+    private func undoManager(_ desk: Desk) -> UndoManager { desk.editor.textView.undoManager! }
+
+    func testUndoBringsBackTheEditsThatAReloadDropped() async throws {
+        let desk = try await deskWithBanner()
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil { desk.text == "theirs\n" }
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(undoManager(desk).undoMenuItemTitle, "Undo Reload from Disk")
+
+        undoManager(desk).undo()
+        XCTAssertEqual(desk.text, "mine # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertFalse(desk.editor.conflictBannerState.isVisible)
+        undoManager(desk).redo()
+        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        undoManager(desk).undo()
+
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n", "saved without a question")
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+
+        undoManager(desk).redo()
+        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty, "the disk holds the other version now")
+        undoManager(desk).undo()
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testUndoGoesPastAReloadIntoOlderEdits() async throws {
+        let desk = try await deskWithBanner()
+        undoManager(desk).undo()
+        undoManager(desk).redo()
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil { desk.text == "theirs\n" }
+        desk.editor.setSelection(NSRange(location: 0, length: 0))
+        desk.typeKeys("not ")
+        XCTAssertEqual(desk.text, "not theirs\n")
+        let texts = ["# A\n", "mine # A\n", "theirs\n", "not theirs\n"]
+        for text in texts.dropLast().reversed() {
+            undoManager(desk).undo()
+            XCTAssertEqual(desk.text, text)
+        }
+        XCTAssertFalse(undoManager(desk).canUndo)
+        for text in texts.dropFirst() {
+            undoManager(desk).redo()
+            XCTAssertEqual(desk.text, text)
+        }
+        XCTAssertFalse(undoManager(desk).canRedo)
+        XCTAssertEqual(desk.editor.documentState.engine.buffer.fullString(), desk.text)
+    }
+
+    func testASaveAfterUndoAsksWhenTheDiskChangedAgain() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("mine ")
+        try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
+        _ = try await desk.editor.reloadFromDisk()
+        undoManager(desk).undo()
+        try Data("theirs again\n".utf8).write(to: desk.url("notes/a.md"))
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "theirs again\n")
+        XCTAssertEqual(desk.editor.conflictBannerState.details?.diskText, "theirs again\n")
+        XCTAssertEqual(desk.text, "mine # A\n")
+
+        undoManager(desk).redo()
+        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty, "this version is not on disk any more")
+        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+    }
+
+    func testUndoBringsBackEncodingAndLineEndings() async throws {
+        let desk = try makeDesk(notes)
+        let file = desk.url("notes/a.md")
+        let old = try FileCodec.encode("jūra\nzeme\n", metadata: DocumentMetadata(encoding: .utf16LittleEndian, lineEndingProfile: .crlf))
+        try old.write(to: file)
+        _ = try desk.controller.openStandaloneFile(at: file)
+        try Data("jūra\nzeme\n".utf8).write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o600), 0)
+        _ = try await desk.editor.reloadFromDisk()
+        XCTAssertEqual(desk.editor.documentState.metadata.encoding, .utf8)
+        undoManager(desk).undo()
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try Data(contentsOf: file), old)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testEveryVersionThatWasOnThePageComesBack() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        let versions = ["# A\n", "one\n", "two\n", "", "two\nthree\n", "four\n"]
+        for text in versions.dropFirst() {
+            let file = desk.url("notes/a.md")
+            let sha256 = FileIdentity.sha256(of: Data(text.utf8))
+            desk.editor.applyCleanAutoReload(DocumentSnapshot(
+                url: file, canonicalPath: CanonicalFilePath(url: file), text: text,
+                metadata: DocumentMetadata(), identity: FileIdentity(inode: 1, sha256: sha256)
+            ))
+        }
+        let steps = versions.filter { !$0.isEmpty }
+        for text in steps.dropLast().reversed() {
+            undoManager(desk).undo()
+            XCTAssertEqual(desk.text, text)
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+        }
+        XCTAssertFalse(undoManager(desk).canUndo)
+        for text in steps.dropFirst() {
+            undoManager(desk).redo()
+            XCTAssertEqual(desk.text, text)
+        }
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testAFileOpenedThroughALink() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n", "elsewhere/real.md": "old\n"], watches: true)
+        let link = desk.url("notes/link.md")
+        let real = desk.url("elsewhere/real.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        _ = try desk.controller.openStandaloneFile(at: real)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: link)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        try Data("theirs\n".utf8).write(to: real)
+        try await waitUntil("no reload") { desk.text == "theirs\n" }
+        XCTAssertEqual(desk.editor.currentFileURL?.lastPathComponent, "link.md")
+        undoManager(desk).undo()
+        XCTAssertEqual(desk.text, "old\n")
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        XCTAssertEqual(try String(contentsOf: real, encoding: .utf8), "old\n")
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+
+        _ = try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+        try await waitUntil("the other workspace is behind") { desk.text == "old\n" && !desk.controller.isDocumentDirty }
+    }
+
+    // MARK: - A disk that takes its time
+
+    /// Asks for a reload of a file with unsaved edits, and returns while the disk is still busy.
+    private func startSlowReload(_ desk: Desk) async throws -> SlowDisk {
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("mine ")
+        try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        // The save that was refused.
+        desk.errors = []
+        try Data("theirs again\n".utf8).write(to: desk.url("notes/a.md"))
+        let disk = makeSlow(desk.url("notes/a.md"))
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil("the reload never reached the disk") { disk.isHoldingASave }
+        return disk
+    }
+
+    func testTextTypedDuringAReloadStays() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await startSlowReload(desk)
+        desk.type("more ")
+        disk.letGo()
+        try await waitUntil { desk.editor.conflictBannerState.details?.diskText == "theirs again\n" }
+        XCTAssertEqual(desk.text, "more mine # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil { desk.text == "theirs again\n" }
+        undoManager(desk).undo()
+        XCTAssertEqual(desk.text, "more mine # A\n")
+    }
+
+    func testACompositionDuringAReloadStays() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await startSlowReload(desk)
+        desk.editor.setSelection(NSRange(location: 0, length: 0))
+        desk.compose("かん")
+        disk.letGo()
+        try await waitUntil { desk.editor.conflictBannerState.details?.diskText == "theirs again\n" }
+        XCTAssertEqual(desk.text, "かんmine # A\n")
+        XCTAssertEqual(desk.editor.textView.markedRange(), NSRange(location: 0, length: 2))
+    }
+
+    func testUndoBringsBackACompositionThatAReloadCutShort() async throws {
+        let desk = try await deskWithBanner()
+        desk.editor.setSelection(NSRange(location: 0, length: 0))
+        desk.compose("かん")
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil { desk.text == "theirs\n" }
+        XCTAssertFalse(desk.editor.textView.hasMarkedText())
+        undoManager(desk).undo()
+        XCTAssertEqual(desk.text, "かんmine # A\n")
+    }
+
+    func testUndoWhileComposingAfterAReload() async throws {
+        let desk = try await deskWithBanner()
+        desk.editor.conflictBannerView.reloadButton.performClick(nil)
+        try await waitUntil { desk.text == "theirs\n" }
+        desk.editor.setSelection(NSRange(location: 6, length: 0))
+        desk.compose("かんじ")
+        for _ in 0..<4 where undoManager(desk).canUndo && desk.text != "mine # A\n" {
+            undoManager(desk).undo()
+        }
+        XCTAssertEqual(desk.text, "mine # A\n")
+        XCTAssertFalse(desk.editor.textView.hasMarkedText())
+        desk.type("still ")
+        XCTAssertEqual(desk.text, "still mine # A\n")
+        XCTAssertEqual(desk.editor.documentState.engine.buffer.fullString(), desk.text)
+    }
+
+    func testKeepMyEditsCallsOffAReloadOnItsWay() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await startSlowReload(desk)
+        desk.editor.conflictBannerView.keepButton.performClick(nil)
+        disk.letGo()
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(desk.text, "mine # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
+    func testClosingTheFileDuringAReload() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await startSlowReload(desk)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/b.md"))
+        desk.answers = [.discard]
+        try desk.controller.closeWorkspace(id: desk.controller.workspaces[0].id)
+        disk.letGo()
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(desk.text, "# B\n")
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    // MARK: - Everything at once
+
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return (state ^ (state >> 29)) &* 0xBF58_476D_1CE4_E5B9
+        }
+    }
+
+    func testNoTextIsLostInAnyOrderOfEditsReloadsAndSaves() async throws {
+        for seed in 1...UInt64(ProcessInfo.processInfo.environment["SEEDS"] ?? "12")! {
+            try await playASession(seed)
+        }
+    }
+
+    private func playASession(_ seed: UInt64) async throws {
+        var dice = Dice(state: seed)
+        let desk = try makeDesk(["notes/a.md": "Start \(seed)\nzero\none\ntwo\nthree\n"])
+        let file = desk.url("notes/a.md")
+        _ = try desk.controller.openStandaloneFile(at: file)
+        let first = desk.text
+        var log: [String] = []
+
+        for step in 1...14 {
+            let choice = Int.random(in: 0..<10, using: &dice)
+            let conflict = desk.editor.conflictBannerState.isVisible
+            let before = desk.text
+            switch choice {
+            case 0...2:
+                log.append("type")
+                desk.editor.setSelection(NSRange(location: Int.random(in: 0...before.utf16.count, using: &dice), length: 0))
+                desk.editor.textView.insertText("<\(step)>", replacementRange: NSRange(location: NSNotFound, length: 0))
+                desk.editor.textView.breakUndoCoalescing()
+            case 3...4:
+                var lines = first.components(separatedBy: "\n")
+                lines[0] = "Disk \(step)"
+                lines.insert("new \(step)", at: Int.random(in: 1..<lines.count, using: &dice))
+                try Data(lines.joined(separator: "\n").utf8).write(to: file)
+                let evaluated = try await desk.editor.documentIO.evaluateExternalChange(at: file)
+                log.append("change")
+                if let evaluated {
+                    let wasDirty = desk.controller.isDocumentDirty
+                    desk.editor.handleWatcherEvent(.documentReloaded(url: file, outcome: evaluated.outcome, state: evaluated.state))
+                    if wasDirty {
+                        XCTAssertEqual(desk.text, before, "\(seed): \(log)")
+                        XCTAssertTrue(desk.editor.conflictBannerState.isVisible, "\(seed): \(log)")
+                    }
+                }
+            case 5:
+                log.append("click")
+                _ = try await desk.editor.reloadFromDisk()
+                XCTAssertEqual(desk.text, try desk.contents("notes/a.md"), "\(seed): \(log)")
+                undoManager(desk).undo()
+                XCTAssertEqual(desk.text, before, "\(seed): \(log)")
+                undoManager(desk).redo()
+            case 6...7 where undoManager(desk).canUndo:
+                log.append("undo")
+                undoManager(desk).undo()
+                let undone = desk.text
+                undoManager(desk).redo()
+                XCTAssertEqual(desk.text, before, "\(seed): \(log)")
+                undoManager(desk).undo()
+                XCTAssertEqual(desk.text, undone, "\(seed): \(log)")
+            case 8 where undoManager(desk).canRedo:
+                log.append("redo")
+                undoManager(desk).redo()
+            case 9 where conflict:
+                log.append("keep")
+                desk.editor.keepMyEdits()
+                XCTAssertEqual(desk.text, before, "\(seed): \(log)")
+            case 9:
+                log.append("save")
+                desk.press("s")
+                try await waitForSaves(desk)
+                XCTAssertEqual(desk.text, before, "\(seed): \(log)")
+                XCTAssertEqual(try desk.contents("notes/a.md"), before, "\(seed): \(log)")
+            default:
+                break
+            }
+            XCTAssertEqual(desk.editor.documentState.engine.buffer.fullString(), desk.text, "\(seed): \(log)")
+            if !desk.controller.isDocumentDirty {
+                XCTAssertEqual(desk.text, try desk.contents("notes/a.md"), "clean, but not what is on disk, \(seed): \(log)")
+            }
+        }
+
+        let last = desk.text
+        var texts = [last]
+        while undoManager(desk).canUndo {
+            undoManager(desk).undo()
+            texts.append(desk.text)
+        }
+        XCTAssertEqual(texts.last, first, "\(seed): \(log)")
+        for text in texts.dropLast().reversed() {
+            undoManager(desk).redo()
+            XCTAssertEqual(desk.text, text, "\(seed): \(log)")
+        }
+        desk.answers = [.discard]
+        desk.controller.window?.close()
+    }
+}
