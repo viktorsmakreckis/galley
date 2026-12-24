@@ -381,11 +381,9 @@ public struct BreadcrumbModel: Sendable, Equatable {
                 }
             }
 
-            let fileName = activeFileURL.lastPathComponent.isEmpty
-                ? safeFallback
-                : activeFileURL.lastPathComponent
+            // A link leads out of the folder, so the title says where to.
             return BreadcrumbModel(
-                segments: [fileName],
+                segments: [(filePath as NSString).abbreviatingWithTildeInPath],
                 isDirty: isDirty,
                 chromeMode: chromeMode
             )

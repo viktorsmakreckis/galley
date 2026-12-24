@@ -319,13 +319,21 @@ public final class CoordinatedDocumentIO: Sendable {
             throw CoordinatedDocumentIOError.codecError(error)
         }
 
-        let canonicalPath = CanonicalFilePath(url: url)
+        let fileURL: URL
+        do {
+            fileURL = try AtomicFileWriter.followingLinks(url)
+        } catch let error as AtomicFileWriterError {
+            throw CoordinatedDocumentIOError.atomicWriteError(error)
+        }
+
+        let canonicalPath = CanonicalFilePath(url: fileURL)
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var writeOutcome: Result<AtomicWriteResult, Error>?
 
+        // An app that has the file open knows the file, not the link.
         coordinator.coordinate(
-            writingItemAt: url,
+            writingItemAt: fileURL,
             options: [.forReplacing],
             error: &coordinationError
         ) { coordinatedURL in

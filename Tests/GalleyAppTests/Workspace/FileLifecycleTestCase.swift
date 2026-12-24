@@ -13,6 +13,8 @@ class FileLifecycleTestCase: XCTestCase {
         let coordinator: GalleyInputCoordinator
         var questions: [UnsavedChangesQuestion] = []
         var suggestions: [SaveLocationSuggestion] = []
+        var linkQuestions: [LinkQuestion] = []
+        var agreesToLinks = true
         var errors: [any Error] = []
         var replies: [Bool] = []
         var ignoredCommands = 0
@@ -62,6 +64,11 @@ class FileLifecycleTestCase: XCTestCase {
                 guard let self else { return }
                 suggestions.append(suggestion)
                 completion(saveTo)
+            }
+            controller.askAboutLink = { [weak self] _, question, completion in
+                guard let self else { return }
+                linkQuestions.append(question)
+                completion(agreesToLinks)
             }
         }
 

@@ -110,7 +110,12 @@ public final class WorkspaceSession {
     public internal(set) var scrollSelectionState: WorkspaceScrollSelectionState
     public internal(set) var untitledOriginFolder: URL?
 
+    /// Files the user agreed to save to. Galley asks once when a link leads to one outside the folder.
+    var agreedSavePlaces: Set<CanonicalFilePath> = []
+
     internal let watcherBox = WorkspaceWatcherBox()
+    /// For an open file that a link takes out of the folder `watcherBox` watches.
+    internal let linkedFileWatcherBox = WorkspaceWatcherBox()
 
     public init(
         id: WorkspaceID = WorkspaceID(),
@@ -151,7 +156,12 @@ public final class WorkspaceSession {
     }
 
     deinit {
+        stopWatchingForGood()
+    }
+
+    nonisolated func stopWatchingForGood() {
         watcherBox.stopAndShutdown()
+        linkedFileWatcherBox.stopAndShutdown()
     }
 
     public var workspaceRootURL: URL? {
@@ -335,7 +345,7 @@ public final class WorkspaceCoordinator {
 
     deinit {
         for workspace in workspaces {
-            workspace.watcherBox.stopAndShutdown()
+            workspace.stopWatchingForGood()
         }
     }
 
@@ -927,7 +937,7 @@ public final class WorkspaceCoordinator {
         }
 
         let closing = workspaces.remove(at: index)
-        closing.watcherBox.stopAndShutdown()
+        closing.stopWatchingForGood()
         releaseEditor(of: closing)
 
         guard activeWorkspaceId == id else {
@@ -1179,6 +1189,7 @@ public final class WorkspaceCoordinator {
     public func stopAllWatchers() {
         for workspace in workspaces {
             workspace.watcherBox.stop()
+            workspace.linkedFileWatcherBox.stop()
         }
     }
 
@@ -1202,7 +1213,7 @@ public final class WorkspaceCoordinator {
             )
         }
         for workspace in workspaces {
-            workspace.watcherBox.stopAndShutdown()
+            workspace.stopWatchingForGood()
             if !recycledIds.contains(workspace.id),
                case .dehydrated(let state) = workspace.residency
             {
@@ -1382,6 +1393,7 @@ public final class WorkspaceCoordinator {
 
         stack.undoController.bind(to: stack.editorController, resetHistory: true)
         refreshSessionMetadata(for: session, stack: stack)
+        watchLinkedFile(of: session)
     }
 
     func refreshSessionMetadata(
@@ -1409,13 +1421,31 @@ public final class WorkspaceCoordinator {
     }
 
     func startWatchingIfNeeded(session: WorkspaceSession, rootURL: URL) {
-        let canonicalRoot = CanonicalFilePath(url: rootURL)
-        guard let generation = session.watcherBox.beginGeneration(for: canonicalRoot) else {
+        startWatching(rootURL, onlyThatFile: false, in: session.watcherBox, for: session.id)
+    }
+
+    /// Watches the open file itself when a link takes it out of the folder that is watched already.
+    func watchLinkedFile(of session: WorkspaceSession) {
+        guard autoWatchFiles,
+              let folder = session.kind.watchRootURL,
+              let file = session.activeFileURL.map(CanonicalFilePath.init(url:)),
+              !file.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
+        else {
+            session.linkedFileWatcherBox.stop()
             return
         }
+        startWatching(file.url, onlyThatFile: true, in: session.linkedFileWatcherBox, for: session.id)
+    }
 
-        let workspaceId = session.id
-        let watcherBox = session.watcherBox
+    private func startWatching(
+        _ rootURL: URL,
+        onlyThatFile: Bool,
+        in watcherBox: WorkspaceWatcherBox,
+        for workspaceId: WorkspaceID
+    ) {
+        guard let generation = watcherBox.beginGeneration(for: CanonicalFilePath(url: rootURL)) else {
+            return
+        }
         let io = documentIO
 
         watcherStartupQueue.async { [weak self] in
@@ -1425,6 +1455,7 @@ public final class WorkspaceCoordinator {
             do {
                 let watcher = try WorktreeFSEventsWatcher(
                     rootURL: rootURL,
+                    watchesOneFile: onlyThatFile,
                     documentIO: io,
                     deliveryQueue: .main
                 ) { [weak self] event in
@@ -1576,6 +1607,37 @@ public final class WorkspaceCoordinator {
             return nil
         }
         return String(filePath.dropFirst(prefix.count))
+    }
+
+    /// The path from `rootURL` to `fileURL` as it is written, wherever links on the way lead.
+    static func writtenPath(for fileURL: URL, under rootURL: URL) -> String? {
+        let root = CanonicalFilePath(url: rootURL)
+        var folder = fileURL.standardizedFileURL
+        var names: [String] = []
+        while folder.pathComponents.count > 1 {
+            names.insert(folder.lastPathComponent, at: 0)
+            folder.deleteLastPathComponent()
+            if CanonicalFilePath(url: folder) == root {
+                return names.joined(separator: "/")
+            }
+        }
+        return nil
+    }
+
+    /// Whether a link takes a save out of an open folder, to `place`. Someone else may have put that link
+    /// there, so the user has to know. `chosenURL` is what the user picked in the save panel, and `nil`
+    /// for the document's own file.
+    func linkLeadsOut(to place: CanonicalFilePath, chosenURL: URL?, in session: WorkspaceSession) -> Bool {
+        if chosenURL == nil, let folder = session.workspaceRootURL {
+            return !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
+        }
+        guard let fileURL = chosenURL ?? session.activeFileURL else {
+            return false
+        }
+        return workspaces.compactMap(\.workspaceRootURL).contains { folder in
+            !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
+                && Self.writtenPath(for: fileURL, under: folder) != nil
+        }
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Double {

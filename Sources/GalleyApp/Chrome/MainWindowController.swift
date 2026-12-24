@@ -563,6 +563,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
     public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
     public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
+    public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -850,6 +851,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
         if let rootURL = activeWorkspace?.workspaceRootURL,
            let relativePath = relativePath(for: fileURL, under: rootURL)
+               ?? WorkspaceCoordinator.writtenPath(for: fileURL, under: rootURL)
         {
             try loadAfterAskingAboutUnsavedEdits(
                 fileURL,
@@ -1326,6 +1328,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func answerPromptsWithoutAsking() {
         askAboutUnsavedChanges = { _, _, answer in answer(.discard) }
         askWhereToSave = { _, _, answer in answer(nil) }
+        askAboutLink = { _, _, answer in answer(false) }
     }
 
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {

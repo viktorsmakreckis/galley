@@ -73,6 +73,10 @@ public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConv
         if let resolved = resolveRealpath(cleaned) {
             return resolved
         }
+        // A link and its file stay the same file while that file is missing.
+        if let missingFile = try? AtomicFileWriter.followingLinks(URL(fileURLWithPath: cleaned)) {
+            return missingFile.path(percentEncoded: false)
+        }
 
         let standardized = stripTrailingSlashes(URL(fileURLWithPath: cleaned).standardizedFileURL.path(percentEncoded: false))
         if let resolved = resolveRealpath(standardized) {
