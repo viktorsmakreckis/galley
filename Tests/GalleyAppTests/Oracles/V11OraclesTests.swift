@@ -506,6 +506,28 @@ final class V11OraclesTests: XCTestCase {
         app.assertTextKit2Clean(context: "after following links")
     }
 
+    /// Oracle 7 of docs/v1.2/SPEC.md. Galley 1.1 froze for minutes on this paragraph.
+    func testA64KBParagraphThatIsSlowToParseNeverBlocksTheApp() throws {
+        let slow = String(repeating: "**a __b ", count: 8_192)
+        let folder = try makeFolder(["note.md": "Note\n", "slow.md": "Before **bold**.\n\n\(slow)\n\nAfter\n"])
+        let app = try makeApp(opening: folder, file: "note.md")
+        let editor = app.controller.editorController
+        func measure(_ name: String, _ action: () throws -> Void) rethrows {
+            let start = ContinuousClock.now
+            try action()
+            app.refreshLayout()
+            let milliseconds = EditorBenchRunner.milliseconds(from: start.duration(to: .now))
+            print("oracle7 64KB \(name) \(milliseconds) ms")
+            XCTAssertLessThan(milliseconds, 1_000, name)
+        }
+        try measure("open") { try app.controller.openFile(at: folder.appendingPathComponent("slow.md")) }
+        let start = (editor.textView.string as NSString).range(of: slow).location
+        for (name, location) in [("above", 0), ("inside", start + 32_768)] {
+            measure("key \(name)") { editor.textView.insertText("x", replacementRange: NSRange(location: location, length: 0)) }
+        }
+        XCTAssertEqual(editor.textView.string.utf16.count, "Before **bold**.\n\n\n\nAfter\n".utf16.count + slow.utf16.count + 2)
+    }
+
     func testFarCaretMovesLeaveTheTextInBetweenAlone() throws {
         let text = try String(contentsOf: OracleFixturePaths.resolve().hostile50kURL, encoding: .utf8) as NSString
         let carets = [0.9, 0.2].map { part in

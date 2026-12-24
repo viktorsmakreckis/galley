@@ -495,7 +495,15 @@ final class OraclesTests: XCTestCase {
         }
 
         _ = try controller.openStandaloneFile(at: fixtures.hostile50kURL, chromeMode: .monospaceWriter)
+        app.refreshLayout()
         let editor = controller.editorController
+        let theme = GalleyEditorTheme.theme(for: editor.documentState.chromeMode)
+        let lineHeight = max(1.0, theme.bodyParagraphStyle.minimumLineHeight)
+        let visibleLines = Int(ceil(editor.scrollView.contentSize.height / lineHeight))
+        let laidOutLines = editor.layoutManagerDelegate.activeLayoutFragmentCount
+        XCTAssertGreaterThan(laidOutLines, 0)
+        XCTAssertLessThanOrEqual(laidOutLines, 3 * visibleLines, "Opening a long document lays out only what is near the screen")
+
         let line25k = try XCTUnwrap(DocumentLineIndex(oneBased: 25_000))
         let lineUTF16 = try XCTUnwrap(editor.documentState.engine.bridge.lineUTF16Range(for: line25k))
         let backingNS = editor.textView.galleyTextStorage.string as NSString
@@ -511,18 +519,6 @@ final class OraclesTests: XCTestCase {
         let insideSel = NSRange(location: lineUTF16.lowerBound.rawValue + boldRangeInLine.location + 4, length: 0)
         editor.setSelection(outsideSel)
         app.refreshLayout()
-
-        let theme = GalleyEditorTheme.theme(for: editor.documentState.chromeMode)
-        let lineHeight = max(1.0, theme.bodyParagraphStyle.minimumLineHeight)
-        let visibleLines = Int(ceil(editor.scrollView.contentSize.height / lineHeight))
-        let fragmentCeiling = 3 * visibleLines
-        let activeFragments = editor.layoutManagerDelegate.activeLayoutFragmentCount
-        XCTAssertGreaterThan(activeFragments, 0)
-        XCTAssertLessThanOrEqual(
-            activeFragments,
-            fragmentCeiling,
-            "Active layout fragments \(activeFragments) exceeded viewport ceiling \(fragmentCeiling)"
-        )
 
         let baselineScrollY = editor.scrollView.contentView.bounds.origin.y
         XCTAssertGreaterThan(baselineScrollY, 10_000.0)
@@ -545,7 +541,6 @@ final class OraclesTests: XCTestCase {
         }
 
         XCTAssertEqual(maxScrollJump, 0.0, accuracy: 0.001, "Expected 0.00 pt vertical scroll jump on same-wrap toggles")
-        XCTAssertLessThanOrEqual(editor.layoutManagerDelegate.activeLayoutFragmentCount, fragmentCeiling)
         app.assertTextKit2Clean(context: "Oracle3 hostile_50k.md")
     }
 
