@@ -179,7 +179,8 @@ struct MarkdownSource {
         return MarkdownLinePrefix(line.units, readsListMarkers: false)
     }
 
-    private func continuesParagraph(_ line: SourceLine) -> Bool {
+    /// Whether the text on `line` goes on with a paragraph that starts above it.
+    func continuesParagraph(_ line: SourceLine) -> Bool {
         var result = false
         forEachBlock(in: line.byteRange) { node in
             guard SyntaxNode.isType(node, "paragraph") else {

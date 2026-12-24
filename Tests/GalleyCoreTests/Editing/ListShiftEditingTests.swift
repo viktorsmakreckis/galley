@@ -59,7 +59,6 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("> - a\n> - b¦", "> - a\n>   - b¦")
         assertTab("- a\r\n- b¦\r\n", "- a\r\n  - b¦\r\n")
         assertTab("- a\r- b¦\r", "- a\r  - b¦\r")
-        assertTab("- item¦", "  - item¦")
         XCTAssertEqual(depths("- a\n  - b"), [1, 2])
     }
 
@@ -98,10 +97,20 @@ final class ListShiftEditingTests: XCTestCase {
     func testListsAroundAQuotedList() {
         assertTab("- a\n‹- b\n  > - c\n- d›", "- a\n  ‹- b\n    > - c\n  - d›")
         assertTab("- a\n- b\n  > - c\n  > - d¦", "- a\n- b\n  > - c\n  >   - d¦")
-        assertTab("- a\n‹- b\n> - c\n- d›", "- a\n  ‹- b\n>   - c\n  - d›")
+        // The quote ends the list, so neither `c` nor `d` has an item above it.
+        assertTab("- a\n‹- b\n> - c\n- d›", "- a\n  ‹- b\n> - c\n- d›")
+        assertTab("- a\n- b¦\n  > - q\n  > text\n- d", "- a\n  - b¦\n    > - q\n    > text\n- d")
+        assertTab("- a\n- > - b¦\n  > - c", "- a\n  - > - b¦\n    > - c")
+        assertTab("- > - a\n  > - b¦", "- > - a\n  >   - b¦")
+        assertShiftTab("‹- a\n  > - q\n  >   - r\n  - b›", "‹- a\n  > - q\n  > - r\n- b›")
     }
 
-    func testTabStopsBeforeAnItemWouldTurnIntoCode() {
+    func testTabOnTheFirstItemOfItsLevelDoesNothing() {
+        assertAtLimit(.indent, "- item¦")
+        assertAtLimit(.indent, "- a¦\n- b")
+        assertAtLimit(.indent, "- a¦\n  - b\n- c")
+        assertAtLimit(.indent, "> - a¦\n>   - b")
+        assertAtLimit(.indent, "1. a\n\n   text\n\n   1. b¦")
         assertAtLimit(.indent, "  - only¦")
         assertAtLimit(.indent, "- a\n    - b¦")
         assertAtLimit(.indent, "- a¦\n\t- b")
@@ -113,6 +122,8 @@ final class ListShiftEditingTests: XCTestCase {
         assertShiftTab("- a\n  - ¦", "- a\n- ¦")
         assertShiftTab("> - a\n>   - b¦", "> - a\n> - b¦")
         assertShiftTab("  - alone¦", "- alone¦")
+        assertAtLimit(.outdent, "  - a¦\n  - b")
+        assertAtLimit(.outdent, "- a¦\n  - b\n\n  more")
         assertAtLimit(.outdent, "- a¦")
         assertAtLimit(.outdent, "- a\n- b¦")
         assertAtLimit(.outdent, "‹1. a\n2. b›")
@@ -125,11 +136,16 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("- a\n- b‹b\n- c›c", "- a\n  - b‹b\n  - c›c")
         assertTab("- a\n‹- b\n›- c", "- a\n  ‹- b\n›- c")
         assertShiftTab("‹- a\n  - b›", "‹- a\n- b›")
-        assertTab("‹- a\n- b›", "  ‹- a\n  - b›")
+        assertTab("- a\n- b‹b›\n  - c\n- d", "- a\n  - b‹b›\n    - c\n- d")
+        assertShiftTab("‹- a\n  - b›\n    - c", "‹- a\n- b›\n  - c")
+        // The first item cannot move, so the others stay as well.
+        assertAtLimit(.indent, "‹- a\n- b›")
+        assertAtLimit(.indent, "‹- a\n  - b\n- c›\n- d")
     }
 
     func testMixedSelectionMovesItemsAndTheirOwnText() {
-        assertTab("‹Intro\n\n- a›", "‹Intro\n\n  - a›")
+        assertTab("- a\n- ‹b\n\nOutro›", "- a\n  - ‹b\n\nOutro›")
+        assertAtLimit(.indent, "‹Intro\n\n- a›")
         assertTab(
             "- a\n‹- b\n  wrapped\n\n  ```\n  - code\n  ```\n- c›",
             "- a\n  ‹- b\n    wrapped\n\n    ```\n    - code\n    ```\n  - c›"
@@ -140,7 +156,7 @@ final class ListShiftEditingTests: XCTestCase {
         )
         assertTab(
             "- a\n‹- b\n\n# Heading\n\ntext\n\n1. x\n2. y›",
-            "- a\n  ‹- b\n\n# Heading\n\ntext\n\n  1. x\n  2. y›"
+            "- a\n  ‹- b\n\n# Heading\n\ntext\n\n1. x\n2. y›"
         )
     }
 
@@ -161,6 +177,51 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("1. a\n   1. x\n1. b¦\n1. c", "1. a\n   1. x\n   1. b¦\n1. c")
     }
 
+    func testAMovedItemCountsLikeTheListItJoins() {
+        assertShiftTab("1. a\n   1. x¦\n1. b", "1. a\n1. x¦\n1. b")
+        assertShiftTab("1. a\n1. b\n   1. x¦", "1. a\n1. b\n1. x¦")
+        assertTab("1. a\n   1. x\n   2. y\n1. b¦\n1. c", "1. a\n   1. x\n   2. y\n   3. b¦\n1. c")
+        // Right below text, a list has to start with 1.
+        assertTab("- a\n2. b¦\n   - c", "- a\n  1. b¦\n     - c")
+        assertShiftTab("- a\n  - x¦\n  5. y", "- a\n- x¦\n  1. y")
+    }
+
+    func testAWiderNumberTakesItsLinesAlong() {
+        assertTab("8. a\n   8. p\n   9. q\n9. b¦\n   - c", "8. a\n   8. p\n   9. q\n   10. b¦\n       - c")
+        assertShiftTab(
+            "8. a\n   - x¦\n   - y\n9. b\n\n       code\n\n   more\nlazy",
+            "8. a\n- x¦\n   - y\n1. b\n\n       code\n\n   more\nlazy"
+        )
+        assertShiftTab("8. a\n   1. x¦\n9. b\n\n       code", "8. a\n9. x¦\n10. b\n\n        code")
+    }
+
+    func testAnOutdentedItemTakesOverWhatFollowedIt() {
+        assertShiftTab("- a\n  - b¦\n    - c\n  - d\n\n  more\n- e", "- a\n- b¦\n  - c\n  - d\n\n  more\n- e")
+        // The text of `1. x` starts at column three.
+        assertShiftTab("- a\n  1. x¦\n  2. y\n     - z\n- d", "- a\n1. x¦\n   1. y\n      - z\n- d")
+        // At column four, `y` would become a child of `c`.
+        assertShiftTab("10. a\n    - x¦\n      - c\n    - y", "10. a\n- x¦\n  - c\n  - y")
+        // Code keeps its text.
+        assertShiftTab("- a\n\n  100. x¦\n\n      code\n", "- a\n\n1. x¦\n\n       code\n")
+    }
+
+    func testCodeKeepsItsSpacesAndTabs() {
+        assertTab(
+            "- a\n- b¦\n\n  ```go\n  func f() {\n  \treturn\n\n  }\n  ```\n- d",
+            "- a\n  - b¦\n\n    ```go\n    func f() {\n    \treturn\n\n    }\n    ```\n- d"
+        )
+        // The first tab reaches two columns into the code.
+        assertTab("- a\n- b¦\n\n  ```\n\tcode\n  ```", "- a\n  - b¦\n\n    ```\n      code\n    ```")
+        assertTab("- a\n\t- x\n- b¦\n\t```\n\t\tcode\n\t```", "- a\n\t- x\n\t- b¦\n\t\t```\n\t\t\tcode\n\t\t```")
+    }
+
+    func testTabsAsIndentation() {
+        assertTab("- a\n\t- x\n- b¦\n\t- c\n- d", "- a\n\t- x\n\t- b¦\n\t\t- c\n- d")
+        assertTab("- a\n- b¦\n\t- c", "- a\n\t- b¦\n\t\t- c")
+        assertShiftTab("- a\n\t- b¦\n\t\t- c\n- d", "- a\n- b¦\n\t- c\n- d")
+        assertTab("- a\n\t- x\n- b¦\n\n  more", "- a\n\t- x\n\t- b¦\n\n\t  more")
+    }
+
     func testBulletsLeaveNumbersAlone() {
         assertTab("- a\n- b¦\n\n5. five\n7. seven", "- a\n  - b¦\n\n5. five\n7. seven")
     }
@@ -173,6 +234,9 @@ final class ListShiftEditingTests: XCTestCase {
         assertNotAList("- - -¦")
         assertNotAList("***¦")
         assertNotAList("- a\n  wrapped¦")
+        assertNotAList("- a\n\n  later¦")
+        assertNotAList("- a\n  ```\n  code¦\n  ```")
+        assertNotAList("It was\n1986. A great year¦")
         assertNotAList("- a\n¦")
         assertNotAList("```\n- code¦\n```")
         assertNotAList("---\n- a¦\n---\n")
