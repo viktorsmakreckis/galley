@@ -28,8 +28,7 @@ extension MarkdownEditAssistant {
         }
         let prefix = MarkdownLinePrefix(line.units)
         let containers = prefix.containers.prefix(block.map { markerCount(on: line, prefix: prefix, in: $0) } ?? .max)
-        // `>` can do without a space, a list marker cannot.
-        let outer = containers.prefix { caret >= $0.markerRange.upperBound + ($0.marker.isQuote ? 0 : 1) }
+        let outer = containers.prefix { $0.isPassed(by: caret) }
         if let block, outer.count == containers.count {
             return container(of: block)
         }
