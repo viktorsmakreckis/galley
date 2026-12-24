@@ -88,7 +88,8 @@ extension MarkdownEditAssistant {
     }
 
     /// 0 when the list of `item` repeats one number, 1 when it counts, `nil` when `item` is alone in it.
-    fileprivate func countingStep(around item: MarkdownListItem) -> Int? {
+    /// Items left of `contentColumn` are outside the parent of that list.
+    fileprivate func countingStep(around item: MarkdownListItem, contentColumn: Int) -> Int? {
         let searchLimit = 200
         func step(to neighbor: MarkdownListItem?) -> Int? {
             guard let neighbor, neighbor.marker.continuesList(of: item.marker) else {
@@ -97,11 +98,11 @@ extension MarkdownEditAssistant {
             return neighbor.number == item.number ? 0 : 1
         }
         let above = listItems(from: item, .up).prefix(searchLimit).first { $0.column <= item.column }
-        if let step = step(to: above.flatMap { $0.contentColumn > item.column ? $0 : nil }) {
+        if let above, lineBelow(extent(of: above))?.start == item.line.start, let step = step(to: above) {
             return step
         }
         let below = lineBelow(extent(of: item)).flatMap { listItem(on: $0, quoteDepth: item.quoteDepth) }
-        return step(to: below.flatMap { $0.column >= item.column ? $0 : nil })
+        return step(to: below.flatMap { $0.column >= contentColumn ? $0 : nil })
     }
 
     enum ListSearchDirection {
@@ -244,7 +245,7 @@ private struct ListShiftWalk {
     private var open = [0]
     private var previousLineIsBlank = false
     /// The block of code or HTML that the walk is in: how far it moves, and where its own text starts.
-    private var literalBlock: (shift: Int, textColumn: Int)?
+    private var literalBlock: (startByte: Int, shift: Int, textColumn: Int)?
 
     private var style: ListIndentStyle?
     private var movedRange = 0..<0
@@ -318,7 +319,6 @@ private struct ListShiftWalk {
     private mutating func close(to width: Int) -> Bool {
         while width < containers[open[open.count - 1]].oldContentColumn {
             open.removeLast()
-            literalBlock = nil
         }
         return open[open.count - 1] >= outermostChanged ?? 0
     }
@@ -326,19 +326,18 @@ private struct ListShiftWalk {
     private mutating func placeText(_ line: SourceLine, _ indent: LineIndent) {
         let oldParent = open[open.count - 1]
         defer { containers[containers[oldParent].successor ?? oldParent].lastItemIsOpen = false }
-        guard assistant.source.literalBlockQuoteDepth(on: line) != nil else {
-            literalBlock = nil
+        guard let startByte = assistant.source.literalBlock(on: line)?.startByte else {
             resize(line, indent, by: place(indent.width, from: oldParent) - indent.width)
             return
         }
-        let block: (shift: Int, textColumn: Int)
-        if let literalBlock {
+        let block: (startByte: Int, shift: Int, textColumn: Int)
+        if let literalBlock, literalBlock.startByte == startByte {
             block = literalBlock
         } else {
             let textColumn = containers[oldParent].oldContentColumn
             let isIndentedCode = indent.width - textColumn >= Self.codeIndent
             let column = place(indent.width, from: oldParent, isIndentedCode: isIndentedCode)
-            block = (column - indent.width, isIndentedCode ? textColumn : indent.width)
+            block = (startByte, column - indent.width, isIndentedCode ? textColumn : indent.width)
         }
         literalBlock = block
         resize(line, indent, outerWidth: min(block.textColumn, indent.width), by: block.shift)
@@ -367,7 +366,6 @@ private struct ListShiftWalk {
         guard close(to: item.column) || !isPastSelection else {
             return false
         }
-        literalBlock = nil
 
         let oldParent = open[open.count - 1]
         var placed = Container(item: item, parent: containers[oldParent].successor ?? oldParent)
@@ -475,12 +473,9 @@ private struct ListShiftWalk {
 
     private func renumber(_ placed: inout Container, _ item: MarkdownListItem, from oldParent: Int, isMoved: Bool) {
         placed.number = item.number
-        guard let number = item.number else {
-            return
-        }
         // Right below text, only a list that starts with 1 is one.
         let isBelowText = !previousLineIsBlank && !containers[placed.parent].lastItemIsOpen
-        guard !isBelowText || number != 1 else {
+        guard let number = item.number, !isBelowText || number != 1 else {
             return
         }
         func sibling(_ index: Int?) -> Container? {
@@ -488,28 +483,33 @@ private struct ListShiftWalk {
         }
         let oldSibling = sibling(containers[oldParent].lastItemBefore)
         let newSibling = sibling(containers[placed.parent].lastItem)
+        func ownStep() -> Int? {
+            assistant.countingStep(around: item, contentColumn: containers[oldParent].oldContentColumn)
+        }
+        let changesList = isMoved || placed.parent != oldParent
 
-        guard isMoved || placed.parent != oldParent else {
-            guard let newSibling, let newNumber = newSibling.number else {
-                placed.number = oldSibling == nil ? number : 1
-                return
-            }
-            let oldNumber = oldSibling?.item?.number
-            let isSameSibling = containers[oldParent].lastItemBefore == containers[placed.parent].lastItem
-            if !isSameSibling || newNumber != oldNumber {
-                placed.number = newNumber + (oldNumber.map { number >= $0 ? number - $0 : 1 } ?? 1)
+        guard let newSibling, let newNumber = newSibling.number, !(changesList && isBelowText) else {
+            if isMoved || oldSibling != nil || (changesList && isBelowText) {
+                placed.number = 1
+                placed.countingStep = ownStep()
             }
             return
         }
-        if let newSibling, let newNumber = newSibling.number, !isBelowText {
-            let step = newSibling.countingStep ?? assistant.countingStep(around: newSibling.item!)
-                ?? assistant.countingStep(around: item) ?? 1
-            placed.number = newNumber + step
-            placed.countingStep = step
-        } else {
-            placed.number = isMoved || oldSibling != nil || isBelowText ? 1 : number
-            placed.countingStep = assistant.countingStep(around: item)
+        if !changesList, let oldNumber = oldSibling?.item?.number {
+            let isSameSibling = containers[oldParent].lastItemBefore == containers[oldParent].lastItem
+            if !isSameSibling || newNumber != oldNumber {
+                placed.number = newNumber + (number >= oldNumber ? number - oldNumber : 1)
+            }
+            return
         }
+        let step = newSibling.countingStep
+            ?? assistant.countingStep(
+                around: newSibling.item!,
+                contentColumn: containers[placed.parent].oldContentColumn
+            )
+            ?? ownStep() ?? 1
+        placed.number = newNumber + step
+        placed.countingStep = step
     }
 
     @discardableResult

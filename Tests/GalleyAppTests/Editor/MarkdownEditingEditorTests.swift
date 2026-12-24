@@ -814,17 +814,17 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.marked, indented)
         editor.undo()
         XCTAssertEqual(editor.marked, start)
-        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+        XCTAssertEqual(editor.textView.undoManager?.canUndo, false)
         editor.redo()
         XCTAssertEqual(editor.marked, indented)
         editor.press(.backtab)
         XCTAssertEqual(editor.marked, start)
     }
 
-    func testTabOnAFirstItemLeavesTheDocumentClean() {
+    func testTabOnAFirstItemChangesNothing() {
         let editor = makeEditor("- a¦\n  - b\n")
         editor.press(.tab)
         XCTAssertEqual(editor.marked, "- a¦\n  - b\n")
-        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+        XCTAssertEqual(editor.textView.undoManager?.canUndo, false)
     }
 }

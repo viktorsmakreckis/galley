@@ -43,7 +43,7 @@ final class ListStructureOracleTests: XCTestCase {
         for seed in seeds {
             var random = SplitMix64(seed: seed)
             let list = RandomList(using: &random)
-            let before = try Outline(list.text)
+            let before = try Outline(list.text, usesTabs: list.usesTabs)
             // Some lists come out as something else than they were meant to be, such as `- - a`.
             guard before.items.filter(list.names.contains) == list.names else {
                 continue
@@ -57,7 +57,7 @@ final class ListStructureOracleTests: XCTestCase {
                         edits += 1
                     }
                     let expected = before.shifted(direction, items: list.names(in: start.selection, among: before.items))
-                    let problems = try expected.problems(in: Outline(end.text), before: before)
+                    let problems = try expected.problems(in: Outline(end.text, usesTabs: list.usesTabs), before: before)
                     if !problems.isEmpty {
                         failures.append(
                             "seed \(seed), \(direction)\n\(start.marked)\n-->\n\(end.marked)\n" + problems.joined(separator: "\n")
@@ -96,6 +96,10 @@ private struct RandomList {
             lines += ["", "after"]
         }
         lines = lines.map { ($0.isEmpty ? quote.trimmingCharacters(in: .whitespaces) : quote) + $0 }
+    }
+
+    var usesTabs: Bool {
+        indent == .tabs
     }
 
     var text: String {
@@ -202,15 +206,16 @@ private struct Outline {
 
     private var pieces: [Piece] = []
 
-    init(_ markdown: String) throws {
+    init(_ markdown: String, usesTabs: Bool) throws {
         let text = try AttributedString(markdown: markdown, options: .init(interpretedSyntax: .full))
         let lines = markdown.split(separator: "\n")
         var names: [Int: String] = [:]
         for run in text.runs {
             var content = String(text[run.range].characters)
-            if content.hasPrefix(" "), content.count > 1 {
-                // In an item that ends inside a tab, cmark gives every line of code one space too many.
-                content = content.dropFirst().replacingOccurrences(of: "\n ", with: "\n")
+            let spaces = String(content.prefix { $0 == " " })
+            if usesTabs, !spaces.isEmpty, content != spaces {
+                // In an item that ends inside a tab, cmark gives every line of code too many spaces.
+                content = content.dropFirst(spaces.count).replacingOccurrences(of: "\n" + spaces, with: "\n")
             }
             let word = String(content.prefix { $0.isLetter || $0.isNumber })
             var ordinal: Int?
