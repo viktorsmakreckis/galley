@@ -305,6 +305,12 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("1. a\n2. It was on¦\n   3. May\n3. c", "1. a\n   1. It was on¦\n      3. May\n2. c")
         assertShiftTab("- a\n  - It was on¦\n    3. May\n  - c", "- a\n- It was on¦\n  3. May\n  - c")
         assertTab("- It was on\n  3. May\n- b¦", "- It was on\n  3. May\n  - b¦")
+        assertShiftTab(
+            "4) a\n   2. b\n   | c |\n   | --- |\n   9. d\n      1. e¦",
+            "4) a\n   2. b\n   | c |\n   | --- |\n   9. d\n   10. e¦"
+        )
+        assertTab("4) a\n   2. b\n   | c |\n   | --- |\n   9. d\n   - e¦", "4) a\n   2. b\n   | c |\n   | --- |\n   9. d\n      - e¦")
+        assertTab("Steps:\n01. a\n02. b¦", "Steps:\n01. a\n    01. b¦")
         // Below an item that has no text yet, it is an item.
         assertTab("1. a\n   1. \n   2. b¦", "1. a\n   1. \n      1. b¦")
     }

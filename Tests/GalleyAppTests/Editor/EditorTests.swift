@@ -1553,7 +1553,7 @@ final class EditorTests: XCTestCase {
           * level two
             + level three
         1. first ordered
-           2) nested ordered
+           1) nested ordered
 
         > - quoted item
         """
@@ -1579,7 +1579,7 @@ final class EditorTests: XCTestCase {
                 let level2Line = try nsRange(of: "  * level two", in: markdown)
                 let level3Line = try nsRange(of: "    + level three", in: markdown)
                 let ord1Line = try nsRange(of: "1. first ordered", in: markdown)
-                let ord2Line = try nsRange(of: "   2) nested ordered", in: markdown)
+                let ord2Line = try nsRange(of: "   1) nested ordered", in: markdown)
                 let quotedLine = try nsRange(of: "> - quoted item", in: markdown)
 
                 let rootInfo = try paragraphAttributedString(atUTF16Offset: rootLine.location, in: controller)
@@ -1615,7 +1615,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertEqual(ord1MarkerColor, theme.listMarkerColor)
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: ord1Line.location, length: 2)), 4.0)
 
-                let ord2MarkerOffset = try nsRange(of: "2)", in: markdown).location
+                let ord2MarkerOffset = try nsRange(of: "1)", in: markdown).location
                 let ord2MarkerInfo = try paragraphAttributedString(atUTF16Offset: ord2MarkerOffset, in: controller)
                 XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.font, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSFont, theme.listMarkerFont)
                 XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.foregroundColor, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSColor, theme.listMarkerColor)

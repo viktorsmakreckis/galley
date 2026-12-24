@@ -45,7 +45,7 @@ struct UnfinishedListItem {
         let prefix = MarkdownLinePrefix(sourceLine.units)
         guard let container = prefix.containers.last, prefix.isContentBlank,
               let item = MarkdownListItem(line: sourceLine, prefix: prefix),
-              source.literalBlockQuoteDepth(on: sourceLine) == nil
+              source.literalBlockQuoteDepth(on: sourceLine) == nil, !source.continuesParagraph(sourceLine)
         else {
             return nil
         }

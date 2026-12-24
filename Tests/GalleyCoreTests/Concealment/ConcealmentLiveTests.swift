@@ -273,7 +273,7 @@ final class ConcealmentLiveTests: XCTestCase {
           * Nested bullet with <team@example.com>
             + Deep bullet with \\\\ and \\[brackets\\]
         1. Ordered item one
-           2) Nested ordered item
+           1) Nested ordered item
 
         - [x] Completed task with *italic*
           - [ ] Pending nested task

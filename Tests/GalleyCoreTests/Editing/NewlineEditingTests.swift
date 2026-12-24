@@ -188,6 +188,8 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> 1. We meet ¦on\n>    9) May", "> 1. We meet \n> 2. ¦on\n>    9) May")
         assertEnter("1. a¦\n2. We meet on\n   3. May or\n   4. May", "1. a\n2. ¦\n3. We meet on\n   3. May or\n   4. May")
         assertPlainEnter("1. We meet on\n   3. May¦")
+        assertEnter("1. We meet on¦\n   3. May\n   4) June", "1. We meet on\n2. ¦\n   3. May\n   4) June")
+        assertEnter("3. a¦\n   8. b\n\n      c\n   9. d", "3. a\n4. ¦\n   8. b\n\n      c\n   9. d")
         // The text ends at a blank line and where a list can start.
         assertEnter("1. On\n   3. May\n\n   4. b¦", "1. On\n   3. May\n\n   4. b\n   5. ¦")
         assertEnter("1. On\n   3. May\n   1. b¦", "1. On\n   3. May\n   1. b\n   2. ¦")
@@ -269,6 +271,19 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a¦\nwrapped\n  - b", "- a\n- ¦\nwrapped\n  - b")
         assertEnter("1. a¦\n   wrapped\n   - b\n2. c", "1. a\n2. ¦\n   wrapped\n   - b\n3. c")
         assertEnter("- | a |¦\n  | --- |\n  | c |\n  - b", "- | a |\n- ¦\n  | --- |\n  | c |\n  - b")
+    }
+
+    /// A row right below the text of the new item would become a part of that text.
+    func testANewItemDoesNotTakeATableApart() {
+        assertEnter("- Prices¦\n  | a |\n  | --- |\n  - b", "- Prices\n- ¦\n  | a |\n  | --- |\n  - b")
+        assertEnter("9. Prices¦\n\t| a |\n\t| --- |\n\t- b", "9. Prices\n10. ¦\n\t| a |\n\t| --- |\n\t- b")
+        assertEnter("- ¦\n  | a |\n  | --- |\n  - b", "- \n  | a |\n  | --- |\n  - ¦\n  - b")
+        assertEnter("- a¦\n\n  | b |\n  | --- |\n  - c", "- a\n  - ¦\n\n  | b |\n  | --- |\n  - c")
+    }
+
+    func testANumberWithZerosInFrontStartsAListRightBelowText() {
+        assertEnter("Steps:\n01. a\n02. ¦", "Steps:\n01. a\n\n¦")
+        assertEnter("Steps:\n01. a\n02. b¦", "Steps:\n01. a\n02. b\n03. ¦")
     }
 
     func testReturnTwiceInAParentGivesTheTextBack() {

@@ -251,8 +251,6 @@ private struct RandomList {
     private let hasEmptyItems: Bool
     private let hasWideNumbers: Bool
     private let ending: String
-    /// The indentation of text with a line that the grammar reads as an item. It misreads code further down as well.
-    private var misreadIndents: Set<String> = []
 
     /// `nil` for a list that comes out as something else than it was meant to be, such as `- - a`. Also when that only
     /// happens while its empty items are empty: below `a`, the line `1.` is text, and so is `2. b` after it.
@@ -381,26 +379,17 @@ private struct RandomList {
     private mutating func addBlock(_ name: String, indent: String, isBelowText: Bool, using random: inout SplitMix64) {
         let startOfWrapped = Self.startsOfWrappedLines.randomElement(using: &random)!
         let wrapped = startOfWrapped + name + "v"
-        func misreads(_ start: String) -> Bool {
-            ["3. ", "9) "].contains(start)
-        }
         // Text right below an empty item would become a part of that one.
         let isBelowEmptyItem = unnamed[lines.count - 1] != nil
         switch Int.random(in: 0..<8, using: &random) {
-        case 2 where isBelowEmptyItem, 3 where isBelowEmptyItem, 5 where misreadIndents.contains(indent):
+        case 2 where isBelowEmptyItem, 3 where isBelowEmptyItem:
             break
         case 0:
             lines += ["", indent + name + "p", indent + wrapped, ""]
-            if misreads(startOfWrapped) {
-                misreadIndents.insert(indent)
-            }
         case 1:
             lines += ["", indent + name + "p"]
         case 2:
             lines += [indent + (isBelowText ? wrapped : name + "v")]
-            if misreads(startOfWrapped) {
-                misreadIndents.insert(indent)
-            }
         case 3:
             lines += [name + "l"]
         case 4:
@@ -409,7 +398,9 @@ private struct RandomList {
         case 5:
             lines += ["", indent + "    " + name + "c", "", indent + "    \t1. " + name + "k", ""]
         case 6:
-            lines += ["", indent + "| \(name)t | \(name)x |", indent + "| --- | --- |", indent + "| \(name)u | \(name)y |", ""]
+            // Right below the text of a nested item, the first row would go on with that text.
+            let isRightBelow = isBelowText && !isBelowEmptyItem && Bool.random(using: &random)
+            lines += (isRightBelow ? [] : [""]) + [indent + "| \(name)t | \(name)x |", indent + "| --- | --- |", indent + "| \(name)u | \(name)y |", ""]
         default:
             lines += ["", indent + "> \(name)q", indent + "> - \(name)r", indent + "> - \(name)s", ""]
         }
@@ -499,6 +490,10 @@ private struct ListDocument {
             (carets(inTheBlanksOf: line) + [selection(from: line, to: line)]).randomElement(using: &random)!
         }
         return (line, caret)
+    }
+
+    func hasTable(rightBelow line: Int) -> Bool {
+        lines.indices.contains(line + 2) && lines[line + 2].contains("| --- |")
     }
 
     func pressingReturn(_ start: MarkedText) -> MarkedText {
@@ -939,8 +934,9 @@ private struct ReturnedOutline {
         let parent = Array(item.path.dropLast())
         let isEmpty = document.unnamed[item.line] != nil
         let isNested = parent.last.map { $0 != Outline.quote } ?? false
-        // In the middle of the text, the children go with the second half.
-        let hasChildren = before.items.contains { $0.path.dropLast() == item.path } && before.wrappedNames(of: item).isEmpty
+        // In the middle of the text or right above a table, the children go with the second half.
+        let hasChildren = before.items.contains { $0.path.dropLast() == item.path }
+            && before.wrappedNames(of: item).isEmpty && !document.hasTable(rightBelow: item.line)
         let hasSiblingBelow = before.items.contains { $0.line > item.line && $0.path.dropLast() == parent }
         let caretLine = document.caretLine(in: end)
         let added = document.lineCount(of: end) - document.lineCount(of: MarkedText(text: document.text, selection: .zero))
@@ -982,7 +978,11 @@ private struct ReturnedOutline {
             movesContent = after.numberWidth(on: line) > before.numberWidth(on: item.line)
         }
         var problems: [String] = []
-        if hasChildren, !before.places[item.name]!.isCode, after.numberWidths == before.numberWidths {
+        // Right below text, the empty item makes text of the numbers below it. When a code fence starts on one of those
+        // lines, its end opens a block until the next letter, and what is in there keeps its number.
+        let unfinished = try document.typing("", in: end, linesAdded: added, from: item.line).outline()
+        let keepsCode = before.places.allSatisfy { unfinished.places[$0.key]?.isCode == $0.value.isCode }
+        if hasChildren, keepsCode, !before.places[item.name]!.isCode, after.numberWidths == before.numberWidths {
             let again = document.pressingReturn(end)
             problems = again.text == document.text ? [] : ["a second Return gives\n" + again.marked]
         }

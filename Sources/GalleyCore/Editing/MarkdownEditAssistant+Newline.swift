@@ -63,7 +63,7 @@ extension MarkdownEditAssistant {
         let lastLine = source.line(at: ended.range.upperBound)
         let nextLine = source.line(after: lastLine)
         let isEndOfText = rest.start == lastLine.end
-            && nextLine.map { source.continuesParagraph($0) || source.continuesTable($0) } != true
+            && nextLine.map { source.continuesParagraph($0) || source.isInTable($0) } != true
         if isEndOfText,
            let child = itemBelow(lastLine, inside: item.contentColumn, quoteDepth: item.quoteDepth)
         {
@@ -206,9 +206,9 @@ extension MarkdownEditAssistant {
 
         // Right below the caret, unless the new item would take in what is there. Right below text, only the number 1
         // starts a list. And wrapped text without indentation needs text above it to stay in the list.
-        var isRightBelow = (child.number ?? 1) == 1
-        var isRightAboveChild = true
         var line = source.line(at: breaking.range.upperBound)
+        var isRightBelow = (child.number ?? 1) == 1 && source.line(after: line).map(source.isInTable) != true
+        var isRightAboveChild = true
         while let next = source.line(after: line), next.start < child.line.start {
             line = next
             if let block = source.block(continuedBy: next) {

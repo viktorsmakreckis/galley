@@ -247,11 +247,8 @@ struct MarkdownSource {
 
     /// The paragraph that starts above `line` and goes on with it, up to the end of its last line, in bytes.
     ///
-    /// The tree tells, but for two things:
-    /// - Right below text, only a bullet or the number 1 starts a list. The grammar knows that for `31. b`, but takes
-    ///   `3. b` for an item.
-    /// - An empty item right below text is text as well, and so is `2. b` below it. Here they are the items that they
-    ///   become with the next letter.
+    /// The tree tells, but for an empty item right below text. It is text as well, and so is `2. b` below it. Here they are
+    /// the items that they become with the next letter.
     func paragraph(continuedBy line: SourceLine) -> Range<Int>? {
         guard !line.isBlank else {
             return nil
@@ -269,7 +266,7 @@ struct MarkdownSource {
     }
 
     private struct Paragraph {
-        var range: Range<Int>
+        let range: Range<Int>
         /// Items in the text of the paragraph, the first of them empty.
         let items: [Item]
 
@@ -296,30 +293,16 @@ struct MarkdownSource {
     private func findParagraph(continuedBy line: SourceLine) -> Paragraph? {
         var paragraph: Paragraph?
         forEachBlock(in: line.byteRange) { node in
-            guard paragraph == nil else {
-                return false
-            }
-            if SyntaxNode.isType(node, "list") {
-                paragraph = self.paragraph(takenForList: node)
-                if paragraph?.range.contains(line.byteRange.lowerBound) != true {
-                    paragraph = nil
-                }
+            guard SyntaxNode.isType(node, "paragraph") else {
                 return paragraph == nil
             }
-            guard SyntaxNode.isType(node, "paragraph") else {
-                return true
-            }
-            if Self.startsAbove(line, node), !Self.endsAbove(line, node) {
-                paragraph = self.paragraph(at: node)
+            if paragraph == nil, Self.startsAbove(line, node), !Self.endsAbove(line, node) {
+                let range = Int(ts_node_start_byte(node))..<endOfLastLine(endingAt: Int(ts_node_end_byte(node)))
+                paragraph = Paragraph(range: range, items: items(in: range))
             }
             return false
         }
         return paragraph
-    }
-
-    private func paragraph(at node: TSNode) -> Paragraph {
-        let range = Int(ts_node_start_byte(node))..<endOfLastLine(endingAt: Int(ts_node_end_byte(node)))
-        return Paragraph(range: range, items: items(in: range))
     }
 
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
@@ -328,42 +311,13 @@ struct MarkdownSource {
         return end < line.byteRange.upperBound ? line.byteRange.lowerBound : end
     }
 
-    /// The paragraph that goes on where the grammar sees a list that starts with another number than 1.
-    private func paragraph(takenForList list: TSNode) -> Paragraph? {
-        let above = ts_node_prev_named_sibling(list)
-        guard !ts_node_is_null(above), SyntaxNode.isType(above, "paragraph") else {
-            return nil
-        }
-        var line = line(containingByte: Int(ts_node_start_byte(list)))
-        guard endOfLastLine(endingAt: Int(ts_node_end_byte(above))) == line.byteRange.lowerBound,
-              let first = MarkdownListItem(outermostOn: line), first.isTextBelowText
-        else {
-            return nil
-        }
-        var paragraph = paragraph(at: above)
-        if let item = paragraph.items.last, first.column < item.contentColumn {
-            return nil
-        }
-        let end = endOfLastLine(endingAt: Int(ts_node_end_byte(list)))
-        while let next = self.line(after: line), next.byteRange.lowerBound < end,
-              MarkdownListItem(outermostOn: next)?.isTextBelowText ?? continues("paragraph", next)
-        {
-            line = next
-        }
-        paragraph.range = paragraph.range.lowerBound..<line.byteRange.upperBound
-        return paragraph
-    }
-
-    func continuesTable(_ line: SourceLine) -> Bool {
-        continues("pipe_table", line)
-    }
-
-    private func continues(_ type: StaticString, _ line: SourceLine) -> Bool {
+    /// Whether a table starts or goes on at `line`.
+    func isInTable(_ line: SourceLine) -> Bool {
         var isInside = false
         forEachBlock(in: line.byteRange) { node in
-            let isBlock = SyntaxNode.isType(node, type)
-            isInside = isInside || isBlock && Self.startsAbove(line, node) && !Self.endsAbove(line, node)
-            return !isBlock && !isInside
+            let isTable = SyntaxNode.isType(node, "pipe_table")
+            isInside = isInside || isTable && !Self.endsAbove(line, node)
+            return !isTable && !isInside
         }
         return isInside
     }
