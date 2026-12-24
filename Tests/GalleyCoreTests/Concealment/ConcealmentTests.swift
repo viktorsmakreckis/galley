@@ -1155,6 +1155,60 @@ final class ConcealmentTests: XCTestCase {
         }
     }
 
+    func testTrialTablesPutEveryCellInItsGitHubColumn() throws {
+        for table in try TrialTable.loadAll() {
+            let markdown = table.markdown + "\n# After\n"
+            let engine = DualGrammarEngine(markdown, stabilize: false)
+            let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+            XCTAssertEqual(plan.pipeTables.count, 1, table.name)
+            let descriptor = try XCTUnwrap(plan.pipeTables.first, table.name)
+            XCTAssertEqual(descriptor.columnCount, table.header.count, table.name)
+
+            let shown = descriptor.rows.filter { $0.kind != .delimiter }.map { row in
+                let cells = row.cells.prefix(descriptor.columnCount).map { cell in
+                    sliceUTF16(markdown, range: cell.contentRange)
+                }
+                return cells + Array(repeating: "", count: descriptor.columnCount - cells.count)
+            }
+            let expected = [table.header] + table.rows
+            let withoutMarkup = shown.map { row in
+                row.map { cell in
+                    let isWholeCodeSpan = cell.count > 1 && cell.hasPrefix("`") && cell.hasSuffix("`")
+                    return (isWholeCodeSpan ? String(cell.dropFirst().dropLast()) : cell)
+                        .replacingOccurrences(of: "\\|", with: "|")
+                }
+            }
+            XCTAssertEqual(withoutMarkup, expected, table.name)
+            XCTAssertEqual(DocumentSymbolExtractor.extract(from: engine).map(\.title), ["After"], table.name)
+        }
+    }
+
+    func testClosedCodeBlockEndsAtItsClosingFence() throws {
+        for prefix in ["  ", "> ", "> > ", "  > "] {
+            let lead = prefix.hasPrefix(" ") ? "- item\n\n" : ""
+            let closed = "\(lead)\(prefix)```sh\n\(prefix)run\n\(prefix)```\n\(prefix)**after**\n"
+            let plan = ConcealmentPlan.build(
+                engine: DualGrammarEngine(closed, stabilize: false),
+                selection: nil,
+                chromeMode: .technicalIDE
+            )
+            let block = try XCTUnwrap(plan.fencedCodeBlocks.first, closed)
+            XCTAssertEqual(sliceUTF16(closed, range: block.fullRange), "```sh\n\(prefix)run\n\(prefix)```", closed)
+            XCTAssertEqual(plan.concealedSpans.filter { $0.kind == .strongEmphasis }.count, 2, closed)
+        }
+
+        let open = "- item\n\n  ```sh\n  run\n  **code**\n\nAfter\n"
+        let plan = ConcealmentPlan.build(
+            engine: DualGrammarEngine(open, stabilize: false),
+            selection: nil,
+            chromeMode: .technicalIDE
+        )
+        let block = try XCTUnwrap(plan.fencedCodeBlocks.first)
+        XCTAssertNil(block.closingDelimiterRange)
+        XCTAssertTrue(sliceUTF16(open, range: block.fullRange).hasPrefix("```sh\n  run\n  **code**"))
+        XCTAssertFalse(sliceUTF16(open, range: block.fullRange).contains("After"))
+    }
+
     func testTier1YAMLAndTOMLFrontmatter() throws {
         let yamlMarkdown = """
         ---
