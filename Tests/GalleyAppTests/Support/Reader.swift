@@ -56,6 +56,35 @@ final class Reader {
         finishEvent()
     }
 
+    /// As if the scroller was let go at this part of the way.
+    func jump(to part: CGFloat) {
+        clipView.scroll(to: NSPoint(x: 0, y: (textView.frame.height - pageHeight) * part))
+        editor.scrollView.reflectScrolledClipView(clipView)
+        finishEvent()
+        finishEvent()
+    }
+
+    /// NSTextView follows the mouse until it is let go, so the mouse up waits in the queue first.
+    func click(_ line: Line) {
+        let place = clipView.convert(NSPoint(x: clipView.bounds.midX, y: clipView.bounds.minY + (line.top + line.bottom) / 2), to: nil)
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type,
+                location: place,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )!
+        }
+        NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+        textView.mouseDown(with: mouse(.leftMouseDown))
+        finishEvent()
+    }
+
     func type(_ character: String) {
         textView.insertText(character, replacementRange: NSRange(location: NSNotFound, length: 0))
         finishEvent()
@@ -81,16 +110,29 @@ final class Reader {
         guard let viewport = textView.galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
             return []
         }
+        let layoutManager = textView.galleyTextLayoutManager
         let above = textView.textContainerOrigin.y - clipView.bounds.minY
         var lines: [Line] = []
-        textView.galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+        func add(_ fragment: NSTextLayoutFragment) -> Bool {
+            let frame = fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: above)
+            let isOnPage = fragment.state == .layoutAvailable && frame.maxY > 0 && frame.minY < pageHeight
+            if isOnPage {
+                lines.append(Line(number: lineNumber(of: fragment), top: frame.minY, bottom: frame.maxY))
+            }
+            return isOnPage
+        }
+        guard !viewport.isEmpty else {
+            // After a key TextKit reports only a place, and the lines stand around it.
+            layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [.reverse], using: add)
+            lines.reverse()
+            layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [], using: add)
+            return lines
+        }
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else {
                 return false
             }
-            let frame = fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: above)
-            if fragment.state == .layoutAvailable, frame.maxY > 0, frame.minY < pageHeight {
-                lines.append(Line(number: lineNumber(of: fragment), top: frame.minY, bottom: frame.maxY))
-            }
+            _ = add(fragment)
             return true
         }
         return lines

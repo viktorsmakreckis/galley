@@ -472,16 +472,58 @@ public final class GalleyTextView: NSTextView {
 
     public override func layout() {
         layOutShortDocument()
-        let line = staysLaidOut ? nil : firstLineOnPage()
-        super.layout()
-        if let line {
-            keepOnPage(line)
+        keepingPage { super.layout() }
+        if !staysLaidOut, isBlank {
+            fillPage()
         }
         galleyTextLayoutManager.rememberPage()
     }
 
+    /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
+    func keepingPage(during change: () -> Void) {
+        let line = staysLaidOut ? nil : firstLineOnPage()
+        change()
+        if let line {
+            keepOnPage(line)
+        }
+    }
+
+    private var isBlank: Bool {
+        guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
+            return true
+        }
+        let page = page
+        var isBlank = true
+        galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            isBlank = fragment.state != .layoutAvailable || frame.maxY <= page.lowerBound || frame.minY >= page.upperBound
+            return isBlank && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
+        }
+        return isBlank
+    }
+
+    /// After a jump the guesses can put the lines for this page somewhere else, or no line at all where the page is.
+    /// The page then goes to those lines, or to the line as far through the text as the page is through its height.
+    private func fillPage() {
+        let layoutManager = galleyTextLayoutManager
+        let part = min(max(0, pageTop / max(1, frame.height)), 1)
+        guard let place = layoutManager.textViewportLayoutController.viewportRange?.location
+            ?? layoutManager.location(layoutManager.documentRange.location, offsetBy: Int(part * CGFloat(galleyTextStorage.length)))
+        else {
+            return
+        }
+        layoutManager.ensureLayout(for: NSTextRange(location: place))
+        if let line = layoutManager.textLayoutFragment(for: place) {
+            keepOnPage((line.rangeInElement, 0))
+        }
+    }
+
     private var pageTop: CGFloat {
         visibleRect.minY - textContainerOrigin.y
+    }
+
+    private var page: Range<CGFloat> {
+        pageTop..<(pageTop + max(1, visibleRect.height))
     }
 
     /// The first line that was on the page before and still is, and how far below the top of the page it starts.
@@ -489,7 +531,7 @@ public final class GalleyTextView: NSTextView {
         guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
             return nil
         }
-        let page = pageTop..<(pageTop + max(1, visibleRect.height))
+        let page = page
         var first: NSTextLayoutFragment?
         galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             if fragment.state == .layoutAvailable, fragment.layoutFragmentFrame.maxY <= page.lowerBound {
@@ -497,6 +539,16 @@ public final class GalleyTextView: NSTextView {
             }
             first = fragment
             return false
+        }
+        if viewport.isEmpty {
+            // Right after a key it is only a place on the page, and the lines above it have to stay too.
+            galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [.reverse]) { fragment in
+                guard fragment.state == .layoutAvailable, fragment.layoutFragmentFrame.maxY > page.lowerBound else {
+                    return false
+                }
+                first = fragment
+                return true
+            }
         }
         // A line without layout was just edited, and it has to grow downwards.
         guard let first, first.state == .layoutAvailable, first.layoutFragmentFrame.minY < page.upperBound else {
@@ -523,6 +575,14 @@ public final class GalleyTextView: NSTextView {
             let shift = fragment.layoutFragmentFrame.minY - pageTop - line.y
             var page = clipView.constrainBoundsRect(clipView.bounds.offsetBy(dx: 0, dy: shift))
             page = clipView.backingAlignedRect(page, options: .alignAllEdgesNearest)
+            if shift > 0.01, page.minY - clipView.bounds.minY <= 0.01 {
+                // The line may stand below the old end of the document. A layout pass finds the new one.
+                let height = frame.height
+                super.layout()
+                if frame.height > height {
+                    continue
+                }
+            }
             // Without a shift the page stays as it is, also while it bounces past an end.
             guard abs(shift) > 0.01, abs(page.minY - clipView.bounds.minY) > 0.01 else {
                 // macOS 15 sometimes builds the page from other lines, as if two lines stood in one place. And the
@@ -978,7 +1038,7 @@ public final class GalleyTextLayoutManager: NSTextLayoutManager {
             super.ensureLayout(for: bounds)
             return
         }
-        if let line = laidOutLine(at: bounds.minY) {
+        if let line = laidOutLine(at: max(0, bounds.minY)) {
             enumerateTextLayoutFragments(from: line, options: [.ensuresLayout]) { fragment in
                 fragment.layoutFragmentFrame.maxY < bounds.maxY
             }

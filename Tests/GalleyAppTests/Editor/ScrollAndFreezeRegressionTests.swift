@@ -359,6 +359,121 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertLessThan(plannedLines(), 500, "after Undo")
     }
 
+    /// The caret opens the Markdown marks of the block it stands in, and that must not move what is above it.
+    func testThePageStaysWhenTheCaretOpensABlock() throws {
+        let (file, source) = try documentOfManyBlocks(lines: 3_200, marksInQuotes: true)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let reader = try Reader(file, mode: mode)
+            defer { reader.close() }
+            for block in ["| x ", "> quote", "```swift"] {
+                for _ in 0..<25 {
+                    reader.turnWheel(by: 360)
+                }
+                let clicked = try scroll(reader, to: block, below: 150, in: source)
+                let before = reader.lines
+                reader.click(clicked)
+                assertStays(before.filter { $0.number <= clicked.number }, on: reader, "after a click on '\(block)' in the \(mode)")
+            }
+            let list = try scroll(reader, to: "- one", below: 50, in: source)
+            reader.turnWheel(by: Int(list.top) - 50)
+            let before = reader.lines
+            let start = try XCTUnwrap(before.first { $0.number == list.number })
+            reader.click(start)
+            for step in 1...12 {
+                reader.textView.moveDown(nil)
+                reader.finishEvent()
+                assertStays(before.filter { $0.number <= start.number }, on: reader, "after \(step) times Down in the \(mode)")
+            }
+        }
+    }
+
+    /// The lines went below the old end of the document, and the page could not follow them.
+    func testThePageStaysAfterAJumpToTheEndAndAClick() throws {
+        let (file, _) = try documentOfManyBlocks(lines: 2_100)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .technicalIDE)
+        defer { reader.close() }
+        reader.jump(to: 0.9)
+        reader.finishEvent()
+        let before = reader.lines
+        let clicked = try XCTUnwrap(before.dropFirst(before.count / 2).first)
+        reader.click(clicked)
+        assertStays(before.filter { $0.number <= clicked.number }, on: reader, "after the click")
+    }
+
+    /// About 21 lines a part. An opened quote takes more lines on the page when it has many marks.
+    private func documentOfManyBlocks(lines count: Int, marksInQuotes: Bool = false) throws -> (file: URL, lines: [String]) {
+        var lines: [String] = []
+        for part in 1...(count / 20) {
+            let marks = marksInQuotes ? String(repeating: " **oil** and", count: 6 + part % 14) : ""
+            lines += ["## Pier \(part)", "", "Some **bold** rope \(part) with `cord`.", "", "- one", "- two", "\t1. deep", "- [ ] task", ""]
+            lines += ["> quote \(part)\(marks)", "", "| A | B |", "|---|---|", "| x \(part) | **y** |", ""]
+            lines += ["```swift", "let x = \(part)", "```", "", "---", ""]
+            if part % 6 == 0 {
+                lines += [String(repeating: "The crew waits for wind. ", count: 6 + part % 9), ""]
+            }
+        }
+        lines = Array(lines.prefix(count))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-blocks-\(UUID().uuidString).md")
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        return (file, lines)
+    }
+
+    /// The screens of CI machines are lower than one part of the document.
+    private func scroll(_ reader: Reader, to start: String, below top: CGFloat, in source: [String]) throws -> Reader.Line {
+        func line() -> Reader.Line? {
+            reader.lines.first { $0.top > top && $0.bottom < reader.pageHeight && source[$0.number - 1].hasPrefix(start) }
+        }
+        for _ in 0..<30 where line() == nil {
+            reader.turnWheel(by: 60)
+        }
+        return try XCTUnwrap(line(), "no '\(start)' on the page")
+    }
+
+    private func assertStays(_ lines: [Reader.Line], on reader: Reader, _ moment: String, line: UInt = #line) {
+        let now = reader.lines
+        let moved = lines.filter { old in !now.contains { $0.number == old.number && abs($0.top - old.top) <= 1 } }
+        XCTAssertEqual(moved.map(\.number), [], "lines that moved \(moment), page now \(now.first?.number ?? 0) to \(now.last?.number ?? 0)", line: line)
+    }
+
+    /// On the way up the guesses put the first line far too low, and TextKit found nothing to show above it.
+    func testAJumpAboveTheFirstLineIsNeverBlank() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-top-\(UUID().uuidString).md")
+        try Self.unevenDocument(length: 110_000).write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .monospaceWriter)
+        defer { reader.close() }
+        _ = turnWheelToTheEnd(reader, by: 180)
+        while let first = reader.lines.first, first.number > 6 {
+            reader.turnWheel(by: -180)
+        }
+        reader.jump(to: 0)
+        XCTAssertEqual(reader.lines.first?.number, 1)
+    }
+
+    /// TextKit laid out the last lines 100,000 points below the page.
+    func testTheEndOfALongDocumentIsNeverBlank() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-words-\(UUID().uuidString).md")
+        try ((1...12_000).map { "w\($0 % 997)" }.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .technicalIDE)
+        defer { reader.close() }
+        for part in [0.05, 0.6, 0.0] as [CGFloat] {
+            reader.jump(to: part)
+            let lines = reader.lines
+            XCTAssertFalse(lines.isEmpty, "at \(part)")
+            if !lines.isEmpty {
+                reader.click(lines[lines.count / 2])
+            }
+            reader.type("a")
+            reader.jump(to: 1 - part)
+            reader.type("c")
+        }
+        reader.jump(to: 1)
+        XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "the last line on the page at the very end")
+    }
+
     func testTheCaretClosesTheLineItLeaves() {
         let editor = openEditor((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
         func marksShown(on needle: String) -> Bool {
