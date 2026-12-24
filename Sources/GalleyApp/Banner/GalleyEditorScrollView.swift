@@ -33,6 +33,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     }
 
     public override func tile() {
+        let offset = contentView.bounds.origin
         super.tile()
         var top: CGFloat = 0
         func place(_ view: NSView, height: CGFloat) {
@@ -64,6 +65,13 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             frame.size.height = max(0, min(frame.maxY, maxY) - max(frame.minY, minY))
             frame.origin.y = max(frame.minY, minY)
             view.frame = frame
+        }
+
+        // AppKit gave the page its full height for a moment, and near the end of the text that scrolls it.
+        let page = contentView.constrainBoundsRect(NSRect(origin: offset, size: contentView.bounds.size))
+        if page.origin != contentView.bounds.origin {
+            contentView.scroll(to: page.origin)
+            reflectScrolledClipView(contentView)
         }
     }
 
