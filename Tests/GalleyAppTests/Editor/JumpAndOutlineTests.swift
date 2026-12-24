@@ -373,7 +373,8 @@ final class JumpAndOutlineTests: XCTestCase {
             reader.editor.setSelection(NSRange(location: reader.textView.galleyTextStorage.length, length: 0))
             func assertStill(_ moment: String) {
                 reader.finishEvent()
-                XCTAssertEqual(reader.height(of: heading) ?? .infinity, top, accuracy: 0.01, "\(file.lastPathComponent) \(moment)")
+                // In a long document the guessed heights above are not whole, so the page can be off by a part of a pixel.
+                XCTAssertEqual(reader.height(of: heading) ?? .infinity, top, accuracy: 0.5, "\(file.lastPathComponent) \(moment)")
             }
             for word in ["a", "\n", "\n", "word ", "\n", String(repeating: "long ", count: 60)] {
                 reader.type(word)

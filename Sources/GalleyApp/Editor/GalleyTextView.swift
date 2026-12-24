@@ -498,8 +498,11 @@ public final class GalleyTextView: NSTextView {
     public override func layout() {
         layOutShortDocument()
         keepingPage { super.layout() }
-        if !staysLaidOut, isBlank {
-            fillPage()
+        if !staysLaidOut {
+            if isBlank {
+                fillPage()
+            }
+            rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
     }
@@ -507,9 +510,29 @@ public final class GalleyTextView: NSTextView {
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
     func keepingPage(during change: () -> Void) {
         let line = staysLaidOut ? nil : firstLineOnPage()
+        let wasPastAnEnd = isPastAnEnd
         change()
         if let line {
-            keepOnPage(line)
+            keepOnPage(line, mayStayPastAnEnd: wasPastAnEnd)
+        }
+    }
+
+    /// While the page bounces, or after the text got a new height.
+    private var isPastAnEnd: Bool {
+        guard let clipView = enclosingScrollView?.contentView else {
+            return false
+        }
+        return abs(clipView.constrainBoundsRect(clipView.bounds).minY - clipView.bounds.minY) > 0.01
+    }
+
+    /// The first line on the page, and where it stood, after the last layout pass.
+    private var lastFirstLine: (start: any NSTextLocation, frame: Range<CGFloat>)?
+
+    private func rememberFirstLine() {
+        lastFirstLine = nil
+        if let line = firstLineOnPage(), let fragment = galleyTextLayoutManager.textLayoutFragment(for: line.range.location) {
+            let top = fragment.layoutFragmentFrame.minY
+            lastFirstLine = (line.range.location, top..<max(top, fragment.layoutFragmentFrame.maxY))
         }
     }
 
@@ -575,16 +598,24 @@ public final class GalleyTextView: NSTextView {
                 return true
             }
         }
-        // A line without layout was just edited, and it has to grow downwards.
-        guard let first, first.state == .layoutAvailable, first.layoutFragmentFrame.minY < page.upperBound else {
+        if let first, first.state == .layoutAvailable {
+            let top = first.layoutFragmentFrame.minY
+            return top < page.upperBound ? (first.rangeInElement, top - page.lowerBound) : nil
+        }
+        // The line was just edited, or it is the only one below the place that TextKit reports. It still starts where it
+        // did, and it has to grow downwards.
+        guard let last = lastFirstLine, last.frame.overlaps(page),
+              let line = galleyTextLayoutManager.textLayoutFragment(for: last.start),
+              line.rangeInElement.location.compare(last.start) == .orderedSame
+        else {
             return nil
         }
-        return (first.rangeInElement, first.layoutFragmentFrame.minY - page.lowerBound)
+        return (line.rangeInElement, last.frame.lowerBound - page.lowerBound)
     }
 
     /// TextKit guesses the height of lines it has not laid out. When lines above the page turn out taller or shorter,
     /// the text would jump under the reader, so the page moves along with it.
-    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat)) {
+    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat), mayStayPastAnEnd: Bool = false) {
         guard let scrollView = enclosingScrollView else {
             return
         }
@@ -608,8 +639,10 @@ public final class GalleyTextView: NSTextView {
                     continue
                 }
             }
-            // Without a shift the page stays as it is, also while it bounces past an end.
-            guard abs(shift) > 0.01, abs(page.minY - clipView.bounds.minY) > 0.01 else {
+            // Without a shift the page stays as it is, also while it bounces past an end. But AppKit can put it there too,
+            // when the text above turns out shorter.
+            let hasToMove = abs(shift) > 0.01 || !mayStayPastAnEnd && isPastAnEnd
+            guard hasToMove, abs(page.minY - clipView.bounds.minY) > 0.01 else {
                 // macOS 15 sometimes builds the page from other lines, as if two lines stood in one place. And the
                 // guesses can put the first line so low that no line stands at the top of the page.
                 let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange
