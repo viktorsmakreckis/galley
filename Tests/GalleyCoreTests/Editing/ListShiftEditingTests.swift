@@ -227,6 +227,7 @@ final class ListShiftEditingTests: XCTestCase {
         assertShiftTab("- a\n  - b\n    1. x¦\n  1. c\n  2. d", "- a\n  - b\n  1. x¦\n  2. c\n  3. d")
         assertShiftTab("- a\n  1. x¦\n1. b\n1. c", "- a\n1. x¦\n1. b\n1. c")
         assertShiftTab("- a\n  ‹1. x\n  2. y›\n1. b\n1. c", "- a\n‹1. x\n1. y›\n1. b\n1. c")
+        assertShiftTab("- a\n  1. w\n  1. ‹x\n1. b\n   1. c›", "- a\n  1. w\n1. ‹x\n1. b\n1. c›")
         assertShiftTab("- a\n  1. w\n  1. x¦\n1. b\n2. c\n3. d", "- a\n  1. w\n1. x¦\n2. b\n3. c\n4. d")
     }
 

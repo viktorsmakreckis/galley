@@ -225,9 +225,9 @@ private struct ListShiftWalk {
         var column = 0
         var contentColumn = 0
         var number: Int?
-        /// Whether the item is in another list than before.
+        /// Whether the item is in another list than before, so its old neighbors do not tell how that one counts.
         var changedList = false
-        /// See `countingStep(around:)`. Only for items that joined another list, where their old neighbors do not count.
+        /// See `countingStep(around:)`. `nil` while the walk has not worked it out.
         var countingStep: Int?
         /// A selected item with nothing above it to move into.
         var isHeld = false
@@ -576,15 +576,16 @@ private struct ListShiftWalk {
             return
         }
         if !changesList, let oldNumber = oldSibling?.item?.number {
+            placed.countingStep = number == oldNumber ? 0 : 1
             let isSameSibling = containers[oldParent].lastItemBefore == containers[oldParent].lastItem
             if !isSameSibling || newNumber != oldNumber {
                 placed.number = newNumber + (number >= oldNumber ? number - oldNumber : 1)
             }
             return
         }
-        let siblingStep = newSibling.changedList
-            ? newSibling.countingStep
-            : assistant.countingStep(around: newSibling.item!, contentColumn: contentColumn)
+        let siblingStep = newSibling.countingStep ?? (newSibling.changedList
+            ? nil
+            : assistant.countingStep(around: newSibling.item!, contentColumn: contentColumn))
         let step = siblingStep ?? stepWithoutSibling() ?? 1
         placed.number = newNumber + step
         placed.countingStep = step
