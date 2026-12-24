@@ -122,7 +122,10 @@ public struct PipeTableLayoutSnapshot: @unchecked Sendable, Equatable {
 }
 
 struct PipeTableHit: Equatable {
+    /// Where a caret goes.
     let nearestOffset: Int
+    /// The character that is hit, or in the blank around the text the nearest one on its line.
+    var nearestCharacterOffset: Int?
     let characterOffset: Int?
 }
 
@@ -756,12 +759,13 @@ public enum PipeTableLayoutEngine {
         }
 
         let clampedIdx = startOfCharacter(at: rawIndex, in: cell)
+        let character = characterIndex(atX: localLineX, nearestBoundary: rawIndex, in: lines[bestLineIndex], of: cell)
+        let text = CTLineGetStringRange(lines[bestLineIndex])
+        let edge = localLineX < 0 ? text.location : text.location + text.length - 1
         return PipeTableHit(
             nearestOffset: cell.proseToSourceUTF16Offsets[clampedIdx],
-            characterOffset: isOnLine
-                ? characterIndex(atX: localLineX, nearestBoundary: rawIndex, in: lines[bestLineIndex], of: cell)
-                    .map { cell.proseToSourceUTF16Offsets[$0] }
-                : nil
+            nearestCharacterOffset: cell.proseToSourceUTF16Offsets[character ?? startOfCharacter(at: edge, in: cell)],
+            characterOffset: isOnLine ? character.map { cell.proseToSourceUTF16Offsets[$0] } : nil
         )
     }
 

@@ -272,6 +272,11 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         editor.select(NSRange(location: 0, length: 0))
         editor.clickTimes(3, at: editor.middle(of: "delta"))
         XCTAssertEqual(editor.selected, "| charlie | delta echo | last words |\n")
+        editor.select(NSRange(location: 0, length: 0))
+        // In the blank below the text and next to it, the nearest word is meant.
+        let alpha = editor.middle(of: "alpha")
+        editor.clickTimes(2, at: NSPoint(x: alpha.x, y: alpha.y + 13))
+        XCTAssertEqual(editor.selected, "alpha")
     }
 
     func testDragByWordTakesWholeWords() {
@@ -340,6 +345,27 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         editor.click(editor.middle(of: "the link"), .command)
         XCTAssertEqual(editor.followed, [.relativeFile(path: "other.md", anchor: nil)])
         XCTAssertFalse(editor.isOpen("alpha"))
+    }
+
+    /// The Markdown of the text at the end of a long selection still has to show and hide.
+    func testALongSelectionShowsTheMarkdownItReaches() {
+        let lines = (0..<400).map { "Line \($0) with **bold** words" }.joined(separator: "\n\n")
+        let editor = openEditor(lines + "\n\n" + table)
+        func isShown(_ number: Int) -> Bool {
+            let start = editor.range("Line \(number) with ").location
+            return editor.frame(at: (editor.text as NSString).range(of: "**", range: NSRange(location: start, length: 40)).location).width > 2
+        }
+        editor.textView.scrollRangeToVisible(editor.range("Line 200 "))
+        editor.layout()
+        let end = { (number: Int) in editor.range("Line \(number) ").location }
+        editor.select(NSRange(location: 0, length: end(200)))
+        XCTAssertEqual([199, 200, 201].map(isShown), [true, false, false])
+        editor.select(NSRange(location: 0, length: end(202)))
+        XCTAssertEqual([199, 200, 201, 202].map(isShown), [true, true, true, false])
+        editor.select(NSRange(location: 0, length: end(201)))
+        XCTAssertEqual([199, 200, 201, 202].map(isShown), [true, true, false, false])
+        editor.select(NSRange(location: end(199), length: 0))
+        XCTAssertEqual([10, 198, 200].map(isShown), [false, false, false])
     }
 
     // MARK: Drawing

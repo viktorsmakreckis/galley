@@ -33,14 +33,15 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
     }
 
     private func press(at point: CGPoint) -> Press? {
-        guard let row = finishedRow(at: point), let caret = row.hitTestRenderedTableUTF16Offset(atContainerPoint: point),
-              let text = (layoutManager?.textContentManager as? NSTextContentStorage)?.textStorage?.mutableString
+        let fragment = layoutManager?.textLayoutFragment(for: point) as? GalleyLayoutFragment
+        guard let press = fragment?.finishedPress(atContainerPoint: point),
+              let text = (layoutManager?.textContentManager as? NSTextContentStorage)?.textStorage?.mutableString,
+              press.character < text.length
         else {
             return nil
         }
-        let character = row.renderedTableCharacterUTF16Offset(underContainerPoint: point)
-            ?? max(0, row.endOfFinishedText(before: caret) - 1)
-        return Press(point: point, caret: caret, character: Range(text.rangeOfComposedCharacterSequence(at: character))!)
+        let character = text.rangeOfComposedCharacterSequence(at: press.character)
+        return Press(point: point, caret: press.caret, character: character.lowerBound..<character.upperBound)
     }
 
     var isPressOnFinishedRow: Bool {
@@ -317,10 +318,5 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
     private func fragment(at location: any NSTextLocation) -> GalleyLayoutFragment? {
         layoutManager?.ensureLayout(for: NSTextRange(location: location))
         return layoutManager?.textLayoutFragment(for: location) as? GalleyLayoutFragment
-    }
-
-    private func finishedRow(at point: CGPoint) -> GalleyLayoutFragment? {
-        let fragment = layoutManager?.textLayoutFragment(for: point) as? GalleyLayoutFragment
-        return fragment?.isRenderedTableRow == true ? fragment : nil
     }
 }

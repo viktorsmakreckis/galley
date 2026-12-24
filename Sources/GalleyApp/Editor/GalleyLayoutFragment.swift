@@ -199,6 +199,13 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         hitTestRenderedTable(atContainerPoint: containerPoint)?.characterOffset.map { $0 + offsetShift }
     }
 
+    /// The caret and the character for a click in a finished row.
+    func finishedPress(atContainerPoint containerPoint: CGPoint) -> (caret: Int, character: Int)? {
+        hitTestRenderedTable(atContainerPoint: containerPoint).map {
+            ($0.nearestOffset + offsetShift, ($0.nearestCharacterOffset ?? $0.nearestOffset) + offsetShift)
+        }
+    }
+
     var isRenderedTableRow: Bool {
         finishedRow != nil
     }

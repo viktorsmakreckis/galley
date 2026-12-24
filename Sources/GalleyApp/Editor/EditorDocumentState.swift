@@ -54,6 +54,7 @@ public final class EditorDocumentState {
     /// The styles that shortcuts have turned on around the caret.
     var openStyles = OpenStyles()
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
+    private var linesOnScreen: ClosedRange<DocumentLineIndex>?
     public private(set) var currentPlan: ConcealmentPlan
     public var tableContainerWidth: CGFloat = 640 {
         didSet {
@@ -198,6 +199,7 @@ public final class EditorDocumentState {
     public func updateViewportLines(_ visibleRange: ClosedRange<DocumentLineIndex>) {
         let lineCount = engine.bridge.lineCount
         let maxLine = max(0, lineCount - 1)
+        linesOnScreen = visibleRange
         let visLow = min(visibleRange.lowerBound.rawValue, maxLine)
         let visHigh = min(max(visLow, visibleRange.upperBound.rawValue), maxLine)
 
@@ -241,7 +243,15 @@ public final class EditorDocumentState {
         openTableRow = newOpenRow
         dropWhatWasDerived()
 
-        if let sel = clampedSelection,
+        // Each step of a long selection only changes what is at its ends, and the plan only has to cover the screen.
+        let staysLong = isLongSelection && clampedSelection.map(isLong) ?? false
+        if staysLong, let linesOnScreen {
+            viewportLineRange = Self.clampedLineRange(
+                lower: linesOnScreen.lowerBound.rawValue - Self.scrollOverscanLines,
+                upper: linesOnScreen.upperBound.rawValue + Self.scrollOverscanLines,
+                lineCount: engine.bridge.lineCount
+            )
+        } else if let sel = clampedSelection,
            (sel.lowerBound < viewportUTF16LowerBound || sel.upperBound > viewportUTF16UpperBound)
         {
             let startLine = engine.bridge.lineIndex(for: sel.lowerBound)?.rawValue ?? 0
@@ -257,18 +267,37 @@ public final class EditorDocumentState {
         let newPlan = currentPlan
 
         var dirtyUTF16Ranges: [UTF16Range] = []
-        if isLongSelection, let oldSelection {
+        if staysLong, let oldSelection, let clampedSelection {
+            let ends = [
+                (oldSelection.lowerBound, clampedSelection.lowerBound), (oldSelection.upperBound, clampedSelection.upperBound)
+            ]
+            dirtyUTF16Ranges += ends.filter { $0 != $1 }.compactMap {
+                UTF16Range(lowerBound: min($0, $1), upperBound: max($0, $1))
+            }
+        } else if isLongSelection, let oldSelection {
             dirtyUTF16Ranges.append(oldSelection)
+        }
+
+        // A row that stays finished looks the same with and without a selection in it.
+        let finishedRows = finishedRows(in: oldPlan).intersection(finishedRows(in: newPlan))
+        func canChange(_ span: ConcealedSpan) -> Bool {
+            if staysLong, [oldPlan, newPlan].contains(where: { clip(span.range, to: $0.viewportUTF16Range) != span.range }) {
+                return false
+            }
+            guard !finishedRows.isEmpty, let line = engine.bridge.lineIndex(for: span.range.lowerBound) else {
+                return true
+            }
+            return !finishedRows.contains(line)
         }
 
         if oldPlan.revealedDelimiterSpans != newPlan.revealedDelimiterSpans {
             let oldRevealed = Set(oldPlan.revealedDelimiterSpans)
             let newRevealed = Set(newPlan.revealedDelimiterSpans)
 
-            for span in oldRevealed where !newRevealed.contains(span) {
+            for span in oldRevealed where !newRevealed.contains(span) && canChange(span) {
                 dirtyUTF16Ranges.append(span.ownerNodeRange)
             }
-            for span in newRevealed where !oldRevealed.contains(span) {
+            for span in newRevealed where !oldRevealed.contains(span) && canChange(span) {
                 dirtyUTF16Ranges.append(span.ownerNodeRange)
             }
         }
@@ -1056,6 +1085,10 @@ public final class EditorDocumentState {
             openTableRow: openTableRow,
             chromeMode: chromeMode
         )
+    }
+
+    private func finishedRows(in plan: ConcealmentPlan) -> Set<DocumentLineIndex> {
+        Set(plan.pipeTables.lazy.flatMap(\.rows).filter { !$0.isActive }.map(\.line))
     }
 
     /// A caret opens its row, and so does a match, because the row may hide it. That row stays open while
