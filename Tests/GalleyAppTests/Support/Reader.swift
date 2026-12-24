@@ -22,7 +22,7 @@ final class Reader {
     private var clipView: NSClipView { editor.scrollView.contentView }
 
     init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {
-        _ = NSApplication.shared
+        TestApplication.start()
         let session = FileManager.default.temporaryDirectory.appendingPathComponent("galley-reader-\(UUID().uuidString).json")
         controller = MainWindowController(
             contentRect: NSRect(origin: .zero, size: size),

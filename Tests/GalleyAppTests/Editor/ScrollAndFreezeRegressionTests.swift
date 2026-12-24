@@ -214,17 +214,17 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
 
     /// The empty last line has no paragraph of its own, so its height shows only in the height of the document.
     func testAnOpenFenceGivesTheDocumentTheHeightOfAFreshCopy() {
-        let edited = EditorHarness("Harbour\n\n\n\n## Pier\n\n- Ladder\n")
+        let edited = openEditor("Harbour\n\n\n\n## Pier\n\n- Ladder\n")
         edited.controller.setSelection(NSRange(location: 9, length: 0))
         for _ in 0..<3 {
             edited.type("`")
         }
-        let fresh = EditorHarness(edited.text)
+        let fresh = openEditor(edited.text)
         XCTAssertEqual(edited.fragment(of: "Ladder").layoutFragmentFrame, fresh.fragment(of: "Ladder").layoutFragmentFrame)
     }
 
     func testEveryRowOfATableHasTheSameColumns() {
-        let editor = EditorHarness((1...60).map { part in
+        let editor = openEditor((1...60).map { part in
             """
             Pier \(part)
 
@@ -254,7 +254,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
     }
 
     func testTheCaretClosesTheLineItLeaves() {
-        let editor = EditorHarness((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
+        let editor = openEditor((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
         func marksShown(on needle: String) -> Bool {
             let line = editor.fragment(of: needle).textElement as! NSTextParagraph
             let font = line.attributedString.attribute(.font, at: 5, effectiveRange: nil) as! NSFont

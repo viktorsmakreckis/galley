@@ -13,7 +13,7 @@ You save files explicitly with `Cmd+S`. Each atomic save preserves encoding, UTF
 
 ## Requirements
 
-Galley runs on macOS 14 Sonoma or newer on Apple Silicon (`arm64`). To build from source, you need Swift 6.0 or newer.
+Galley runs on macOS 15 Sequoia or newer on Apple Silicon (`arm64`). To build from source, you need Swift 6.0 or newer.
 
 ## Install
 
