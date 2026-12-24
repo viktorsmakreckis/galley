@@ -3,6 +3,13 @@ import CTreeSitterMarkdown
 import CTreeSitterMarkdownInline
 
 /// Immutable viewport concealment snapshot produced from `DualGrammarEngine` block and inline trees.
+/// The table row that shows its Markdown. Selected text does not open a row.
+public enum OpenTableRow: Sendable, Equatable {
+    case atCaret
+    case at(UTF16CodeUnitOffset)
+    case none
+}
+
 public struct ConcealmentPlan: Sendable, Equatable {
     public let viewportUTF8Range: UTF8ByteRange
     public let viewportUTF16Range: UTF16Range
@@ -61,6 +68,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
         engine: DualGrammarEngine,
         viewport: UTF8ByteRange? = nil,
         selection: UTF16Range? = nil,
+        openTableRow: OpenTableRow = .atCaret,
         chromeMode: EditorChromeMode
     ) -> ConcealmentPlan {
         let mapper = ViewportUTF16Mapper(engine: engine, requestedViewport: viewport)
@@ -91,6 +99,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
             engine: engine,
             mapper: mapper,
             selection: selection,
+            openTableRow: openTableRow,
             chromeMode: chromeMode
         )
         return builder.build()
@@ -100,10 +109,17 @@ public struct ConcealmentPlan: Sendable, Equatable {
         engine: DualGrammarEngine,
         lineRange: ClosedRange<DocumentLineIndex>,
         selection: UTF16Range? = nil,
+        openTableRow: OpenTableRow = .atCaret,
         chromeMode: EditorChromeMode
     ) -> ConcealmentPlan {
         let viewport = Self.resolveViewportRange(engine: engine, lineRange: lineRange)
-        return build(engine: engine, viewport: viewport, selection: selection, chromeMode: chromeMode)
+        return build(
+            engine: engine,
+            viewport: viewport,
+            selection: selection,
+            openTableRow: openTableRow,
+            chromeMode: chromeMode
+        )
     }
 
     /// Returns the atomic skip range that strictly contains `offset`, if any.
@@ -459,6 +475,7 @@ private struct PlanBuilder {
     private let engine: DualGrammarEngine
     private let mapper: ViewportUTF16Mapper
     private let selection: UTF16Range?
+    private let openTableRow: OpenTableRow
     private let chromeMode: EditorChromeMode
     private let fencedChromeStyle: FencedCodeChromeStyle
     private let unfinishedItems: [UnfinishedListItem]
@@ -481,11 +498,13 @@ private struct PlanBuilder {
         engine: DualGrammarEngine,
         mapper: ViewportUTF16Mapper,
         selection: UTF16Range?,
+        openTableRow: OpenTableRow = .atCaret,
         chromeMode: EditorChromeMode
     ) {
         self.engine = engine
         self.mapper = mapper
         self.selection = selection
+        self.openTableRow = openTableRow
         self.chromeMode = chromeMode
         self.fencedChromeStyle = FencedCodeChromeStyle(chromeMode: chromeMode)
         self.unfinishedItems = UnfinishedListItem.all(in: engine, selection: selection)
@@ -1491,7 +1510,7 @@ private struct PlanBuilder {
                             kind: .header,
                             range: rowUTF16,
                             cells: cells,
-                            isActive: isSelectionActive(for: rowUTF16)
+                            isActive: isTableRowOpen(rowUTF16)
                         )
                     )
                 }
@@ -1515,7 +1534,7 @@ private struct PlanBuilder {
                             kind: .delimiter,
                             range: rowUTF16,
                             cells: [],
-                            isActive: isSelectionActive(for: rowUTF16)
+                            isActive: isTableRowOpen(rowUTF16)
                         )
                     )
                 }
@@ -1534,7 +1553,7 @@ private struct PlanBuilder {
                                 kind: .body,
                                 range: rowUTF16,
                                 cells: cells,
-                                isActive: isSelectionActive(for: rowUTF16)
+                                isActive: isTableRowOpen(rowUTF16)
                             )
                         )
                     }
@@ -2779,6 +2798,17 @@ private struct PlanBuilder {
             return
         }
         semanticSpans.append(SemanticSpan(range: utf16, kind: kind))
+    }
+
+    private func isTableRowOpen(_ row: UTF16Range) -> Bool {
+        switch openTableRow {
+        case .atCaret:
+            return selection?.isEmpty == true && isSelectionActive(for: row)
+        case .at(let offset):
+            return row.lowerBound <= offset && offset <= row.upperBound
+        case .none:
+            return false
+        }
     }
 
     @inline(__always)

@@ -48,6 +48,9 @@ public final class EditorDocumentState {
         }
     }
     public private(set) var activeSelection: UTF16Range?
+    private var openTableRow = OpenTableRow.at(.zero)
+    /// Set while the button is down. No row opens or closes then, because that would move the text under the pointer.
+    var isSelectingWithMouse = false
     /// The styles that shortcuts have turned on around the caret.
     var openStyles = OpenStyles()
     public private(set) var viewportLineRange: ClosedRange<DocumentLineIndex>
@@ -111,6 +114,7 @@ public final class EditorDocumentState {
         linkReferences = LinkReferenceDefinitionIndex(engine: engine)
         self.metadata = metadata
         activeSelection = .zero
+        openTableRow = .at(.zero)
         openStyles = OpenStyles()
         viewportLineRange = Self.clampedLineRange(
             lower: 0,
@@ -146,6 +150,7 @@ public final class EditorDocumentState {
             engine: engine,
             viewport: nil,
             selection: activeSelection,
+            openTableRow: openTableRow,
             chromeMode: chromeMode
         )
         cachedFullAccessibilityProjection = fullPlan.strippedProse
@@ -219,10 +224,11 @@ public final class EditorDocumentState {
         rebuildCurrentPlan()
     }
 
-    public func updateSelection(_ selection: UTF16Range?) -> [NSRange] {
+    public func updateSelection(_ selection: UTF16Range?, openingTableRow: Bool = false) -> [NSRange] {
         let clampedSelection = clampSelection(selection)
         openStyles.selectionChanged(to: clampedSelection ?? .zero)
-        if clampedSelection == activeSelection {
+        let newOpenRow = tableRowToOpen(for: clampedSelection, isMatch: openingTableRow)
+        if clampedSelection == activeSelection, newOpenRow == openTableRow {
             return []
         }
 
@@ -230,7 +236,9 @@ public final class EditorDocumentState {
         // The plan moves along with the screen. It has to be back at the old caret to close what that caret opened.
         let isLongSelection = oldSelection.map(isLong) ?? false
         let oldPlan = isLongSelection ? currentPlan : oldSelection.map(plan(covering:)) ?? currentPlan
+        let oldOpenRow = openTableRow
         activeSelection = clampedSelection
+        openTableRow = newOpenRow
         dropWhatWasDerived()
 
         if let sel = clampedSelection,
@@ -320,6 +328,15 @@ public final class EditorDocumentState {
             }
         }
 
+        // With the button down, the caret can already be far from the row that is still open.
+        if case .at(let offset) = oldOpenRow, oldOpenRow != newOpenRow,
+           offset < oldPlan.viewportUTF16Range.lowerBound || oldPlan.viewportUTF16Range.upperBound < offset,
+           let line = engine.bridge.lineIndex(for: offset)
+        {
+            let lines = [line.rawValue, line.rawValue + 1].compactMap(DocumentLineIndex.init(exact:))
+            dirtyUTF16Ranges += lines.compactMap { engine.bridge.lineUTF16Range(for: $0) }
+        }
+
         return coalescedParagraphNSRanges(for: dirtyUTF16Ranges)
     }
 
@@ -375,7 +392,12 @@ public final class EditorDocumentState {
         )
 
         let clampedSelection = clampSelection(newSelection)
+        if case .at(let offset) = openTableRow {
+            let delta = replacement.utf16.count - safeOldRange.length
+            openTableRow = remapRange(UTF16Range(emptyAt: offset), past: safeOldRange, delta: delta).map { .at($0.lowerBound) } ?? .none
+        }
         activeSelection = clampedSelection
+        openTableRow = tableRowToOpen(for: clampedSelection)
         if let sel = clampedSelection,
            let selLine = engine.bridge.lineIndex(for: sel.lowerBound)?.rawValue,
            selLine < viewportLineRange.lowerBound.rawValue || selLine > viewportLineRange.upperBound.rawValue
@@ -833,6 +855,7 @@ public final class EditorDocumentState {
             engine: engine,
             lineRange: lines,
             selection: activeSelection,
+            openTableRow: openTableRow,
             chromeMode: chromeMode
         )
         return plan.pipeTables.first { $0.fullRange == table.fullRange }.map { ($0, plan) }
@@ -1030,8 +1053,30 @@ public final class EditorDocumentState {
             engine: engine,
             lineRange: viewportLineRange,
             selection: activeSelection,
+            openTableRow: openTableRow,
             chromeMode: chromeMode
         )
+    }
+
+    /// A caret opens its row, and so does a match, because the row may hide it. That row stays open while
+    /// some of it is selected.
+    private func tableRowToOpen(for selection: UTF16Range?, isMatch: Bool = false) -> OpenTableRow {
+        guard !isSelectingWithMouse else {
+            return openTableRow
+        }
+        guard let selection else {
+            return .none
+        }
+        if selection.isEmpty || isMatch {
+            return .at(selection.lowerBound)
+        }
+        guard case .at(let offset) = openTableRow,
+              let row = engine.bridge.lineIndex(for: offset).flatMap({ engine.bridge.lineUTF16Range(for: $0) }),
+              selection.lowerBound <= row.upperBound, row.lowerBound <= selection.upperBound
+        else {
+            return .none
+        }
+        return openTableRow
     }
 
     private func clampSelection(_ selection: UTF16Range?) -> UTF16Range? {

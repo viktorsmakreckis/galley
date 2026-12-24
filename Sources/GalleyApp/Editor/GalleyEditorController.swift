@@ -1292,7 +1292,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         isUpdatingSelectionProgrammatically = false
     }
 
-    public func setSelection(_ range: NSRange) {
+    /// Selected text leaves a finished table row as it is. A match opens it, because the row may hide the match.
+    public func setSelection(_ range: NSRange, openingTableRow: Bool = false) {
         let storageLength = textView.galleyTextStorage.length
         let clampedLoc = min(max(0, range.location), storageLength)
         let clampedLen = min(max(0, range.length), storageLength - clampedLoc)
@@ -1305,7 +1306,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
 
         flushPendingPostEditDirtyRanges()
-        applySelectionConcealmentUpdate(clampedRange)
+        applySelectionConcealmentUpdate(clampedRange, openingTableRow: openingTableRow)
     }
 
     /// Leaves the caret alone. Moving it into the task would reveal its raw Markdown.
@@ -2334,11 +2335,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return merged
     }
 
-    private func applySelectionConcealmentUpdate(_ clampedRange: NSRange) {
+    private func applySelectionConcealmentUpdate(_ clampedRange: NSRange, openingTableRow: Bool = false) {
         find.selectionDidChange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
         let utf16Selection = UTF16Range(nsRange: clampedRange)
-        let dirtyRanges = documentState.updateSelection(utf16Selection)
+        let dirtyRanges = documentState.updateSelection(utf16Selection, openingTableRow: openingTableRow)
         guard !dirtyRanges.isEmpty else {
             return
         }
