@@ -236,6 +236,30 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         return room - (line.typographicBounds.height - line.glyphOrigin.y)
     }
 
+    static let leastRawRowPadding: CGFloat = 4
+
+    /// The room above and below the Markdown of the table row with the caret in it. The row stays as tall as it was,
+    /// so that the text below stays where it is. TextKit asks for the margins before it lays out the lines, so they
+    /// are counted here.
+    private lazy var rawRowPadding: CGFloat = {
+        guard case .pipeTable(let row) = decoration.blockSurface,
+              let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
+              let style = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        else {
+            return Self.leastRawRowPadding
+        }
+        let typesetter = CTTypesetterCreateWithAttributedString(text)
+        let width = Double(decoration.containerWidth - style.headIndent + style.tailIndent)
+        let end = text.length - (text.string.hasSuffix("\n") ? 1 : 0)
+        var start = 0
+        var lines: CGFloat = 0
+        while start < end {
+            start += max(1, CTTypesetterSuggestLineBreak(typesetter, start, width))
+            lines += 1
+        }
+        return max(Self.leastRawRowPadding, (row.rowHeight - lines * style.minimumLineHeight) / 2)
+    }()
+
     public override var topMargin: CGFloat {
         switch decoration.blockSurface {
         case .fencedCode(let chrome):
@@ -247,7 +271,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
         case .pipeTable(let row):
             let outerTop = row.isTopOfCard ? decoration.theme.tableOuterVerticalMargin : 0
-            return row.isActive ? outerTop + 4 : outerTop
+            return row.isActive ? outerTop + rawRowPadding : outerTop
         case .frontmatter(let position, _):
             switch position {
             case .single, .first:
@@ -272,7 +296,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         case .pipeTable(let row):
             let outerBottom = row.isBottomOfCard ? decoration.theme.tableOuterVerticalMargin : 0
             if row.isActive {
-                return outerBottom + 4
+                return outerBottom + rawRowPadding
             }
             guard row.kind != .delimiter else {
                 return outerBottom
@@ -1162,6 +1186,11 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
     /// Where the letters of the first line stand on the page.
     func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive, row.kind != .delimiter {
+            // Core Text starts the first line of a cell at a whole point.
+            let font = row.kind == .header ? decoration.theme.tableHeaderFont : decoration.theme.tableBodyFont
+            return pipeTableCardRect(for: row, at: origin).minY + row.textInset(in: decoration.theme) + ceil(font.ascender)
+        }
         if let firstLine = textLineFragments.first {
             return origin.y + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y - textRise
         }

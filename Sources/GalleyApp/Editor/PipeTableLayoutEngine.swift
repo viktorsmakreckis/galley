@@ -52,6 +52,7 @@ public struct PipeTableRowRenderModel: @unchecked Sendable, Equatable {
     public let tableWidth: CGFloat
     public let blockquoteOffset: CGFloat
     public let columnWidths: [CGFloat]
+    /// How tall the finished row is, also while the caret is in it.
     public let rowHeight: CGFloat
     public let collapsedFirstLineHeight: CGFloat
     public let cells: [PipeTableCellRenderModel]
@@ -90,6 +91,14 @@ public struct PipeTableRowRenderModel: @unchecked Sendable, Equatable {
         self.isTopOfCard = position == .single || position == .first
         self.isBottomOfCard = position == .single || position == .last
         self.hasRenderedRowAbove = hasRenderedRowAbove
+    }
+
+    /// From the top of a finished row to its text. The lines at the top and at the bottom of a row are part of its
+    /// height, and not every row has both, so the text moves to the middle between those that are there.
+    func textInset(in theme: GalleyEditorTheme) -> CGFloat {
+        let padding = kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+        let hasLineAbove = isTopOfCard || hasRenderedRowAbove
+        return padding - (hasLineAbove ? 0 : 0.5) - (isBottomOfCard ? 0.5 : 0)
     }
 }
 
@@ -242,8 +251,8 @@ public enum PipeTableLayoutEngine {
                     tableWidth: tableWidth,
                     blockquoteOffset: blockquoteOffset,
                     columnWidths: columnWidths,
-                    rowHeight: row.isActive ? 0 : 1.0,
-                    collapsedFirstLineHeight: row.isActive ? 0 : 1.0,
+                    rowHeight: 1.0,
+                    collapsedFirstLineHeight: 1.0,
                     cells: [],
                     sourceRowRange: row.range,
                     hasRenderedRowAbove: false
@@ -281,11 +290,9 @@ public enum PipeTableLayoutEngine {
                     )
                 }
 
-                let rowHeight: CGFloat = row.isActive ? 0 : ceil(maxCellHeight + 2 * padY)
+                let rowHeight = ceil(maxCellHeight + 2 * padY)
                 let font = isHeader ? theme.tableHeaderFont : theme.tableBodyFont
-                let collapsedFirstLineHeight: CGFloat = row.isActive
-                    ? 0
-                    : min(rowHeight, max(1.0, ceil(padY + font.ascender)))
+                let collapsedFirstLineHeight = min(rowHeight, max(1.0, ceil(padY + font.ascender)))
                 let hasRenderedRowAbove = !isHeader && (bodyIndex > 0 || delimiterRowIsActive || delimiterLine == nil)
 
                 rowsByLine[row.line] = PipeTableRowRenderModel(
@@ -558,16 +565,16 @@ public enum PipeTableLayoutEngine {
         theme: GalleyEditorTheme
     ) -> [(cell: PipeTableCellRenderModel, rect: CGRect, textRect: CGRect)] {
         let padX = theme.tableCellHorizontalPadding
-        let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+        let insetY = row.textInset(in: theme)
         var colX = cardRect.minX
         return zip(row.cells, row.columnWidths).map { cell, colWidth in
             defer { colX += colWidth }
             let rect = CGRect(x: colX, y: cardRect.minY, width: colWidth, height: cardRect.height)
             let textRect = CGRect(
                 x: rect.minX + padX,
-                y: rect.minY + padY,
+                y: rect.minY + insetY,
                 width: max(1, rect.width - 2 * padX),
-                height: max(1, rect.height - 2 * padY)
+                height: max(1, rect.height - 2 * insetY)
             )
             return (cell, rect, textRect)
         }
@@ -623,13 +630,13 @@ public enum PipeTableLayoutEngine {
         }
 
         let padX = theme.tableCellHorizontalPadding
-        let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
+        let insetY = row.textInset(in: theme)
         let colWidth = row.columnWidths[colIndex]
         let textRect = CGRect(
             x: cardRect.minX + colStartX + padX,
-            y: cardRect.minY + padY,
+            y: cardRect.minY + insetY,
             width: max(1, colWidth - 2 * padX),
-            height: max(1, cardRect.height - 2 * padY)
+            height: max(1, cardRect.height - 2 * insetY)
         )
         let (lines, origins, frameHeight) = layOutText(cell.displayAttributedString, of: cell, in: textRect)
         guard !lines.isEmpty else {
