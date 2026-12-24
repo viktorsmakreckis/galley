@@ -61,7 +61,7 @@ public enum WorkspaceScrollRestorer {
             return clipView.bounds.origin.y
         }
 
-        let effectiveTargetY = safeTargetY
+        let effectiveTargetY = min(safeTargetY, textView.lowestPageTop)
 
         for _ in 0..<maxStabilizationPasses {
             let viewportHeight = max(clipView.bounds.height, 100)

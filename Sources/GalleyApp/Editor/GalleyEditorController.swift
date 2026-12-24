@@ -1264,7 +1264,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.setSelectedRange(clampedSelection)
         isUpdatingSelectionProgrammatically = false
 
-        restoreScrollY(savedScrollY)
+        restoreScrollY(min(savedScrollY, textView.lowestPageTop))
         textView.setNeedsDisplay(textView.visibleRect)
     }
 

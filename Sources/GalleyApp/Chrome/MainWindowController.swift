@@ -2246,6 +2246,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     private func restoreExactScrollYIfNeeded(_ savedScrollY: CGFloat) {
+        let savedScrollY = min(savedScrollY, editorController.textView.lowestPageTop)
         let clipView = editorController.scrollView.contentView
         guard abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 else {
             return

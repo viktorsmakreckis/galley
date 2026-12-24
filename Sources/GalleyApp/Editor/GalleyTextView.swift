@@ -467,7 +467,38 @@ public final class GalleyTextView: NSTextView {
         guard staysLaidOut, !inLiveResize else {
             return
         }
+        let hasChanged = galleyTextLayoutManager.hasChanged
         galleyTextLayoutManager.layOutEverything()
+        if hasChanged {
+            endWithTheText()
+        }
+    }
+
+    /// When the text gets shorter, for example in a wider window, the page can stand below its new end. TextKit would
+    /// then move the last lines down to the page and leave a hole above them.
+    private func endWithTheText() {
+        guard let scrollView = enclosingScrollView else {
+            return
+        }
+        let height = max(heightOfText, scrollView.contentSize.height)
+        if visibleRect.maxY > height {
+            setFrameSize(NSSize(width: frame.width, height: height))
+        }
+    }
+
+    /// AppKit rounds up too, but only to a pixel.
+    private var heightOfText: CGFloat {
+        (galleyTextLayoutManager.usageBoundsForTextContainer.maxY + textContainerInset.height * 2).rounded(.up)
+    }
+
+    /// The lowest offset with a full page of text. An offset from before a change can be lower, and nothing is there.
+    /// In a document that is not laid out in full, nobody knows the end of the text.
+    var lowestPageTop: CGFloat {
+        layOutShortDocument()
+        guard staysLaidOut, !inLiveResize, let scrollView = enclosingScrollView else {
+            return .greatestFiniteMagnitude
+        }
+        return max(0, heightOfText - scrollView.contentView.bounds.height)
     }
 
     public override func layout() {
