@@ -14,9 +14,10 @@ usage() {
     cat <<'EOF'
 Usage: scripts/verify-oracles.sh [options]
 
-Build Release Galley.app, execute the six v1.0 and six v1.1 acceptance oracles,
-run TSan and ASan gates, capture final review screenshots in Light and Dark, and
-emit an auditable JSON report at .build/oracle-report.json.
+Build Release Galley.app, execute the six v1.0 and six v1.1 acceptance oracles
+and those of v1.2 that hold by now, run TSan and ASan gates, capture final review
+screenshots in Light and Dark, and emit an auditable JSON report at
+.build/oracle-report.json.
 
 Options:
   --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation.
@@ -258,7 +259,40 @@ cat > "$V11_CLAUSES" <<'EOF'
 6 | No TSan race and no ASan error | full:step:sanitizer_tsan; full:step:sanitizer_asan
 6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
 EOF
-V11_TESTS="$(grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$V11_CLAUSES" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -)"
+
+# The sentences of docs/v1.2/SPEC.md section 3 that hold since v1.1.1, in the same form. Each release adds its own.
+V12_CLAUSES="$RUN_TMP_DIR/v12-clauses.txt"
+cat > "$V12_CLAUSES" <<'EOF'
+1 | Scrolling with the wheel shows every line of the three real documents once and in order | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheFirstSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheSecondSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheReadme
+1 | The same in documents that are too long to be laid out in full | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheIDE; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheWriter; ScrollAndFreezeRegressionTests/testWheelKeepsUpInADocumentOfManyShortLines
+1 | No screen is blank | ScrollAndFreezeRegressionTests/testTheTopOfALongDocumentIsNeverBlank; ScrollAndFreezeRegressionTests/testAJumpAboveTheFirstLineIsNeverBlank; ScrollAndFreezeRegressionTests/testTheEndOfALongDocumentIsNeverBlank
+7 | A 64 KB paragraph that is slow to parse never blocks the app for a second | V11OraclesTests/testA64KBParagraphThatIsSlowToParseNeverBlocksTheApp
+7 | It opens as plain text, takes keys and copies | EditorTests/testAParagraphThatIsTooSlowToParseOpensAsPlainTextAndTakesKeys; SyntaxTests/testAParagraphThatIsTooSlowToParseStaysPlainAndIsNotTriedAgain; ClipboardTests/testAParagraphThatIsTooSlowToParseIsCopiedAsPlainText
+7 | A named pipe is refused at once, and the open document stays | FileSystemTests/testANamedPipeIsRefusedWithoutWaitingForAWriter; FileSystemTests/testTheEditorRefusesANamedPipeAndKeepsItsText
+7 | The six recorded editing sessions that froze Galley end in time | ScrollAndFreezeRegressionTests/testRecordedSessionsNeverFreeze
+7 | So do 300 random ones | full:step:v12_random_sessions; full:ScrollAndFreezeRegressionTests/testRandomSessionsNeverFreeze
+8 | All of this runs on macos-15 and macos-26 before the tag, and once on a Mac with the newest macOS | manual: the release workflow waits for CI on both, and a full run of this script is the one on the Mac
+EOF
+
+named_tests() {
+    grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$1" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -
+}
+
+# In five parts at once, because one after another they take ten minutes.
+run_random_sessions() {
+    local bundle start pid rc=0
+    local pids=()
+    bundle="$(swift build -c release --show-bin-path)/GalleyAppTests.xctest" || return 1
+    for start in 0 60 120 180 240; do
+        "$SCRIPT_DIR/run-with-watchdog.sh" --silence 600 -- env GALLEY_SESSIONS="$start..<$((start + 60))" \
+            xcrun xctest -XCTest GalleyAppTests.ScrollAndFreezeRegressionTests/testRandomSessionsNeverFreeze "$bundle" &
+        pids+=($!)
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" || rc=1
+    done
+    return "$rc"
+}
 
 run_step "preflight_corpus" python3 "$REPO_ROOT/scripts/generate-corpus.py"
 run_step "preflight_build_release_app" "$REPO_ROOT/scripts/build-app.sh" release
@@ -280,7 +314,8 @@ fi
 run_step "oracle3_showcase_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle3_unicode_probe" "$APP_BIN" --open .build/test-corpus/markdown/hostile_unicode.md --live-probe --smoke-exit
 sleep 1
-ORACLE3_FILTER="EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping"
+# Opening a long document lays out only what is near the screen, and the wheel shows every line once, in order.
+ORACLE3_FILTER="EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping|ScrollAndFreezeRegressionTests/testWheel"
 if [[ "$MODE" == "full" ]]; then
     ORACLE3_FILTER+="|DocumentSearchPerfTests"
 fi
@@ -301,9 +336,11 @@ run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTest
 APPEARANCE_DIR="$SCREENSHOTS_DIR/appearance"
 rm -rf "$APPEARANCE_DIR"
 run_step "v11_appearance_probe" "$APP_BIN" --appearance-live-probe --appearance-screenshots "$APPEARANCE_DIR" --smoke-exit
-run_step "v11_tests" swift test -c release --filter "$V11_TESTS"
+run_step "v11_tests" swift test -c release --filter "$(named_tests "$V11_CLAUSES")"
+run_step "v12_tests" swift test -c release --filter "$(named_tests "$V12_CLAUSES")"
 
 if [[ "$MODE" == "full" ]]; then
+    run_step "v12_random_sessions" run_random_sessions
     run_step "xctrace_audit" "$REPO_ROOT/scripts/xctrace-audit.sh" \
         --trials "$TRIALS" \
         --output-json "$XCTRACE_JSON" \
@@ -345,7 +382,8 @@ python3 - \
     "$SHOT_MONO" \
     "$SHOT_OUTLINE" \
     "$APPEARANCE_DIR" \
-    "$V11_CLAUSES" <<'PY'
+    "$V11_CLAUSES" \
+    "$V12_CLAUSES" <<'PY'
 import datetime
 import glob
 import json
@@ -367,7 +405,8 @@ for surface in ("technical-ide", "monospace-writer"):
     for look in ("light", "dark"):
         name = f"{surface}-{look}"
         shot_paths[name.replace("-", "_")] = os.path.join(sys.argv[9], f"{name}.png")
-clauses_path = sys.argv[10]
+v11_clauses_path = sys.argv[10]
+v12_clauses_path = sys.argv[11]
 
 def load_step(step_id):
     rc_path = os.path.join(results_dir, f"{step_id}.rc")
@@ -450,6 +489,8 @@ steps = {
     for name in [
         "v11_appearance_probe",
         "v11_tests",
+        "v12_tests",
+        "v12_random_sessions",
         "preflight_corpus",
         "preflight_build_release_app",
         "preflight_codesign",
@@ -708,30 +749,35 @@ for step in steps.values():
     for m in re.finditer(r"Test Case '-\[\w+\.(\w+) (\w+)\]' (passed|failed|skipped)", step["log"]):
         test_results.setdefault(f"{m.group(1)}/{m.group(2)}", set()).add(m.group(3))
 
-def check_v11(check):
+def check_clause(check):
     if check.startswith("full:"):
-        return check_v11(check[len("full:"):]) if mode == "full" else "skipped_headless_ci"
+        return check_clause(check[len("full:"):]) if mode == "full" else "skipped_headless_ci"
     if check == "v1.0":
         return "PASS" if all([o1_pass, o2_pass, o3_pass, o4_pass, o5_pass, o6_pass]) else "FAIL"
     if check.startswith("step:"):
         return "PASS" if steps[check[len("step:"):]]["exit_code"] == 0 else "FAIL"
     return "PASS" if test_results.get(check) == {"passed"} else "FAIL"
 
-v11_clauses = []
-with open(clauses_path, "r", encoding="utf-8") as f:
-    for line in f:
-        oracle, sentence, checks = (part.strip() for part in line.split(" | "))
-        clause = {"oracle": int(oracle), "sentence": sentence}
-        if checks.startswith("manual:"):
-            clause["status"] = "not_automated"
-            clause["reason"] = checks[len("manual:"):].strip()
-        else:
-            clause["checks"] = {check: check_v11(check) for check in checks.split("; ")}
-            results = set(clause["checks"].values())
-            clause["status"] = "FAIL" if "FAIL" in results else "PASS" if "PASS" in results else "skipped_headless_ci"
-        v11_clauses.append(clause)
-v11_failures = [c for c in v11_clauses if c["status"] == "FAIL"]
-v11_pass = not v11_failures and steps["v11_tests"]["exit_code"] == 0
+def read_clauses(path):
+    clauses = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            oracle, sentence, checks = (part.strip() for part in line.split(" | "))
+            clause = {"oracle": int(oracle), "sentence": sentence}
+            if checks.startswith("manual:"):
+                clause["status"] = "not_automated"
+                clause["reason"] = checks[len("manual:"):].strip()
+            else:
+                clause["checks"] = {check: check_clause(check) for check in checks.split("; ")}
+                results = set(clause["checks"].values())
+                clause["status"] = "FAIL" if "FAIL" in results else "PASS" if "PASS" in results else "skipped_headless_ci"
+            clauses.append(clause)
+    return clauses
+
+v11_clauses = read_clauses(v11_clauses_path)
+v12_clauses = read_clauses(v12_clauses_path)
+v11_pass = all(c["status"] != "FAIL" for c in v11_clauses) and steps["v11_tests"]["exit_code"] == 0
+v12_pass = all(c["status"] != "FAIL" for c in v12_clauses) and steps["v12_tests"]["exit_code"] == 0
 
 screenshots = {k: check_png(p) for k, p in shot_paths.items()}
 screenshots_ok = (
@@ -750,6 +796,7 @@ overall_pass = (
     and o5_pass
     and o6_pass
     and v11_pass
+    and v12_pass
     and freeze_pass
     and screenshots_ok
 )
@@ -817,6 +864,10 @@ report = {
         "sentences": v11_clauses,
         "appearance_live_probe": parse_kv_line(steps["v11_appearance_probe"]["log"], "appearance_live_probe_summary"),
     },
+    "v1_2_oracles": {
+        "status": "PASS" if v12_pass else "FAIL",
+        "sentences": v12_clauses,
+    },
     "freezes": {
         "status": "PASS" if freeze_pass else "FAIL",
         "limit_ms": FREEZE_LIMIT_MS,
@@ -849,11 +900,13 @@ print(f"overall_status: {report['overall_status']}")
 print(f"preflight:      {report['preflight']['status']}")
 for key, val in report["oracles"].items():
     print(f"{key}: {val['status']}")
-for number in range(1, 7):
-    statuses = [c["status"] for c in v11_clauses if c["oracle"] == number]
-    print(f"v1.1 oracle {number}: {'FAIL' if 'FAIL' in statuses else 'PASS'} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
-for clause in v11_failures:
-    print(f"  FAIL {clause['sentence']}: {', '.join(k for k, v in clause['checks'].items() if v == 'FAIL')}")
+for version, clauses in (("v1.1", v11_clauses), ("v1.2", v12_clauses)):
+    for number in sorted({c["oracle"] for c in clauses}):
+        statuses = [c["status"] for c in clauses if c["oracle"] == number]
+        print(f"{version} oracle {number}: {'FAIL' if 'FAIL' in statuses else 'PASS'} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
+    for clause in clauses:
+        if clause["status"] == "FAIL":
+            print(f"  FAIL {clause['sentence']}: {', '.join(k for k, v in clause['checks'].items() if v == 'FAIL')}")
 print(f"freezes:        {report['freezes']['status']} (limit {FREEZE_LIMIT_MS:.0f} ms) {freeze_benches}")
 print(f"screenshots:    {report['screenshots']['status']}")
 print(f"report_path:    {os.path.abspath(report_path)}")
