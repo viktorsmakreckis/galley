@@ -149,8 +149,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private var isUpdatingSelectionProgrammatically = false
     private var isKeepingTextInPlace = false
-    /// The place that was last given back, and where its line came to stand. Near the end of the text that can be lower.
-    private var restored: (position: ReadingPosition, y: CGFloat)?
+    /// The place that was last given back, where its line came to stand (lower, near the end of the text), and the scroll
+    /// offset for that.
+    private var restored: (position: ReadingPosition, y: CGFloat, offset: CGFloat)?
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -1387,7 +1388,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Stays the same until the reader scrolls or edits, so that a change and its reverse give back the same page.
     var readingPosition: ReadingPosition? {
-        if let restored, let y = y(ofLineWith: restored.position.character), abs(y - restored.y) < 0.5 {
+        guard let restored else {
+            return firstLineOnPage
+        }
+        // TextKit can change its guess of the height above the page at any time. Without a scroll, the page then shows
+        // other text, and the reader has not left the line.
+        if abs(scrollView.contentView.bounds.minY - restored.offset) < 0.5 {
+            return restored.position
+        }
+        if let y = y(ofLineWith: restored.position.character), abs(y - restored.y) < 0.5 {
             return restored.position
         }
         return firstLineOnPage
@@ -1424,7 +1433,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         scroll {
             y(ofLineWith: position.character).map { scrollView.contentView.bounds.minY + $0 - position.y }
         }
-        restored = y(ofLineWith: position.character).map { (position, $0) }
+        restored = y(ofLineWith: position.character).map { (position, $0, scrollView.contentView.bounds.minY) }
     }
 
     /// How far the line of `position` has moved on screen. Infinite when there is no such line.

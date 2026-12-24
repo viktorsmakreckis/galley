@@ -646,7 +646,9 @@ public final class WorkspaceCoordinator {
         case .warm(let stack):
             _ = warmCache.touch(id)
             activeWorkspaceId = id
-            mountAndLayout(target, stack)
+            stack.editorController.keepingTextInPlace {
+                mountAndLayout(target, stack)
+            }
             stack.lineNumberGutterView.needsDisplay = true
 
             let metrics = WorkspaceSwitchMetrics(

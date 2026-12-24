@@ -69,8 +69,16 @@ private extension Reader {
         turnWheel(by: 0)
     }
 
+    /// Screen readers ask where characters stand. TextKit then measures the text around them, and with that its guess
+    /// of the height above the page changes, without a scroll.
+    func answerAScreenReader(around character: Int) {
+        for near in max(0, character - 400)..<min(character + 60, textView.galleyTextStorage.length) {
+            _ = textView.accessibilityFrame(for: NSRange(location: near, length: 1))
+        }
+    }
+
     func setWidth(_ width: CGFloat) {
-        window.setContentSize(NSSize(width: width, height: window.contentLayoutRect.height))
+        window.setContentSize(NSSize(width: width, height: window.contentView!.frame.height))
         finishEvent()
     }
 }
@@ -323,6 +331,26 @@ final class ReadingPositionTests: XCTestCase {
     }
 
     // MARK: - Workspaces
+
+    func testALoadedWorkspaceComesBackAtTheSameLine() throws {
+        let other = try write("# Other\n", as: "other.md")
+        try forEachPlace(of: documents(), shares: [0, 0.13, 0.42, 0.71]) { reader, place in
+            let before = reader.topLine
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            for round in 0...3 {
+                if round > 0 {
+                    reader.setWidth(900)
+                    reader.setWidth(1_280)
+                    reader.answerAScreenReader(around: before?.start ?? 0)
+                }
+                try reader.controller.openStandaloneFile(at: other)
+                XCTAssertFalse(workspace.isDehydrated)
+                _ = try reader.controller.selectWorkspace(id: workspace.id)
+                reader.finishEvent()
+                assertStays(before, in: reader, "\(place), round \(round)")
+            }
+        }
+    }
 
     func testAnUnloadedWorkspaceComesBackAtTheSameLine() throws {
         let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
