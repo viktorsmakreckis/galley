@@ -343,6 +343,22 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         }
     }
 
+    /// Every step after Replace All took half a second in 50,000 lines, because the plan of the page covered all of them.
+    func testChangingAllTextKeepsThePlanToThePage() {
+        let text = (1...5_000).map { "Rope **number** \($0)" }.joined(separator: "\n") + "\n"
+        let editor = openEditor(text)
+        let all = NSRange(location: 0, length: (text as NSString).length)
+        func plannedLines() -> Int {
+            let lines = editor.controller.documentState.viewportLineRange
+            return lines.upperBound.rawValue - lines.lowerBound.rawValue + 1
+        }
+
+        editor.textView.insertText(text.replacingOccurrences(of: "Rope", with: "Sail"), replacementRange: all)
+        XCTAssertLessThan(plannedLines(), 500, "after replacing all text")
+        editor.undo()
+        XCTAssertLessThan(plannedLines(), 500, "after Undo")
+    }
+
     func testTheCaretClosesTheLineItLeaves() {
         let editor = openEditor((1...300).map { "Rope **number** \($0)\n" }.joined(separator: "\n"))
         func marksShown(on needle: String) -> Bool {

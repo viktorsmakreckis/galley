@@ -179,6 +179,17 @@ public final class EditorDocumentState {
         return currentPlan
     }
 
+    /// Replace All, or a paste over everything, changes all text at once. A plan of 50,000 lines takes half a second,
+    /// and so does every step that follows while the plan stays that long.
+    private func isLong(_ range: UTF16Range) -> Bool {
+        guard let first = engine.bridge.lineIndex(for: range.lowerBound)?.rawValue,
+              let last = engine.bridge.lineIndex(for: range.upperBound)?.rawValue
+        else {
+            return false
+        }
+        return last - first > 2 * Self.recenterOverscanLines
+    }
+
     public func updateViewportLines(_ visibleRange: ClosedRange<DocumentLineIndex>) {
         let lineCount = engine.bridge.lineCount
         let maxLine = max(0, lineCount - 1)
@@ -217,7 +228,8 @@ public final class EditorDocumentState {
 
         let oldSelection = activeSelection
         // The plan moves along with the screen. It has to be back at the old caret to close what that caret opened.
-        let oldPlan = oldSelection.map(plan(covering:)) ?? currentPlan
+        let isLongSelection = oldSelection.map(isLong) ?? false
+        let oldPlan = isLongSelection ? currentPlan : oldSelection.map(plan(covering:)) ?? currentPlan
         activeSelection = clampedSelection
         dropWhatWasDerived()
 
@@ -237,6 +249,9 @@ public final class EditorDocumentState {
         let newPlan = currentPlan
 
         var dirtyUTF16Ranges: [UTF16Range] = []
+        if isLongSelection, let oldSelection {
+            dirtyUTF16Ranges.append(oldSelection)
+        }
 
         if oldPlan.revealedDelimiterSpans != newPlan.revealedDelimiterSpans {
             let oldRevealed = Set(oldPlan.revealedDelimiterSpans)
@@ -329,7 +344,7 @@ public final class EditorDocumentState {
         {
             leftByCaret = updateSelection(UTF16Range(emptyAt: safeLower))
         }
-        let oldPlan = plan(covering: safeOldRange)
+        let oldPlan = isLong(safeOldRange) ? currentPlan : plan(covering: safeOldRange)
         openStyles.textChanged(in: safeOldRange, to: replacement)
         let shapedByOldCaret = engine.textShapedByCaret(at: activeSelection)
 
