@@ -360,6 +360,9 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
             refreshRow(previousActive)
             refreshRow(model.activeSymbolIndex)
         }
+        if previousActive != model.activeSymbolIndex {
+            showRow(model.activeSymbolIndex)
+        }
         needsLayout = true
     }
 
@@ -394,6 +397,7 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
             lineEndingDisplay: model.lineEndingDisplay
         )
         applySelectionIndex(clamped)
+        showRow(clamped)
         refreshRow(previousActive)
         refreshRow(clamped)
     }
@@ -518,6 +522,13 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
             outlineTableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         } else {
             outlineTableView.deselectAll(nil)
+        }
+    }
+
+    /// Only for another row than before. Otherwise typing would undo the reader's own scrolling in the outline.
+    private func showRow(_ index: Int?) {
+        if let index {
+            outlineTableView.scrollRowToVisible(index)
         }
     }
 

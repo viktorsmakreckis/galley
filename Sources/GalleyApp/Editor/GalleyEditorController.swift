@@ -168,6 +168,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             }
         }
     }
+    /// Called after the page has moved.
+    var onDidScroll: (() -> Void)?
+    private enum Movable { case caret, page }
+    /// What a person moved last. The outline marks the section of that.
+    private var lastMoved = Movable.caret
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -290,7 +295,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let scrollTokens = [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification].map { name in
             center.addObserver(forName: name, object: scroll, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.stopJump()
+                    self?.handleScrollByHand(hasMoved: name == NSScrollView.didLiveScrollNotification)
                 }
             }
         }
@@ -850,6 +855,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         stopJump()
         restored = nil
+        lastMoved = .caret
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         layoutVisibleViewport()
@@ -1588,6 +1594,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let page = scrollView.contentView.bounds
         let isAtEnd = page.maxY > heightOfText - 1
         scroll { isAtEnd ? .infinity : heightOfText - page.height }
+        reportScroll()
     }
 
     private func y(ofLineWith character: Int) -> CGFloat? {
@@ -1646,6 +1653,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         scrollView.tile()
         isKeepingTextInPlace = false
         restore(position)
+        if syncPhase == .idle {
+            reportScroll()
+        }
         CATransaction.commit()
     }
 
@@ -1670,6 +1680,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     func jump(to range: NSRange, placing placement: JumpPlacement) {
         let isOnTheWay = isJumping
         stopJump()
+        lastMoved = .caret
         guard isOnTheWay || !isInPlace(range, for: placement), let target = scrollY(for: range, placing: placement) else {
             return
         }
@@ -1739,6 +1750,64 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             case .center, .onPage: line.midY - scrollView.contentView.bounds.height / 2
             }
             return nearestReachable(y)
+        }
+    }
+
+    // MARK: - The section a person is in
+
+    /// How far below the top edge of the page a heading may stand and still be the one that is read.
+    private static let headingReach: CGFloat = 48
+
+    /// The section that the outline marks starts on this line or above it. `nil` as long as the page has no layout.
+    var markedLine: DocumentLineIndex? {
+        let offset = lastMoved == .caret ? textView.selectedRange().location : lineStart(atPageY: Self.headingReach)
+        return offset.flatMap { UTF16CodeUnitOffset(exact: $0) }.flatMap { documentState.engine.bridge.lineIndex(for: $0) }
+    }
+
+    /// Only reads what is laid out. To ask TextKit for the text at a point would lay out more, and that can move the page.
+    private func lineStart(atPageY y: CGFloat) -> Int? {
+        let layoutManager = textView.galleyTextLayoutManager
+        guard let page = layoutManager.textViewportLayoutController.viewportRange else {
+            return nil
+        }
+        let containerY = scrollView.contentView.bounds.minY + y - textView.textContainerOrigin.y
+        var found: NSTextLayoutFragment?
+        layoutManager.enumerateTextLayoutFragments(from: page.location, options: []) { fragment in
+            guard fragment.layoutFragmentFrame.minY <= containerY,
+                  fragment.rangeInElement.location.compare(page.endLocation) != .orderedDescending
+            else {
+                return false
+            }
+            found = fragment
+            return true
+        }
+        guard let found else {
+            return nil
+        }
+        let isEndOfText = found.rangeInElement.endLocation.compare(layoutManager.documentRange.endLocation) != .orderedAscending
+        guard containerY < found.layoutFragmentFrame.maxY || isEndOfText else {
+            return nil
+        }
+        let storage = textView.galleyContentStorage
+        return storage.offset(from: storage.documentRange.location, to: found.rangeInElement.location)
+    }
+
+    /// Lays nothing out, because that can move the text on the page.
+    private var isCaretOnPage: Bool {
+        guard let caret = makeTextRange(for: NSRange(location: textView.selectedRange().location, length: 0)),
+              let paragraph = textView.galleyTextLayoutManager.textLayoutFragment(for: caret.location)
+        else {
+            return false
+        }
+        let page = scrollView.contentView.bounds.offsetBy(dx: 0, dy: -textView.textContainerOrigin.y)
+        return paragraph.layoutFragmentFrame.minY < page.maxY && page.minY < paragraph.layoutFragmentFrame.maxY
+    }
+
+    private func handleScrollByHand(hasMoved: Bool) {
+        stopJump()
+        if hasMoved, scrollLimit > 0 {
+            lastMoved = .page
+            reportScroll()
         }
     }
 
@@ -1950,6 +2019,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {
+        if !isKeepingTextInPlace {
+            lastMoved = .caret
+        }
         guard !isUpdatingSelectionProgrammatically else {
             return
         }
@@ -2307,6 +2379,26 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private func handleViewportBoundsDidChange() {
         forgetPlaceIfTheReaderScrolled()
         syncViewportLineRangeFromLayout()
+        guard syncPhase == .idle, !isJumping, !isKeepingTextInPlace else {
+            return
+        }
+        // Page Down, for example.
+        if !isCaretOnPage {
+            lastMoved = .page
+        }
+        reportScroll()
+    }
+
+    private func reportScroll() {
+        onDidScroll?()
+        // After a long way, the new page has no layout yet. Only AppKit's own pass may make it. An extra one here moves the
+        // text when the lines above the page turn out taller than TextKit guessed.
+        if markedLine == nil {
+            DispatchQueue.main.async { [weak self] in
+                self?.textView.layoutSubtreeIfNeeded()
+                self?.onDidScroll?()
+            }
+        }
     }
 
     /// Runs at each scroll, and not when somebody asks for the place: at the top and at the end of the text, a reader

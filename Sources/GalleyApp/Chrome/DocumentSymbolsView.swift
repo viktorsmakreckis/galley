@@ -324,9 +324,13 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
         self.symbols = symbols
 
         if symbolsChanged {
+            let previous = activeSymbolIndex
             self.activeSymbolIndex = clampedActive
             symbolsTableView.reloadData()
             applySelectionIndex(clampedActive)
+            if clampedActive != previous {
+                showRow(clampedActive)
+            }
             updateEmptyState()
         } else {
             updateActiveSymbol(index: clampedActive)
@@ -346,6 +350,7 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
         let previous = activeSymbolIndex
         activeSymbolIndex = clamped
         applySelectionIndex(clamped)
+        showRow(clamped)
         refreshRow(previous)
         refreshRow(clamped)
     }
@@ -443,6 +448,13 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
             symbolsTableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         } else {
             symbolsTableView.deselectAll(nil)
+        }
+    }
+
+    /// Only for another row than before. Otherwise typing would undo the reader's own scrolling in the outline.
+    private func showRow(_ index: Int?) {
+        if let index {
+            symbolsTableView.scrollRowToVisible(index)
         }
     }
 

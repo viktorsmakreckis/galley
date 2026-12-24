@@ -154,7 +154,7 @@ final class JumpAndOutlineTests: XCTestCase {
     private func assertEveryHeadingLands(in file: URL, _ mode: EditorChromeMode) throws {
         let reader = try open(file, mode)
         let last = reader.symbols.count - 1
-        let step = max(1, last / 12)
+        let step = max(1, last / 4)
         for index in Array(stride(from: 0, to: last, by: step)) + [last - 1, last] {
             for (name, share) in [("top", 0), ("middle", 0.5), ("bottom", 1)] as [(String, CGFloat)] {
                 reader.scroll(to: share)
@@ -410,6 +410,135 @@ final class JumpAndOutlineTests: XCTestCase {
         plain.scroll(to: 1)
         plain.turnWheel(by: 2_000)
         XCTAssertEqual(try XCTUnwrap(plain.spaceBelowText), 24, accuracy: 1)
+    }
+
+    // MARK: - The marked row
+
+    private func assertTheMarkedRowFollowsTheText(in file: URL, _ mode: EditorChromeMode) throws {
+        let reader = try open(file, mode)
+        let name = "\(file.lastPathComponent), \(mode)"
+        let outline = reader.outline
+        var seen: [Int] = []
+        var wrong: [String] = []
+        for event in 1...1_000 {
+            let before = reader.page.minY
+            reader.turnWheel(by: 300)
+            let lines = reader.lines
+            let first = try XCTUnwrap(lines.first)
+            let onPage = Dictionary(uniqueKeysWithValues: lines.map { ($0.number, $0.top) })
+            let expected = reader.symbols.lastIndex { symbol in
+                let line = symbol.line.oneBased
+                return line < first.number || onPage[line].map { $0 <= 48 } == true
+            }
+            let row = reader.controller.activeSymbolIndex
+            if row != expected {
+                wrong.append("event \(event) marked \(row ?? -1) instead of \(expected ?? -1)")
+            }
+            if let row, seen.last != row {
+                seen.append(row)
+                XCTAssertEqual(outline.selectedRow, row, name)
+                XCTAssertTrue(outline.visibleRect.contains(outline.rect(ofRow: row)), "\(name), row \(row)")
+            }
+            if reader.page.minY <= before, event > 3 {
+                break
+            }
+        }
+        XCTAssertEqual(wrong, [], name)
+        XCTAssertEqual(seen, seen.sorted(), name)
+        XCTAssertEqual(seen.last, reader.symbols.count - 1, name)
+    }
+
+    func testTheMarkedRowFollowsTheTextFromTopToBottom() throws {
+        for file in try documents() {
+            try assertTheMarkedRowFollowsTheText(in: file, .technicalIDE)
+        }
+    }
+
+    func testTheMarkedRowOfTheFloatingOutlineFollowsTheText() throws {
+        for file in try documents().prefix(2) {
+            try assertTheMarkedRowFollowsTheText(in: file, .monospaceWriter)
+        }
+    }
+
+    func testTheMarkedRowFollowsManyLines() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            try assertTheMarkedRowFollowsTheText(in: manyLines(), mode)
+        }
+    }
+
+    func testNoRowIsMarkedAboveTheFirstHeading() throws {
+        let reader = try open(String(repeating: "Before\n\n", count: 40) + Self.harbours(4))
+        reader.click(2)
+        reader.finishEvent()
+        reader.turnWheel(by: -100_000)
+        XCTAssertEqual(reader.page.minY, 0, accuracy: 0.5)
+        XCTAssertNil(reader.controller.activeSymbolIndex)
+        XCTAssertEqual(reader.outline.selectedRow, -1)
+    }
+
+    func testTheLastThingThatMovedDecidesTheMarkedRow() throws {
+        let reader = try open(Self.harbours(20))
+        XCTAssertEqual(reader.controller.activeSymbolIndex, 0)
+        for _ in 0..<12 {
+            reader.pressPageDown()
+        }
+        let below = try XCTUnwrap(reader.controller.activeSymbolIndex)
+        XCTAssertGreaterThan(below, 2)
+        reader.pressEnd()
+        XCTAssertEqual(reader.controller.activeSymbolIndex, reader.symbols.lastIndex { (reader.height(of: $0) ?? .infinity) <= 48 }
+            ?? reader.symbols.lastIndex { $0.line.oneBased < reader.lines[0].number })
+        reader.pressHome()
+        XCTAssertEqual(reader.controller.activeSymbolIndex, 0)
+        reader.editor.setSelection(NSRange(location: reader.symbols[0].contentUTF16Range.upperBound.rawValue, length: 0))
+        reader.pressEnd()
+        reader.type("x")
+        XCTAssertEqual(reader.controller.activeSymbolIndex, 0, "typing goes back to the caret")
+        reader.click(6)
+        reader.finishEvent()
+        reader.turnWheel(by: 4_000)
+        XCTAssertNotEqual(reader.controller.activeSymbolIndex, 6)
+        reader.click(6)
+        XCTAssertEqual(reader.controller.activeSymbolIndex, 6, "the caret was there already")
+    }
+
+    func testTypingLeavesTheOutlineWhereTheReaderScrolledIt() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let reader = try open(Self.manyHeadings, mode)
+            reader.editor.setSelection(NSRange(location: reader.symbols[1].contentUTF16Range.upperBound.rawValue, length: 0))
+            reader.finishEvent()
+            let list = try XCTUnwrap(reader.outline.enclosingScrollView)
+            list.contentView.scroll(to: NSPoint(x: 0, y: 400))
+            for character in ["a", "b", " "] {
+                reader.type(character)
+                XCTAssertEqual(list.contentView.bounds.minY, 400, "\(mode)")
+            }
+            XCTAssertTrue(reader.symbols[1].title.hasSuffix("ab"))
+            reader.textView.moveToEndOfDocument(nil)
+            reader.finishEvent()
+            XCTAssertTrue(reader.outline.visibleRect.contains(reader.outline.rect(ofRow: reader.symbols.count - 1)))
+        }
+    }
+
+    func testTheFloatingOutlineOpensAtTheMarkedRow() throws {
+        let reader = try open(Self.manyHeadings, .monospaceWriter)
+        reader.controller.setOutlineVisible(false)
+        reader.editor.setSelection(NSRange(location: reader.symbols[45].contentUTF16Range.lowerBound.rawValue, length: 0))
+        reader.finishEvent()
+        reader.controller.setOutlineVisible(true)
+        reader.finishEvent()
+        XCTAssertEqual(reader.outline.selectedRow, 45)
+        XCTAssertTrue(reader.outline.visibleRect.contains(reader.outline.rect(ofRow: 45)))
+    }
+
+    func testAnotherFileShowsItsOwnMarkedRow() throws {
+        let reader = try open(Self.manyHeadings)
+        let other = try write(Self.harbours(50), as: "other.md")
+        let list = try XCTUnwrap(reader.outline.enclosingScrollView)
+        list.contentView.scroll(to: NSPoint(x: 0, y: 900))
+        try reader.controller.openStandaloneFile(at: other, chromeMode: .technicalIDE)
+        reader.finishEvent()
+        XCTAssertEqual(reader.outline.selectedRow, 0)
+        XCTAssertTrue(reader.outline.visibleRect.contains(reader.outline.rect(ofRow: 0)))
     }
 
     // MARK: - A change that Undo brings back

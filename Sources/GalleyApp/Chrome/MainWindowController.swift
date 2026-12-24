@@ -1673,6 +1673,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         activeSymbolIndex = session.activeSymbolIndex
         scratchDirty = session.scratchDirty
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
         isUpdatingSplitViewProgrammatically = true
         chromeRootView.mountEditor(
@@ -1703,6 +1704,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         cursorCoordinates = session.cursorCoordinates
         activeSymbolIndex = session.activeSymbolIndex
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
         worktreeSidebarView.setActiveFile(relativePath: activeRelativePath)
         syncVisibleOutlineViewsIfNeeded(force: true)
@@ -1877,6 +1879,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onSaveRequested = nil
         editorController.onReloadError = nil
         editorController.textView.onFollowLink = nil
+        editorController.onDidScroll = nil
     }
 
     private func routeSaveRequests(of editor: GalleyEditorController) {
@@ -1914,6 +1917,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         editor.textView.onFollowLink = { [weak self] target in
             self?.followLink(to: target)
+        }
+
+        editor.onDidScroll = { [weak self, weak editor] in
+            guard let self, editor === self.editorController else {
+                return
+            }
+            self.updateCursorAndActiveSymbol()
         }
 
         let center = NotificationCenter.default
@@ -2094,10 +2104,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let caret = editorController.textView.selectedRange().location
         let nextCursor = CursorCoordinates.compute(utf16Offset: caret, bridge: bridge)
         editorController.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
-        let nextActiveIndex = OutlinePopoverModel.activeIndex(
-            forLine: nextCursor.line - 1,
-            in: symbols
-        )
+        let nextActiveIndex = editorController.markedLine.map {
+            OutlinePopoverModel.activeIndex(forLine: $0.rawValue, in: symbols)
+        } ?? activeSymbolIndex
 
         let cursorChanged = nextCursor != cursorCoordinates
         let activeChanged = nextActiveIndex != activeSymbolIndex
@@ -2143,6 +2152,12 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             )
             chromeRootView.updateFloatingOutlineFrame()
         }
+    }
+
+    /// Another document can have the same row marked, and its outline still has to scroll there.
+    private func forgetMarkedRows() {
+        documentSymbolsView.updateActiveSymbol(index: nil)
+        floatingOutlinePopoverView.updateActiveSymbol(index: nil)
     }
 
     private func syncChromeModels(refreshDirtyWindow: Bool) {
