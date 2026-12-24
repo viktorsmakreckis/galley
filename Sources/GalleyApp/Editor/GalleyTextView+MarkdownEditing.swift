@@ -18,7 +18,8 @@ extension GalleyTextView {
         onMarkdownEdit?(plan, "Typing")
     }
 
-    /// Ctrl+Return. AppKit would put U+2028 into the file, which no Markdown reader takes for a line break.
+    /// Ctrl+Return, where that key does not open the context menu, as it does by default since macOS 15. AppKit would
+    /// put U+2028 into the file, which no Markdown reader takes for a line break.
     public override func insertLineBreak(_ sender: Any?) {
         guard !commitMarkedText() else {
             return

@@ -176,7 +176,7 @@ extension MarkdownEditAssistant {
         let container = container(of: block)
         let step = indentStep(of: block, in: container)
         let splices = lines.compactMap { line -> TextSplice? in
-            guard let indent = codeIndent(of: line, in: block, container) else {
+            guard let indent = movableIndent(of: line, in: block, container) else {
                 return nil
             }
             let start = line.start + indent.range.lowerBound
@@ -205,7 +205,7 @@ extension MarkdownEditAssistant {
         var smallest: Int?
         var line: SourceLine? = source.line(containingByte: block.startByte)
         while let current = line, current.isBlank || source.literalBlock(on: current)?.startByte == block.startByte {
-            if let indent = codeIndent(of: current, in: block, container) {
+            if let indent = movableIndent(of: current, in: block, container) {
                 let code = indent.units.dropFirst(indent.endOfUnits(before: container.width, includingTabAcross: false))
                 if code.contains(.tab) {
                     return [.tab]
@@ -218,7 +218,7 @@ extension MarkdownEditAssistant {
     }
 
     /// `nil` for a blank line and for the lines that open and close the block, which are no code.
-    private func codeIndent(of line: SourceLine, in block: MarkdownSource.LiteralBlock, _ container: LineContainer) -> LineIndent? {
+    private func movableIndent(of line: SourceLine, in block: MarkdownSource.LiteralBlock, _ container: LineContainer) -> LineIndent? {
         guard let indent = textIndent(of: line, quoteDepth: container.quoteDepth), indent.range.upperBound < line.units.count else {
             return nil
         }
