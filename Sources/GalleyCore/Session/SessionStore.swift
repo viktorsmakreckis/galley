@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum SessionDiagnosticReason: Sendable, Equatable, Hashable {
     case ioFailure(message: String)
@@ -361,6 +362,44 @@ public struct SessionStore: Sendable {
             return context.debugDescription
         default:
             return error.localizedDescription
+        }
+    }
+}
+
+/// Writes the session without making the caller wait. Of the snapshots that wait for the disk, only the newest is written.
+public final class SessionWriter: Sendable {
+    public typealias Snapshot = @Sendable () -> SessionSnapshot
+
+    private let store: SessionStore
+    private let queue = DispatchQueue(label: "com.galley.session-writer", qos: .utility)
+    private let waiting = OSAllocatedUnfairLock<Snapshot?>(initialState: nil)
+
+    public init(store: SessionStore) {
+        self.store = store
+    }
+
+    /// `snapshot` runs on the queue of the writer. A write that fails is tried again with the next change.
+    public func save(_ snapshot: @escaping Snapshot) {
+        waiting.withLock { $0 = snapshot }
+        queue.async { [self] in
+            let newest = waiting.withLock { waiting in
+                defer { waiting = nil }
+                return waiting
+            }
+            if let newest {
+                try? store.save(newest())
+            }
+        }
+    }
+
+    /// Returns when `snapshot` is on the disk. No older one is written after it.
+    @discardableResult
+    public func saveAndWait(_ snapshot: Snapshot) throws -> SessionSnapshot {
+        waiting.withLock { $0 = nil }
+        return try queue.sync {
+            let snapshot = snapshot()
+            try store.save(snapshot)
+            return snapshot
         }
     }
 }

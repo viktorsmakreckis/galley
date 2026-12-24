@@ -618,4 +618,157 @@ final class SessionTests: XCTestCase {
         let remainingTempFiles = try directoryEntries(at: tempDir).filter { $0.contains(".tmp.") }
         XCTAssertTrue(remainingTempFiles.isEmpty)
     }
+
+    // MARK: - Places
+
+    /// What Galley 1.1 knows of the format.
+    private enum Galley11 {
+        struct File: Codable, Equatable {
+            var path: String
+            var verticalScrollOffset: Double
+        }
+
+        struct Workspace: Codable, Equatable {
+            var id: String
+            var rootPath: String
+            var activeFile: File?
+        }
+
+        struct Session: Codable, Equatable {
+            var workspaces: [Workspace]
+            var activeWorkspaceId: String?
+        }
+    }
+
+    private static let log = (1...200).map { "Line \($0) of the log.\n" }.joined(separator: "\n")
+
+    private func offset(of line: String, in text: String) -> Int {
+        (text as NSString).range(of: line).location
+    }
+
+    func testASessionFromGalley11OpensAndOneFromHereOpensInGalley11() throws {
+        let store = SessionStore(fileURL: try makeTemporaryDirectory().appendingPathComponent("session.json"))
+        let old = """
+            {"activeWorkspaceId":"notes","workspaces":[\
+            {"activeFile":{"path":"/repo/a.md","verticalScrollOffset":1200.5},"id":"repo","rootPath":"/repo"},\
+            {"activeFile":{"path":"/notes.md","verticalScrollOffset":0},"id":"notes","rootPath":"/notes.md"}]}
+            """
+        try Data(old.utf8).write(to: store.fileURL)
+        let loaded = store.load()
+        XCTAssertEqual(loaded.source, .loadedFile)
+        XCTAssertEqual(loaded.snapshot.workspaces.map(\.rootPath), ["/repo", "/notes.md"])
+        XCTAssertEqual(loaded.snapshot.activeWorkspaceId?.rawValue, "notes")
+        let oldFile = try XCTUnwrap(loaded.snapshot.workspaces[0].activeFile)
+        XCTAssertEqual(oldFile.verticalScrollOffset, 1200.5)
+        XCTAssertNil(oldFile.place)
+
+        let selection = NSRange(location: offset(of: "Line 90 ", in: Self.log) + 3, length: 8)
+        let place = DocumentPlace(
+            top: offset(of: "Line 80 ", in: Self.log), distanceFromTop: -4.25, selection: selection, in: Self.log as NSString
+        )
+        let file = try XCTUnwrap(PersistedActiveFile(path: "/repo/a.md", verticalScrollOffset: 1300, place: place))
+        let repo = loaded.snapshot.workspaces[0]
+        let workspace = try XCTUnwrap(PersistedWorkspace(id: repo.id, rootPath: repo.rootPath, activeFile: file))
+        let session = SessionSnapshot(workspaces: [workspace, loaded.snapshot.workspaces[1]], activeWorkspaceId: repo.id)
+        try store.save(session)
+        XCTAssertEqual(store.load().snapshot, session)
+        XCTAssertFalse(try String(contentsOf: store.fileURL, encoding: .utf8).contains("Line"), "no text of the document")
+
+        var inGalley11 = try JSONDecoder().decode(Galley11.Session.self, from: Data(contentsOf: store.fileURL))
+        XCTAssertEqual(inGalley11.workspaces.map(\.rootPath), ["/repo", "/notes.md"])
+        XCTAssertEqual(inGalley11.workspaces[0].activeFile, .init(path: "/repo/a.md", verticalScrollOffset: 1300))
+
+        inGalley11.workspaces[0].activeFile?.verticalScrollOffset = 7
+        try JSONEncoder().encode(inGalley11).write(to: store.fileURL)
+        let back = try XCTUnwrap(store.load().snapshot.workspaces[0].activeFile)
+        XCTAssertEqual(back.verticalScrollOffset, 7)
+        XCTAssertNil(back.place, "the place from before must not win over where 1.1 left the page")
+    }
+
+    func testAPlaceThatMakesNoSenseDoesNotCostTheWorkspaces() throws {
+        let anchor = #"{"paragraph":\#(Int.max),"column":\#(Int.max),"hash":1}"#
+        let places = ["7", "{}", #"{"top":\#(anchor),"distanceFromTop":0,"selectionStart":\#(anchor)}"#]
+        for place in places {
+            let json = """
+                {"workspaces":[{"id":"a","rootPath":"/a",\
+                "activeFile":{"path":"/a/b.md","verticalScrollOffset":3,"place":\(place)}}]}
+                """
+            let file = SessionStore().load(data: Data(json.utf8)).snapshot.workspaces.first?.activeFile
+            XCTAssertEqual(file, PersistedActiveFile(path: "/a/b.md", verticalScrollOffset: 3), place)
+        }
+    }
+
+    func testAPlaceIsFoundAgainInAChangedText() {
+        let log = Self.log
+        let line = offset(of: "Line 90 ", in: log)
+        for (what, place) in [("a line", line + 5), ("the empty line above one", line - 1), ("the end", log.utf16.count)] {
+            let anchor = TextAnchor(at: place, in: log as NSString)
+            XCTAssertEqual(anchor.find(in: log as NSString), place, what)
+            let new = String(repeating: "New.\n\n", count: 5)
+            XCTAssertEqual(anchor.find(in: new + log as NSString), place + new.utf16.count, "\(what), with lines above")
+            let cut = offset(of: "Line 20 ", in: log)
+            XCTAssertEqual(anchor.find(in: (log as NSString).substring(from: cut) as NSString), place - cut, "\(what), with fewer")
+        }
+
+        let edited = log.replacingOccurrences(of: "Line 90 ", with: "Row 90 ") as NSString
+        let anchor = TextAnchor(at: line, in: log as NSString)
+        XCTAssertNil(anchor.find(in: edited))
+        XCTAssertEqual(anchor.fallback(in: edited), line)
+        XCTAssertEqual(anchor.fallback(in: "short"), 5)
+        XCTAssertNil(anchor.find(in: ""))
+
+        let twice = "same\n" + log + "same\n" + log + "same\n"
+        let second = offset(of: "same\n", in: String(twice.dropFirst())) + 1
+        XCTAssertEqual(TextAnchor(at: second, in: twice as NSString).find(in: "x\n" + twice as NSString), second + 2)
+    }
+
+    func testAChangedSelectionComesBackAsACaret() {
+        let log = Self.log
+        let start = offset(of: "Line 90 ", in: log)
+        let selection = NSRange(location: start, length: offset(of: "Line 93 ", in: log) - start)
+        let place = DocumentPlace(top: 0, distanceFromTop: 0, selection: selection, in: log as NSString)
+        XCTAssertEqual(place.selection(in: "New.\n" + log as NSString), NSRange(location: start + 5, length: selection.length))
+        let edited = log.replacingOccurrences(of: "Line 91 ", with: "Somebody else's line 91 ")
+        XCTAssertEqual(place.selection(in: edited as NSString), NSRange(location: start, length: 0))
+    }
+
+    // MARK: - Writer
+
+    func testTheLastSessionIsTheOneThatStays() throws {
+        let store = SessionStore(fileURL: try makeTemporaryDirectory().appendingPathComponent("session.json"))
+        let writer = SessionWriter(store: store)
+        func session(_ path: String) throws -> SessionSnapshot {
+            let id = try XCTUnwrap(WorkspaceID(rawValue: path))
+            return SessionSnapshot(workspaces: [try XCTUnwrap(PersistedWorkspace(id: id, rootPath: path))])
+        }
+        let old = try session("/old")
+        let skipped = try session("/skipped")
+        let new = try session("/new")
+        let last = try session("/last")
+
+        let diskIsFree = DispatchSemaphore(value: 0)
+        writer.save {
+            diskIsFree.wait()
+            return old
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        writer.save {
+            XCTFail("a newer one was waiting")
+            return skipped
+        }
+        writer.save { new }
+        XCTAssertEqual(store.load().source, .missingFile, "nobody waited for the disk")
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { diskIsFree.signal() }
+        try writer.saveAndWait { last }
+        XCTAssertEqual(store.load().snapshot, last)
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertEqual(store.load().snapshot, last, "an older one came after it")
+
+        writer.save { new }
+        for _ in 0..<200 where store.load().snapshot != new {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertEqual(store.load().snapshot, new)
+    }
 }

@@ -40,11 +40,137 @@ public struct WorkspaceID: RawRepresentable, Sendable, Equatable, Hashable, Coda
     }
 }
 
+/// A place in a text that can be found again after the text has changed. It holds a hash, and none of the text.
+public struct TextAnchor: Sendable, Equatable, Hashable, Codable {
+    /// Where the paragraph starts. Offsets count UTF-16 units.
+    let paragraph: Int
+    /// How far into the paragraph the place is.
+    let column: Int
+    let hash: UInt64
+
+    var offset: Int {
+        paragraph + column
+    }
+
+    public init(at offset: Int, in text: NSString) {
+        let offset = min(max(0, offset), text.length)
+        paragraph = text.paragraphRange(for: NSRange(location: offset, length: 0)).location
+        column = offset - paragraph
+        hash = Self.hash(of: text, from: paragraph)
+    }
+
+    /// In the paragraph with the same text that is nearest to the old place. `nil` when there is none.
+    public func find(in text: NSString) -> Int? {
+        if paragraph <= text.length,
+           text.paragraphRange(for: NSRange(location: paragraph, length: 0)).location == paragraph,
+           Self.hash(of: text, from: paragraph) == hash
+        {
+            return min(offset, text.length)
+        }
+        var nearest: Int?
+        var start = 0
+        while start <= text.length {
+            if let nearest, abs(nearest - paragraph) <= start - paragraph {
+                break
+            }
+            if Self.hash(of: text, from: start) == hash {
+                nearest = start
+            }
+            let end = NSMaxRange(text.paragraphRange(for: NSRange(location: start, length: 0)))
+            guard end > start else {
+                break
+            }
+            start = end
+        }
+        return nearest.map { min($0 + column, text.length) }
+    }
+
+    /// The old place, as far as the text goes.
+    public func fallback(in text: NSString) -> Int {
+        min(offset, text.length)
+    }
+
+    /// FNV-1a. An empty line or a code fence can be anywhere, so the hash goes on to the next paragraph with words.
+    private static func hash(of text: NSString, from start: Int) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        var start = start
+        for _ in 0..<8 where start < text.length {
+            var end = 0
+            var contentsEnd = 0
+            text.getParagraphStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start, length: 0))
+            let paragraph = text.substring(with: NSRange(location: start, length: contentsEnd - start))
+            for byte in paragraph.utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
+            }
+            if paragraph.contains(where: { $0.isLetter || $0.isNumber }) {
+                break
+            }
+            hash = (hash ^ 0x0a) &* 0x100_0000_01b3
+            start = end
+        }
+        return hash
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case paragraph
+        case column
+        case hash
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paragraph = try container.decode(Int.self, forKey: .paragraph)
+        column = try container.decode(Int.self, forKey: .column)
+        hash = try container.decode(UInt64.self, forKey: .hash)
+        guard (0...Int(Int32.max)).contains(paragraph), (0...Int(Int32.max)).contains(column) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .paragraph,
+                in: container,
+                debugDescription: "TextAnchor offsets must be non-negative and fit a document"
+            )
+        }
+    }
+}
+
+/// Where a person was in a file: the line at the top of the page, and the caret or the selection.
+public struct DocumentPlace: Sendable, Equatable, Hashable, Codable {
+    public let top: TextAnchor
+    public let distanceFromTop: Double
+    public let selectionStart: TextAnchor
+    /// `nil` for a caret.
+    public let selectionEnd: TextAnchor?
+
+    public init(top: Int, distanceFromTop: Double, selection: NSRange, in text: NSString) {
+        self.top = TextAnchor(at: top, in: text)
+        self.distanceFromTop = distanceFromTop
+        selectionStart = TextAnchor(at: selection.location, in: text)
+        selectionEnd = selection.length > 0 ? TextAnchor(at: NSMaxRange(selection), in: text) : nil
+    }
+
+    public func top(in text: NSString) -> Int {
+        top.find(in: text) ?? top.fallback(in: text)
+    }
+
+    /// Only a caret when the selected text has changed. What is typed next must not replace text nobody selected.
+    public func selection(in text: NSString) -> NSRange {
+        let start = selectionStart.find(in: text)
+        guard let start, let selectionEnd, let end = selectionEnd.find(in: text),
+              end - start == selectionEnd.offset - selectionStart.offset
+        else {
+            return NSRange(location: start ?? selectionStart.fallback(in: text), length: 0)
+        }
+        return NSRange(location: start, length: end - start)
+    }
+}
+
 public struct PersistedActiveFile: Sendable, Equatable, Hashable, Codable {
     public let path: String
+    /// All that Galley 1.1 knows about the place.
     public let verticalScrollOffset: Double
+    /// Missing in files from Galley 1.1.
+    public let place: DocumentPlace?
 
-    public init?(path: String, verticalScrollOffset: Double) {
+    public init?(path: String, verticalScrollOffset: Double, place: DocumentPlace? = nil) {
         guard isValidPersistedPath(path),
               verticalScrollOffset.isFinite,
               verticalScrollOffset >= 0.0
@@ -53,11 +179,13 @@ public struct PersistedActiveFile: Sendable, Equatable, Hashable, Codable {
         }
         self.path = path
         self.verticalScrollOffset = verticalScrollOffset == 0.0 ? 0.0 : verticalScrollOffset
+        self.place = place
     }
 
     private enum CodingKeys: String, CodingKey {
         case path
         case verticalScrollOffset
+        case place
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,12 +208,15 @@ public struct PersistedActiveFile: Sendable, Equatable, Hashable, Codable {
         }
         self.path = path
         self.verticalScrollOffset = verticalScrollOffset == 0.0 ? 0.0 : verticalScrollOffset
+        // A place that makes no sense must not cost the whole list of Workspaces.
+        place = try? container.decodeIfPresent(DocumentPlace.self, forKey: .place)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(path, forKey: .path)
         try container.encode(verticalScrollOffset, forKey: .verticalScrollOffset)
+        try container.encodeIfPresent(place, forKey: .place)
     }
 }
 
