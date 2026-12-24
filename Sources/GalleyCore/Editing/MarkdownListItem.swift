@@ -38,7 +38,7 @@ struct MarkdownListItem {
     /// `contentColumn` once the line begins with `newIndent` and `digits`. A tab after the marker can make it
     /// move by more or less than the marker does.
     func contentColumn(indent newIndent: [UInt16], digits: [UInt16]) -> Int {
-        let marker = newIndent + digits + line.units[digitsRange.upperBound..<markerRange.upperBound]
+        let marker = newIndent + digits + Array(line.units[digitsRange.upperBound..<markerRange.upperBound])
         return contentStart == line.units.count
             ? Self.columnWidth(of: marker[...], from: origin) + 1
             : Self.columnWidth(of: (marker + line.units[markerRange.upperBound..<contentStart])[...], from: origin)
@@ -134,11 +134,11 @@ struct LineIndent {
         }
 
         if let added, let split = (0...outer.count).first(where: { width(outer[..<$0]) == added.column }) {
-            let widened = outer[..<split] + added.units + outer[split...]
+            let widened = Array(outer[..<split]) + added.units + Array(outer[split...])
             // A tab further right can swallow what was added.
             let expected = outerWidth + width(outer[..<split] + added.units) - added.column
-            if width(widened) == expected, expected <= outerWidth + columns {
-                outer = Array(widened)
+            if width(widened[...]) == expected, expected <= outerWidth + columns {
+                outer = widened
             }
         }
         while width(outer[...]) > outerWidth + columns {
