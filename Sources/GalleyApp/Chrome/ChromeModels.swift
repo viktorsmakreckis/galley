@@ -419,20 +419,7 @@ public struct BreadcrumbModel: Sendable, Equatable {
     }
 
     internal static func canonicalPath(for url: URL) -> String {
-        let standardized = url.standardizedFileURL.path(percentEncoded: false)
-        if let resolved = realpath(standardized, nil) {
-            defer { free(resolved) }
-            return stripTrailingSlash(String(cString: resolved))
-        }
-        return stripTrailingSlash(standardized)
-    }
-
-    private static func stripTrailingSlash(_ path: String) -> String {
-        var result = path
-        while result.count > 1 && result.hasSuffix("/") {
-            result.removeLast()
-        }
-        return result
+        CanonicalFilePath(url: url).path
     }
 }
 

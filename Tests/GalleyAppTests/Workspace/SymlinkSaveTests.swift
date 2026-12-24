@@ -27,6 +27,10 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         CanonicalFilePath(url: desk.url(path)).path
     }
 
+    private func shownPath(_ desk: Desk, _ path: String) -> String {
+        (realPath(desk, path) as NSString).abbreviatingWithTildeInPath
+    }
+
     /// An open folder with `outside.md`, which leads to `far/real.md`.
     private func makeDeskWithLinkOut(watches: Bool = false) throws -> Desk {
         let desk = try makeDesk(["notes/a.md": "# A\n", "far/real.md": "real\n"], watches: watches)
@@ -77,9 +81,10 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         desk.type("new ")
         try FileManager.default.removeItem(at: desk.url("real/real.md"))
-        desk.press("s")
+        let disk = try await startSlowSave(desk, of: "real/real.md")
         desk.type("more ")
         desk.press("s")
+        disk.letGo()
         try await waitForSaves(desk)
         XCTAssertEqual(try desk.contents("real/real.md"), "more new old\n")
         XCTAssertEqual(target(desk, "notes/link.md"), "../real/real.md")
@@ -218,7 +223,7 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
 
     func testALinkOutOfTheFolderShowsItsRealPathAndAsksOnce() async throws {
         let desk = try makeDeskWithLinkOut()
-        let shown = (realPath(desk, "far/real.md") as NSString).abbreviatingWithTildeInPath
+        let shown = shownPath(desk, "far/real.md")
         XCTAssertEqual(desk.controller.window?.title, shown)
         XCTAssertEqual(desk.controller.breadcrumbBar.breadcrumbDisplayText, shown)
 
@@ -306,6 +311,7 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
             desk.answers = [.save]
             desk.agreesToLinks = false
             desk.type("new ")
+            XCTAssertEqual(desk.controller.window?.title, "\(shownPath(desk, "far/real.md")) — Edited", name)
             let onDisk = try? desk.contents("far/real.md")
             save(desk)
             try await giveWrongFollowUpsTime()
@@ -352,7 +358,7 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         desk.controller.askAboutLink = SavePrompts.showLinkSheet
         desk.type("new ")
         desk.press("s")
-        let shown = (realPath(desk, "far/real.md") as NSString).abbreviatingWithTildeInPath
+        let shown = shownPath(desk, "far/real.md")
         XCTAssertTrue(texts(in: window.attachedSheet).contains("This is a link to \(shown). Save there?"))
         try click("Cancel", in: window.attachedSheet)
         try await waitUntil { window.attachedSheet == nil && !desk.controller.fileLifecycle.isAsking }
