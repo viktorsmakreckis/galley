@@ -234,7 +234,7 @@ private struct Outline {
                     path.insert(Self.quote, at: 0)
                 }
             }
-            let line = lines.first { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }).contains(Substring(word)) || $0 == word }
+            let line = lines.first { $0.split(whereSeparator: \.isWhitespace).contains(Substring(word)) }
             pieces.append(Piece(text: content, path: path, ordinal: ordinal, list: list, line: line ?? ""))
         }
     }
@@ -259,7 +259,8 @@ private struct Outline {
             switch direction {
             case .indent:
                 let above = start > 0 ? result.pieces[start - 1].path : []
-                guard above.count > level, above[..<level] == path[..<level], above[level] != Self.quote, !held.contains(above[level]) else {
+                let isBelowSibling = above.count > level && above[..<level] == path[..<level]
+                guard isBelowSibling, above[level] != Self.quote, !held.contains(above[level]) else {
                     held.insert(item)
                     if moved.isEmpty, held.count == 1 {
                         return self
@@ -309,8 +310,14 @@ private struct Outline {
             }
         }
         // One of these can move to the margin without a change of place.
-        let indentedAtTheTop = Set(before.pieces.filter { $0.path.filter { $0 != Self.quote }.count == 1 }.map { $0.path.last! })
-            .filter { before.line(of: $0).drop { $0 == ">" }.dropFirst(before.pieces[0].path[0] == Self.quote ? 1 : 0).first?.isWhitespace == true }
+        var indentedAtTheTop: Set<String> = []
+        for piece in before.pieces where piece.ordinal != nil {
+            let isQuoted = piece.path[0] == Self.quote
+            let indent = isQuoted ? piece.line.dropFirst(2) : piece.line
+            if piece.path.count == (isQuoted ? 2 : 1), indent.first?.isWhitespace == true {
+                indentedAtTheTop.insert(piece.path.last!)
+            }
+        }
         // Items that keep their place, in items whose number keeps its length, keep their line.
         var widened: Set<String> = []
         for (old, new) in zip(before.pieces, actual.pieces) where old.ordinal != nil {
@@ -318,15 +325,13 @@ private struct Outline {
                 widened.insert(old.path.last!)
             }
         }
-        for (old, new) in zip(before.pieces, actual.pieces)
-        where old.path == new.path && indentedAtTheTop.isDisjoint(with: old.path) && widened.isDisjoint(with: old.path) && !old.line.isEmpty && old.lineWithoutNumber != new.lineWithoutNumber {
-            problems.append("line changed from \(old.line.debugDescription) to \(new.line.debugDescription)")
+        let mayMove = widened.union(indentedAtTheTop)
+        for (old, new) in zip(before.pieces, actual.pieces) where old.path == new.path && !old.line.isEmpty {
+            if mayMove.isDisjoint(with: old.path), old.lineWithoutNumber != new.lineWithoutNumber {
+                problems.append("line changed from \(old.line.debugDescription) to \(new.line.debugDescription)")
+            }
         }
         return problems
-    }
-
-    private func line(of item: String) -> Substring {
-        pieces.first { $0.ordinal != nil && $0.path.last == item }?.line ?? ""
     }
 
     /// Whether every numbered item says 1, in a list that is long enough to tell.
