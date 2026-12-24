@@ -55,8 +55,8 @@ enum MatchHighlightStyle {
 
     static let lineBreakWidth: CGFloat = 6
 
-    /// A box with as much room above the capitals as below the baseline. The line box can't be used,
-    /// because all of its extra line height sits above the text.
+    /// A box with as much room above the capitals as below the baseline, and less of it than the line has, so that
+    /// the boxes of two lines do not touch.
     static func box(minX: CGFloat, maxX: CGFloat, baseline: CGFloat, font: NSFont) -> CGRect {
         let margin = -font.descender
         return CGRect(

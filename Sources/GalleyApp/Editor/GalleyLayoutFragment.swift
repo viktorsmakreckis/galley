@@ -223,6 +223,19 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
     }
 
+    /// TextKit puts all the extra height of a line above its letters. They are drawn this much higher, so that they
+    /// stand in the middle of the line, and with that of the caret, the selection and the card. The layout stays as
+    /// it is. Everything that is drawn on the baseline has to move by the same.
+    var textRise: CGFloat {
+        guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
+              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat,
+              let line = textLineFragments.first
+        else {
+            return 0
+        }
+        return room - (line.typographicBounds.height - line.glyphOrigin.y)
+    }
+
     public override var topMargin: CGFloat {
         switch decoration.blockSurface {
         case .fencedCode(let chrome):
@@ -279,6 +292,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
     public override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
+        // TextKit cuts off what is above the line. The text moves up, and tall stacks of accents reach further still.
+        bounds = bounds.union(bounds.offsetBy(dx: 0, dy: -2 * textRise))
         let height = max(bounds.height, decoratedContentHeight)
         let columnOffsetX = -layoutFragmentFrame.origin.x
         let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
@@ -398,7 +413,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
 
             if row.isActive {
-                super.draw(at: renderingOrigin, in: context)
+                super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
             }
             if let marker = decoration.hangingMarker {
                 drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -421,7 +436,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             drawBlockquoteBars(depth: decoration.blockquoteDepth, at: renderingOrigin, in: context)
         }
 
-        super.draw(at: renderingOrigin, in: context)
+        super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
 
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -508,7 +523,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         let baseline = CGPoint(
             x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
-            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise
         )
         drawCTLine(ctLine, at: baseline, in: context)
 
@@ -615,7 +630,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                     MatchHighlightStyle.box(
                         minX: segment.minX + toDrawing.dx,
                         maxX: segment.maxX + toDrawing.dx,
-                        baseline: segment.minY + baseline + toDrawing.dy,
+                        baseline: segment.minY + baseline - textRise + toDrawing.dy,
                         font: font
                     )
                 )
@@ -690,7 +705,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 let ctLine = CTLineCreateWithAttributedString(badgeText)
                 let badgeWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
                 let badgeX = rect.maxX - theme.fencedCodeHorizontalInset - badgeWidth
-                let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender + 4)
+                let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender)
                 drawCTLine(ctLine, at: CGPoint(x: badgeX, y: baselineY), in: context)
             }
 
@@ -1137,24 +1152,18 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             markerWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
         }
 
-        let baselineY: CGFloat
-        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
-            guard row.kind != .delimiter else {
-                return nil
-            }
-            let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
-            let font = row.kind == .header ? theme.tableHeaderFont : theme.tableBodyFont
-            baselineY = pipeTableCardRect(for: row, at: origin).minY + padY + font.ascender
-        } else {
-            baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive, row.kind == .delimiter {
+            return nil
         }
+        let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
         let drawX = columnOriginX - theme.gutterMarkerGap - markerWidth
         return (ctLine, markerFont, CGPoint(x: drawX, y: baselineY))
     }
 
-    private func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
+    /// Where the letters of the first line stand on the page.
+    func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
         if let firstLine = textLineFragments.first {
-            return origin.y + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y
+            return origin.y + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y - textRise
         }
         return origin.y + fallbackAscender
     }
