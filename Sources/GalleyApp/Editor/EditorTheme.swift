@@ -12,6 +12,26 @@ public struct GalleyFontTraits: OptionSet, Sendable, Hashable {
     public static let italic = GalleyFontTraits(rawValue: 1 << 1)
 }
 
+/// The line that a font stands in. Both are whole points, so that lines and cards end on whole pixels.
+struct LineBox: Equatable {
+    let height: CGFloat
+    /// From the top of the line to the top of its capitals, and the same from the baseline to the end of the line.
+    let room: CGFloat
+
+    /// `multiple` counts from the height that the font asks for.
+    init(font: NSFont, multiple: CGFloat) {
+        let capitals = font.capHeight.rounded()
+        let natural = ceil(font.ascender) + ceil(-font.descender) + font.leading
+        room = ((natural * multiple - capitals) / 2).rounded()
+        height = capitals + 2 * room
+    }
+}
+
+extension NSAttributedString.Key {
+    /// The `LineBox.room` of a paragraph. TextKit ignores it. `GalleyLayoutFragment.textRise` reads it.
+    static let lineRoom = NSAttributedString.Key("galley.lineRoom")
+}
+
 public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public static let technicalIDE = GalleyEditorTheme(chromeMode: .technicalIDE)
     public static let monospaceWriter = GalleyEditorTheme(chromeMode: .monospaceWriter)
@@ -49,7 +69,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let frontmatterVerticalPadding: CGFloat
     public let frontmatterCornerRadius: CGFloat
     public let concealedFontSize: CGFloat
-    public let lineHeightMultiple: CGFloat
     public let topBottomInset: CGFloat
 
     public let canvasColor: NSColor
@@ -121,8 +140,11 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let gutterMarkerFont: NSFont
     public let languageBadgeFont: NSFont
     public let concealedFont: NSFont
-    public let codeLineHeight: CGFloat
-    public let frontmatterLineHeight: CGFloat
+    let bodyLine: LineBox
+    let codeLine: LineBox
+    let tableLine: LineBox
+    let frontmatterLine: LineBox
+    private let headingLines: [LineBox]
 
     private let headingFonts: [[NSFont]]
 
@@ -152,7 +174,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         blockquoteIndent: CGFloat = 16,
         blockquoteBarWidth: CGFloat = 2.5,
         fencedCodeHorizontalInset: CGFloat = 18,
-        fencedCodeVerticalPadding: CGFloat = 10,
         fencedCodeCornerRadius: CGFloat = 6,
         listIndentStep: CGFloat = 22,
         listBulletRadius: CGFloat = 2.6,
@@ -166,10 +187,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         tableOuterVerticalMargin: CGFloat = 8,
         tableCornerRadius: CGFloat = 8,
         frontmatterHorizontalInset: CGFloat = 14,
-        frontmatterVerticalPadding: CGFloat = 8,
         frontmatterCornerRadius: CGFloat = 6,
         concealedFontSize: CGFloat = 0.01,
-        lineHeightMultiple: CGFloat = 1.45,
         topBottomInset: CGFloat = 24
     ) {
         self.chromeMode = chromeMode
@@ -178,7 +197,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.blockquoteIndent = blockquoteIndent
         self.blockquoteBarWidth = blockquoteBarWidth
         self.fencedCodeHorizontalInset = fencedCodeHorizontalInset
-        self.fencedCodeVerticalPadding = fencedCodeVerticalPadding
         self.fencedCodeCornerRadius = fencedCodeCornerRadius
         self.listIndentStep = listIndentStep
         self.listBulletRadius = listBulletRadius
@@ -192,10 +210,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableOuterVerticalMargin = tableOuterVerticalMargin
         self.tableCornerRadius = tableCornerRadius
         self.frontmatterHorizontalInset = frontmatterHorizontalInset
-        self.frontmatterVerticalPadding = frontmatterVerticalPadding
         self.frontmatterCornerRadius = frontmatterCornerRadius
         self.concealedFontSize = concealedFontSize
-        self.lineHeightMultiple = lineHeightMultiple
         self.topBottomInset = topBottomInset
 
         self.canvasColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
@@ -307,15 +323,19 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.languageBadgeFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         self.concealedFont = NSFont.systemFont(ofSize: concealedFontSize, weight: .regular)
 
-        let rawCodeHeight = ceil(codeFont.ascender - codeFont.descender + codeFont.leading)
-        let computedCodeLineHeight = ceil(rawCodeHeight * 1.42)
-        self.codeLineHeight = computedCodeLineHeight
+        // The line of a card already has room above and below its text, and the card only adds what is missing to
+        // the room at the sides.
+        let codeLine = LineBox(font: codeFont, multiple: 1.42)
+        self.codeLine = codeLine
+        self.fencedCodeVerticalPadding = fencedCodeHorizontalInset - codeLine.room
 
-        let rawFrontmatterHeight = ceil(
-            builtFrontmatterFont.ascender - builtFrontmatterFont.descender + builtFrontmatterFont.leading
-        )
-        let computedFrontmatterLineHeight = ceil(rawFrontmatterHeight * 1.42)
-        self.frontmatterLineHeight = computedFrontmatterLineHeight
+        let frontmatterLine = LineBox(font: builtFrontmatterFont, multiple: 1.42)
+        self.frontmatterLine = frontmatterLine
+        self.frontmatterVerticalPadding = frontmatterHorizontalInset - frontmatterLine.room
+
+        // About as tall as a wrapped line in a finished cell, so that a row needs no more height with the caret in it.
+        let tableLine = LineBox(font: codeFont, multiple: 1.3)
+        self.tableLine = tableLine
 
         let headingSpecs: [(CGFloat, NSFont.Weight)] = isMono
             ? [
@@ -337,6 +357,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
 
         var builtHeadingFonts: [[NSFont]] = []
         builtHeadingFonts.reserveCapacity(6)
+        var builtHeadingLines: [LineBox] = []
         var builtHeadingStyles: [NSParagraphStyle] = []
         builtHeadingStyles.reserveCapacity(6)
 
@@ -351,18 +372,20 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             let boldItalic = Self.italicized(bold)
             builtHeadingFonts.append([base, bold, italic, boldItalic])
 
+            let line = LineBox(font: base, multiple: 1.35)
+            builtHeadingLines.append(line)
             let style = NSMutableParagraphStyle()
-            style.lineHeightMultiple = 1.35
-            style.minimumLineHeight = ceil((base.ascender - base.descender + base.leading) * 1.35)
+            style.minimumLineHeight = line.height
             builtHeadingStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.headingFonts = builtHeadingFonts
+        self.headingLines = builtHeadingLines
         self.headingParagraphStyles = builtHeadingStyles
 
-        let bodyLineHeight = ceil((bodyBase.ascender - bodyBase.descender + bodyBase.leading) * lineHeightMultiple)
+        let bodyLine = LineBox(font: bodyBase, multiple: 1.45)
+        self.bodyLine = bodyLine
         let bodyStyle = NSMutableParagraphStyle()
-        bodyStyle.lineHeightMultiple = lineHeightMultiple
-        bodyStyle.minimumLineHeight = bodyLineHeight
+        bodyStyle.minimumLineHeight = bodyLine.height
         self.bodyParagraphStyle = bodyStyle.copy() as! NSParagraphStyle
 
         var builtQuoteStyles: [NSParagraphStyle] = []
@@ -372,8 +395,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             let indent = blockquoteIndent * CGFloat(depth)
             style.firstLineHeadIndent = indent
             style.headIndent = indent
-            style.lineHeightMultiple = lineHeightMultiple
-            style.minimumLineHeight = bodyLineHeight
+            style.minimumLineHeight = bodyLine.height
             builtQuoteStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.blockquoteParagraphStyles = builtQuoteStyles
@@ -388,8 +410,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
                 let indent = CGFloat(quoteDepth) * blockquoteIndent + CGFloat(depth) * listIndentStep
                 style.firstLineHeadIndent = indent
                 style.headIndent = indent
-                style.lineHeightMultiple = lineHeightMultiple
-                style.minimumLineHeight = bodyLineHeight
+                style.minimumLineHeight = bodyLine.height
                 depthRow.append(style.copy() as! NSParagraphStyle)
             }
             builtListStyles.append(depthRow)
@@ -420,8 +441,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
                                 listIndentStep: listIndentStep,
                                 listMarkerCharAdvance: computedMarkerCharAdvance,
                                 taskCheckboxSize: taskCheckboxSize,
-                                lineHeightMultiple: lineHeightMultiple,
-                                minimumLineHeight: bodyLineHeight
+                                minimumLineHeight: bodyLine.height
                             )
                         }
                     }
@@ -438,8 +458,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             style.firstLineHeadIndent = indent
             style.headIndent = indent
             style.tailIndent = -tableHorizontalInset
-            style.lineHeightMultiple = 1.42
-            style.minimumLineHeight = computedCodeLineHeight
+            style.minimumLineHeight = tableLine.height
             builtTableStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.tableParagraphStyles = builtTableStyles
@@ -448,24 +467,21 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         fmStyle.firstLineHeadIndent = frontmatterHorizontalInset
         fmStyle.headIndent = frontmatterHorizontalInset
         fmStyle.tailIndent = -frontmatterHorizontalInset
-        fmStyle.lineHeightMultiple = 1.42
-        fmStyle.minimumLineHeight = computedFrontmatterLineHeight
+        fmStyle.minimumLineHeight = frontmatterLine.height
         self.frontmatterParagraphStyle = fmStyle.copy() as! NSParagraphStyle
 
         let fencedStyle = NSMutableParagraphStyle()
         fencedStyle.firstLineHeadIndent = fencedCodeHorizontalInset
         fencedStyle.headIndent = fencedCodeHorizontalInset
         fencedStyle.tailIndent = -fencedCodeHorizontalInset
-        fencedStyle.lineHeightMultiple = 1.42
-        fencedStyle.minimumLineHeight = computedCodeLineHeight
+        fencedStyle.minimumLineHeight = codeLine.height
         self.fencedCodeParagraphStyle = fencedStyle.copy() as! NSParagraphStyle
 
         let fencedDelimStyle = NSMutableParagraphStyle()
         fencedDelimStyle.firstLineHeadIndent = fencedCodeHorizontalInset
         fencedDelimStyle.headIndent = fencedCodeHorizontalInset
         fencedDelimStyle.tailIndent = -fencedCodeHorizontalInset
-        fencedDelimStyle.lineHeightMultiple = 1.42
-        fencedDelimStyle.minimumLineHeight = computedCodeLineHeight
+        fencedDelimStyle.minimumLineHeight = codeLine.height
         self.fencedCodeDelimiterParagraphStyle = fencedDelimStyle.copy() as! NSParagraphStyle
 
         var builtQuotedFencedStyles: [NSParagraphStyle] = []
@@ -476,8 +492,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             style.firstLineHeadIndent = indent
             style.headIndent = indent
             style.tailIndent = -fencedCodeHorizontalInset
-            style.lineHeightMultiple = 1.42
-            style.minimumLineHeight = computedCodeLineHeight
+            style.minimumLineHeight = codeLine.height
             builtQuotedFencedStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.quotedFencedCodeParagraphStyles = builtQuotedFencedStyles
@@ -537,15 +552,23 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = clampedHeight
         style.maximumLineHeight = clampedHeight
-        style.lineHeightMultiple = 0
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         return style.copy() as! NSParagraphStyle
     }
 
-    public func headingParagraphStyle(level: Int) -> NSParagraphStyle {
+    func headingLine(level: Int) -> LineBox {
+        headingLines[min(max(level - 1, 0), headingLines.count - 1)]
+    }
+
+    public func headingParagraphStyle(level: Int, blockquoteDepth: Int = 0) -> NSParagraphStyle {
         let clampedIndex = min(max(level - 1, 0), headingParagraphStyles.count - 1)
-        return headingParagraphStyles[clampedIndex]
+        guard blockquoteDepth > 0 else {
+            return headingParagraphStyles[clampedIndex]
+        }
+        let style = blockquoteParagraphStyle(depth: blockquoteDepth).mutableCopy() as! NSMutableParagraphStyle
+        style.minimumLineHeight = headingLine(level: level).height
+        return style.copy() as! NSParagraphStyle
     }
 
     public func blockquoteParagraphStyle(depth: Int) -> NSParagraphStyle {
@@ -557,8 +580,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let indent = blockquoteIndent * CGFloat(clampedDepth)
         style.firstLineHeadIndent = indent
         style.headIndent = indent
-        style.lineHeightMultiple = lineHeightMultiple
-        style.minimumLineHeight = bodyParagraphStyle.minimumLineHeight
+        style.minimumLineHeight = bodyLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -582,8 +604,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let markerWidth = CGFloat(max(0, revealedMarkerColumns)) * listMarkerCharAdvance
         style.firstLineHeadIndent = max(quoteX, indent - markerWidth)
         style.headIndent = indent
-        style.lineHeightMultiple = bodyParagraphStyle.lineHeightMultiple
-        style.minimumLineHeight = bodyParagraphStyle.minimumLineHeight
+        style.minimumLineHeight = bodyLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -618,8 +639,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             listIndentStep: listIndentStep,
             listMarkerCharAdvance: listMarkerCharAdvance,
             taskCheckboxSize: taskCheckboxSize,
-            lineHeightMultiple: bodyParagraphStyle.lineHeightMultiple,
-            minimumLineHeight: bodyParagraphStyle.minimumLineHeight
+            minimumLineHeight: bodyLine.height
         )
     }
 
@@ -633,8 +653,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         style.tailIndent = -tableHorizontalInset
-        style.lineHeightMultiple = 1.42
-        style.minimumLineHeight = codeLineHeight
+        style.minimumLineHeight = tableLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -660,8 +679,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         style.tailIndent = -fencedCodeHorizontalInset
-        style.lineHeightMultiple = 1.42
-        style.minimumLineHeight = codeLineHeight
+        style.minimumLineHeight = codeLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -697,7 +715,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             && lhs.frontmatterVerticalPadding == rhs.frontmatterVerticalPadding
             && lhs.frontmatterCornerRadius == rhs.frontmatterCornerRadius
             && lhs.concealedFontSize == rhs.concealedFontSize
-            && lhs.lineHeightMultiple == rhs.lineHeightMultiple
             && lhs.topBottomInset == rhs.topBottomInset
     }
 
@@ -711,7 +728,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         listIndentStep: CGFloat,
         listMarkerCharAdvance: CGFloat,
         taskCheckboxSize: CGFloat,
-        lineHeightMultiple: CGFloat,
         minimumLineHeight: CGFloat
     ) -> NSParagraphStyle {
         let quoteX = CGFloat(blockquoteDepth) * blockquoteIndent
@@ -725,7 +741,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = firstLineHeadIndent
         style.headIndent = headIndent
-        style.lineHeightMultiple = lineHeightMultiple
         style.minimumLineHeight = minimumLineHeight
         return style.copy() as! NSParagraphStyle
     }
