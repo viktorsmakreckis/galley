@@ -351,6 +351,26 @@ final class ClipboardTests: XCTestCase {
         }
     }
 
+    func testPreformattedTextInAnHTMLBlockKeepsItsLines() throws {
+        let markdown = "<div>\n<pre>\none\n  two\n\nthree\n</pre>\nafter\nthis\n</div>\n"
+        for text in [markdown, markdown.replacingOccurrences(of: "\n", with: "\r\n")] {
+            // A blank line ends a <div> block, so the text behind it is Markdown again.
+            let copied = try renderAll(text).plainText
+            XCTAssertTrue(copied.hasPrefix("one\n  two"), copied)
+        }
+        XCTAssertEqual(try renderAll("<pre>\none\n  two\n\nthree\n</pre>\n").plainText, "one\n  two\n\nthree")
+        XCTAssertEqual(try renderAll("<div><pre>a\nb\n</pre>\nc\nd</div>\n").plainText, "a\nb\nc d")
+    }
+
+    func testSelectingOnlyCellsPastTheHeaderCopiesThem() throws {
+        let markdown = "| Flag | Use |\n|---|---|\n| x | y | extra words |\n| `a|b` | text |\n"
+        let engine = DualGrammarEngine(markdown)
+        for (selected, copied) in [("extra words", "extra words"), ("tra wo", "tra wo"), ("text", "text"), ("y | extra", "y")] {
+            let payload = ClipboardFormatter.formatRenderedRichText(in: engine, utf8Range: try byteRange(of: selected, in: markdown))
+            XCTAssertEqual(payload?.plainText, copied, selected)
+        }
+    }
+
     func testSelectionInsideAnHTMLBlockCopiesOnlyTheSelectedText() throws {
         let markdown = "<!-- internal --><div class=\"wide\">first second</div>\n"
         let engine = DualGrammarEngine(markdown)

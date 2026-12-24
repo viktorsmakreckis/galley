@@ -703,6 +703,7 @@ enum MarkdownRichTextExtractor {
         /// The selected cells of a row. As on GitHub, a short row is filled up to `columnCount` and a longer one is cut.
         private mutating func extractPipeTableRow(_ rowNode: TSNode, columnCount: Int) -> [[RichTextInline]] {
             var cells: [[RichTextInline]] = []
+            var cellsPastTheHeader: [[RichTextInline]] = []
             var column = 0
             var afterPipe = false
             var endsSelected = false
@@ -712,13 +713,13 @@ enum MarkdownRichTextExtractor {
             }
 
             let count = ts_node_child_count(rowNode)
-            for idx in 0..<count where column < columnCount {
+            for idx in 0..<count {
                 let child = ts_node_child(rowNode, idx)
                 let childStart = Int(ts_node_start_byte(child))
                 let childEnd = Int(ts_node_end_byte(child))
                 if SyntaxNode.isType(child, "|") {
                     // The tree has no node for a cell with nothing between its pipes.
-                    if afterPipe {
+                    if afterPipe, column < columnCount {
                         column += 1
                         endsSelected = isSelected(emptyCellAt: childStart)
                         if endsSelected {
@@ -732,8 +733,14 @@ enum MarkdownRichTextExtractor {
                     continue
                 }
                 afterPipe = false
-                column += 1
                 let trimmed = trimOuterASCIISpacesAndTabs(SyntaxNode.byteRange(of: child))
+                guard column < columnCount else {
+                    if let clipped = intersect(trimmed, selection) {
+                        cellsPastTheHeader.append(extractInlineNode(child, clipRange: clipped, inPipeTableCell: true))
+                    }
+                    continue
+                }
+                column += 1
                 if let clipped = intersect(trimmed, selection) {
                     cells.append(extractInlineNode(child, clipRange: clipped, inPipeTableCell: true))
                     endsSelected = true
@@ -750,7 +757,8 @@ enum MarkdownRichTextExtractor {
             if endsSelected, selection.upperBound.rawValue >= Int(ts_node_end_byte(rowNode)) {
                 cells += Array(repeating: [], count: columnCount - column)
             }
-            return cells
+            // GitHub cuts cells the header has no column for. A selection of nothing else must not copy nothing.
+            return cells.isEmpty ? cellsPastTheHeader : cells
         }
 
         private func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {
@@ -1782,6 +1790,8 @@ private enum HTMLBlockText {
         var text: [UInt8] = []
         var pendingSpace = false
         var pendingBreak: Bool?
+        var isPreformatted = false
+        var preformattedLineEnds = 0
 
         func flush() {
             MarkdownRichTextExtractor.appendText(String(decoding: text, as: UTF8.self), to: &out)
@@ -1792,13 +1802,14 @@ private enum HTMLBlockText {
             if let hard = pendingBreak {
                 flush()
                 if !out.isEmpty {
-                    out.append(.lineBreak(hard: hard))
+                    out += Array(repeating: .lineBreak(hard: hard), count: max(preformattedLineEnds, 1))
                 }
             } else if pendingSpace, !(out.isEmpty && text.isEmpty) {
                 text.append(0x20)
             }
             pendingBreak = nil
             pendingSpace = false
+            preformattedLineEnds = 0
             text.append(contentsOf: piece)
         }
 
@@ -1808,7 +1819,9 @@ private enum HTMLBlockText {
             if bytes[idx] == UInt8(ascii: "<"), let markup = markup(at: idx, in: bytes, lastTagEnd: lastTagEnd) {
                 if markup.startsLine, selected.overlaps(idx..<markup.end) {
                     pendingBreak = true
+                    preformattedLineEnds = 0
                 }
+                isPreformatted = markup.opensPreformatted ?? isPreformatted
                 idx = markup.end
                 continue
             }
@@ -1825,6 +1838,16 @@ private enum HTMLBlockText {
             }
             if selected.overlaps(idx..<end) {
                 switch bytes[idx] {
+                case 0x0A where isPreformatted:
+                    // The line end right behind `<pre>` is not part of its text.
+                    if pendingBreak == nil || preformattedLineEnds > 0 {
+                        pendingBreak = true
+                        preformattedLineEnds += 1
+                    }
+                case 0x0D where isPreformatted:
+                    break
+                case 0x20 where isPreformatted, 0x09 where isPreformatted:
+                    append(piece)
                 case 0x0A, 0x0D:
                     pendingBreak = pendingBreak ?? false
                 case 0x20, 0x09:
@@ -1839,14 +1862,17 @@ private enum HTMLBlockText {
         return out
     }
 
+    /// `opensPreformatted` is true for `<pre>`, false for `</pre>` and nil for everything else.
+    private typealias Markup = (end: Int, startsLine: Bool, opensPreformatted: Bool?)
+
     /// The comment, tag, declaration or instruction that starts at the `<` at `start`, or nil when that is plain text.
     /// `lastTagEnd` is the last `>` of the block. Without it a block full of `<a` is scanned to its end for each one.
-    private static func markup(at start: Int, in bytes: [UInt8], lastTagEnd: Int) -> (end: Int, startsLine: Bool)? {
+    private static func markup(at start: Int, in bytes: [UInt8], lastTagEnd: Int) -> Markup? {
         let rest = bytes[start...]
         // `<!-->` is a whole comment, so its end may share the two dashes of its start.
         for (open, close, overlap) in [("<!--", "-->", 2), ("<![CDATA[", "]]>", 0), ("<?", "?>", 0), ("<!", ">", 0)]
         where rest.starts(with: open.utf8) {
-            return (end(of: close, in: bytes, from: start + open.utf8.count - overlap) ?? bytes.count, false)
+            return (end(of: close, in: bytes, from: start + open.utf8.count - overlap) ?? bytes.count, false, nil)
         }
 
         var nameStart = start + 1
@@ -1874,7 +1900,8 @@ private enum HTMLBlockText {
         guard let end = tagEnd ?? end(of: ">", in: bytes, from: name.endIndex) else {
             return nil
         }
-        return (end, !inlineTags.contains(String(decoding: name, as: UTF8.self).lowercased()))
+        let tag = String(decoding: name, as: UTF8.self).lowercased()
+        return (end, !inlineTags.contains(tag), tag == "pre" ? nameStart == start + 1 : nil)
     }
 
     private static func end(of marker: String, in bytes: [UInt8], from start: Int) -> Int? {
