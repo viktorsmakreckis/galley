@@ -2002,6 +2002,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         var symbolJumpOK = true
         if let targetSymbol = controller.symbols.last, controller.symbols.count > 1 {
+            // The probe goes on at once and has no time for a jump in motion.
+            controller.editorController.reducesMotion = { true }
             controller.jumpToSymbol(targetSymbol)
             symbolJumpOK = controller.cursorCoordinates.line == targetSymbol.line.oneBased
         }

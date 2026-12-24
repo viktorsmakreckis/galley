@@ -1,0 +1,436 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+private extension Reader {
+    var page: NSRect { editor.scrollView.contentView.bounds }
+    var symbols: [DocumentSymbol] { controller.symbols }
+    var outline: NSTableView {
+        controller.layoutState.mode == .technicalIDE
+            ? controller.documentSymbolsView.tableView
+            : controller.floatingOutlinePopoverView.tableView
+    }
+
+    /// Below the top edge of the page, or `nil` when the heading is not on it.
+    func height(of symbol: DocumentSymbol) -> CGFloat? {
+        lines.first { $0.number == symbol.line.oneBased }?.top
+    }
+
+    /// How far the last line of the text ends above the bottom edge of the page.
+    var spaceBelowText: CGFloat? {
+        lines.last.flatMap { $0.number >= lineCount ? pageHeight - $0.bottom : nil }
+    }
+
+    /// What a click on a row ends in.
+    func click(_ index: Int) {
+        if controller.layoutState.mode == .technicalIDE {
+            controller.documentSymbolsView.activateSymbol(at: index)
+        } else {
+            controller.floatingOutlinePopoverView.activateSymbol(at: index)
+        }
+    }
+
+    func waitForJump() {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while editor.isJumping, Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+        finishEvent()
+    }
+
+    func scroll(to share: CGFloat) {
+        for _ in 0..<4 {
+            editor.scrollView.contentView.scroll(to: NSPoint(x: 0, y: (textView.frame.height - pageHeight) * share))
+            editor.scrollView.reflectScrolledClipView(editor.scrollView.contentView)
+            finishEvent()
+        }
+    }
+
+    func press(_ character: Int, keyCode: UInt16) {
+        let characters = String(UnicodeScalar(character)!)
+        window.sendEvent(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .function,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!)
+        finishEvent()
+    }
+
+    func pressEnd() { press(NSEndFunctionKey, keyCode: 119) }
+    func pressHome() { press(NSHomeFunctionKey, keyCode: 115) }
+    func pressPageDown() { press(NSPageDownFunctionKey, keyCode: 121) }
+}
+
+@MainActor
+final class JumpAndOutlineTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-jump-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    private static let releaseSpec = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("docs/release-and-homebrew/SPEC.md")
+
+    /// Wrapped rows, code and prose, so that a guess of a height far away is wrong.
+    private static func harbours(_ count: Int) -> String {
+        let story = String(repeating: "The crew of the *Gull* waited for the tide and mended the nets. ", count: 4)
+        let sections = (1...count).map { n -> String in
+            let rows = (1...(3 + n % 5 * 4)).map { "| Gull \(n)-\($0) | \($0 % 3 == 0 ? story : "in port") |" }
+            let code = (0..<(n % 4 * 9)).map { "hoist(sail, at: \($0))" }
+            return "## Harbour \(n)\n\n\(story)\n\n| Boat | Story |\n|---|---|\n" + rows.joined(separator: "\n")
+                + "\n\n```swift\n" + code.joined(separator: "\n") + "\n```\n\n"
+        }
+        return "# Harbours\n\n" + sections.joined() + "## Last harbour\n\nAll boats are home.\n"
+    }
+
+    /// Under 64 KB, so that the outline follows each letter at once.
+    private static let manyHeadings = "# Title\n\n" + (1...60).map { "## Part \($0)\n\nText\n\n" }.joined()
+
+    private func write(_ text: String, as name: String) throws -> URL {
+        let file = folder.appendingPathComponent(name)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    /// TextKit guesses most heights in the last one.
+    private func documents() throws -> [URL] {
+        [
+            Self.releaseSpec,
+            try write(Self.harbours(20), as: "tables.md"),
+            try write(Self.harbours(150), as: "long.md")
+        ]
+    }
+
+    /// Over about 2,050 lines, TextKit forgets the heights off screen.
+    private func manyLines() throws -> URL {
+        let lines = (1...3_000).map { $0 % 100 == 0 ? "## Part \($0 / 100)" : "Line \($0)" }
+        return try write(lines.joined(separator: "\n") + "\n", as: "many-lines.md")
+    }
+
+    private func open(_ file: URL, _ mode: EditorChromeMode = .technicalIDE, animated: Bool = false) throws -> Reader {
+        let reader = try Reader(file, mode: mode)
+        reader.editor.reducesMotion = { !animated }
+        if mode == .monospaceWriter {
+            reader.controller.setOutlineVisible(true)
+        }
+        reader.finishEvent()
+        addTeardownBlock { @MainActor in reader.close() }
+        return reader
+    }
+
+    private func open(_ text: String, _ mode: EditorChromeMode = .technicalIDE, animated: Bool = false) throws -> Reader {
+        try open(write(text, as: "\(UUID().uuidString).md"), mode, animated: animated)
+    }
+
+    private func assertHeight(
+        of symbol: DocumentSymbol,
+        in reader: Reader,
+        _ moment: String = "",
+        line: UInt = #line
+    ) {
+        guard let height = reader.height(of: symbol) else {
+            return XCTFail("\(moment) \(symbol.title) is not on the page", line: line)
+        }
+        XCTAssertEqual(height, 24, accuracy: 1, "\(moment) \(symbol.title)", line: line)
+    }
+
+    // MARK: - Where a heading lands
+
+    private func assertEveryHeadingLands(in file: URL, _ mode: EditorChromeMode) throws {
+        let reader = try open(file, mode)
+        let last = reader.symbols.count - 1
+        let step = max(1, last / 12)
+        for index in Array(stride(from: 0, to: last, by: step)) + [last - 1, last] {
+            for (name, share) in [("top", 0), ("middle", 0.5), ("bottom", 1)] as [(String, CGFloat)] {
+                reader.scroll(to: share)
+                reader.click(index)
+                reader.finishEvent()
+                assertHeight(of: reader.symbols[index], in: reader, "\(file.lastPathComponent), \(mode), from the \(name):")
+            }
+            if index > 0 {
+                reader.click(index - 1)
+                reader.finishEvent()
+                reader.click(index)
+                reader.finishEvent()
+                assertHeight(of: reader.symbols[index], in: reader, "\(file.lastPathComponent), \(mode), from the one before:")
+            }
+            XCTAssertEqual(reader.controller.activeSymbolIndex, index)
+        }
+    }
+
+    func testEveryHeadingLandsAtTheHeightOfTheFirstLine() throws {
+        for file in try documents() {
+            try assertEveryHeadingLands(in: file, .technicalIDE)
+        }
+    }
+
+    func testEveryHeadingLandsAtTheHeightOfTheFirstLineInTheWriter() throws {
+        for file in try documents() {
+            try assertEveryHeadingLands(in: file, .monospaceWriter)
+        }
+    }
+
+    func testEveryHeadingOfManyLinesLandsAtTheHeightOfTheFirstLine() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            try assertEveryHeadingLands(in: manyLines(), mode)
+        }
+    }
+
+    func testALinkToAHeadingLandsWhereAnOutlineClickDoes() throws {
+        let reader = try open(Self.harbours(20))
+        for symbol in [reader.symbols[20], reader.symbols[4], reader.symbols[21], reader.symbols[0]] {
+            reader.textView.onFollowLink?(.documentAnchor(slug: symbol.slug))
+            reader.finishEvent()
+            assertHeight(of: symbol, in: reader)
+        }
+        reader.scroll(to: 0.5)
+        reader.textView.onFollowLink?(.documentAnchor(slug: ""))
+        XCTAssertEqual(reader.page.minY, 0)
+    }
+
+    func testAHeadingLandsBelowTheFindBar() throws {
+        let reader = try open(Self.harbours(20))
+        reader.editor.find.open()
+        reader.finishEvent()
+        for index in [21, 5, 20] {
+            reader.click(index)
+            reader.finishEvent()
+            assertHeight(of: reader.symbols[index], in: reader)
+        }
+    }
+
+    func testTheHeadingStaysWhereItLandedWhenThePageChanges() throws {
+        let reader = try open(Self.harbours(20))
+        let other = try write("# Other\n", as: "other.md")
+        for index in [7, 21] {
+            reader.click(index)
+            reader.finishEvent()
+            let heading = reader.symbols[index]
+            XCTAssertEqual(reader.editor.readingPosition?.y ?? 0, 24, accuracy: 1)
+            reader.window.setContentSize(NSSize(width: 1_000, height: 800))
+            reader.finishEvent()
+            assertHeight(of: heading, in: reader, "narrower")
+            reader.controller.toggleViewMode(nil)
+            reader.finishEvent()
+            assertHeight(of: heading, in: reader, "the other view mode")
+            reader.controller.toggleViewMode(nil)
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            try reader.controller.openStandaloneFile(at: other)
+            _ = try reader.controller.selectWorkspace(id: workspace.id)
+            reader.window.setContentSize(NSSize(width: 1_280, height: 800))
+            reader.finishEvent()
+            assertHeight(of: heading, in: reader, "back in the Workspace")
+        }
+    }
+
+    // MARK: - Motion
+
+    func testAFarJumpComesFromTheRightSideAndMarksOneRow() throws {
+        let reader = try open(Self.harbours(20), animated: true)
+        for (index, isBelow) in [(15, true), (3, false), (21, true)] {
+            var places: [CGFloat] = []
+            var rows: [Int?] = []
+            reader.click(index)
+            while reader.editor.isJumping, places.count < 1_000 {
+                reader.finishEvent()
+                places.append(reader.page.minY)
+                rows.append(reader.controller.activeSymbolIndex)
+                usleep(2_000)
+            }
+            reader.finishEvent()
+            assertHeight(of: reader.symbols[index], in: reader)
+            XCTAssertGreaterThan(places.count, 5)
+            let distances = places.map { isBelow ? reader.page.minY - $0 : $0 - reader.page.minY }
+            XCTAssertEqual(try XCTUnwrap(distances.first), reader.pageHeight / 3, accuracy: 60)
+            XCTAssertTrue(zip(distances, distances.dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(distances)")
+            XCTAssertEqual(Set(rows), [index])
+        }
+    }
+
+    func testTheLastClickWins() throws {
+        let reader = try open(Self.harbours(20), animated: true)
+        for index in [15, 3, 9] {
+            reader.click(index)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+        }
+        reader.waitForJump()
+        assertHeight(of: reader.symbols[9], in: reader)
+        XCTAssertEqual(reader.controller.activeSymbolIndex, 9)
+    }
+
+    func testScrollingByHandStopsAJump() throws {
+        let reader = try open(Self.harbours(20), animated: true)
+        reader.click(15)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+        XCTAssertTrue(reader.editor.isJumping)
+        let before = try XCTUnwrap(reader.height(of: reader.symbols[15]))
+        reader.turnWheel(by: -40)
+        XCTAssertFalse(reader.editor.isJumping)
+        let stopped = try XCTUnwrap(reader.height(of: reader.symbols[15]))
+        XCTAssertGreaterThan(stopped, 60)
+        XCTAssertGreaterThan(stopped, before - 60)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        XCTAssertEqual(try XCTUnwrap(reader.height(of: reader.symbols[15])), stopped, accuracy: 0.5)
+    }
+
+    func testTheFindBarDoesNotStopAJump() throws {
+        let reader = try open(Self.harbours(20), animated: true)
+        reader.click(15)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+        reader.editor.find.open()
+        reader.waitForJump()
+        assertHeight(of: reader.symbols[15], in: reader)
+    }
+
+    // MARK: - The end of the text
+
+    /// The last heading stands as high as it can, with the room below it.
+    private func openAtTheEnd(_ mode: EditorChromeMode = .technicalIDE, _ file: URL? = nil) throws -> Reader {
+        let reader = try file.map { try open($0, mode) } ?? open(Self.harbours(20), mode)
+        reader.click(reader.symbols.count - 1)
+        reader.finishEvent()
+        reader.turnWheel(by: 500)
+        assertHeight(of: reader.symbols.last!, in: reader, "at the very end")
+        return reader
+    }
+
+    func testTheFindBarLeavesTheEndOfTheTextAlone() throws {
+        for file in try documents() + [manyLines()] {
+            let reader = try openAtTheEnd(.technicalIDE, file)
+            func screenHeight() -> CGFloat? {
+                reader.height(of: reader.symbols.last!).map { $0 + reader.editor.scrollView.contentView.frame.minY }
+            }
+            let line = reader.lines.last!
+            func lastLine() -> CGFloat {
+                (reader.lines.last?.top ?? .infinity) + reader.editor.scrollView.contentView.frame.minY
+            }
+            let before = lastLine()
+            for _ in 0..<2 {
+                reader.editor.find.open()
+                reader.finishEvent()
+                XCTAssertEqual(reader.lines.last?.number, line.number)
+                XCTAssertEqual(lastLine(), before, accuracy: 0.5, "\(file.lastPathComponent), open")
+                reader.editor.find.close()
+                reader.finishEvent()
+                XCTAssertEqual(lastLine(), before, accuracy: 0.5, "\(file.lastPathComponent), closed")
+                XCTAssertEqual(try XCTUnwrap(screenHeight()), 24, accuracy: 1)
+            }
+        }
+    }
+
+    func testEndStopsAtTheEndOfTheTextFirst() throws {
+        for file in try documents() + [manyLines()] {
+            let reader = try open(file)
+            for start in [CGFloat(0), 0.5] {
+                reader.scroll(to: start)
+                reader.pressEnd()
+                let space = try XCTUnwrap(reader.spaceBelowText, file.lastPathComponent)
+                XCTAssertEqual(space, 24, accuracy: 1, file.lastPathComponent)
+                reader.pressEnd()
+                assertHeight(of: reader.symbols.last!, in: reader, "\(file.lastPathComponent), second press:")
+                reader.pressHome()
+                XCTAssertEqual(reader.page.minY, 0)
+            }
+        }
+    }
+
+    func testAnotherWindowHeightLeavesTheEndOfTheTextAlone() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            for file in try documents() + [manyLines()] {
+                let reader = try openAtTheEnd(mode, file)
+                for height in stride(from: CGFloat(820), through: 1_100, by: 40) {
+                    reader.window.setContentSize(NSSize(width: 1_280, height: height))
+                    reader.finishEvent()
+                    assertHeight(of: reader.symbols.last!, in: reader, "\(file.lastPathComponent), \(height) high:")
+                }
+                reader.window.setContentSize(NSSize(width: 1_280, height: 800))
+                reader.finishEvent()
+                assertHeight(of: reader.symbols.last!, in: reader, "\(file.lastPathComponent), as before:")
+            }
+        }
+    }
+
+    func testEditingAtTheEndLeavesThePageAlone() throws {
+        for file in try documents().dropFirst() + [manyLines()] {
+            let reader = try openAtTheEnd(.technicalIDE, file)
+            let heading = reader.symbols.last!
+            let top = try XCTUnwrap(reader.height(of: heading))
+            reader.editor.setSelection(NSRange(location: reader.textView.galleyTextStorage.length, length: 0))
+            func assertStill(_ moment: String) {
+                reader.finishEvent()
+                XCTAssertEqual(reader.height(of: heading) ?? .infinity, top, accuracy: 0.01, "\(file.lastPathComponent) \(moment)")
+            }
+            for word in ["a", "\n", "\n", "word ", "\n", String(repeating: "long ", count: 60)] {
+                reader.type(word)
+                assertStill("after typing \(word)")
+            }
+            for press in 1...8 {
+                reader.textView.deleteWordBackward(nil)
+                assertStill("after deletion \(press)")
+            }
+            reader.type("\n## New\n\n")
+            reader.controller.refreshMetadataImmediately()
+            assertStill("after a new heading")
+            XCTAssertEqual(reader.symbols.last?.title, "New")
+            reader.turnWheel(by: 2_000)
+            reader.turnWheel(by: 2_000)
+            assertHeight(of: reader.symbols.last!, in: reader)
+        }
+    }
+
+    func testThereIsNoMoreRoomThanTheLastHeadingNeeds() throws {
+        let fits = try open("# One\n\nText\n\n## Two\n\nText\n")
+        fits.click(1)
+        fits.finishEvent()
+        fits.turnWheel(by: 200)
+        XCTAssertEqual(fits.page.minY, 0)
+        XCTAssertEqual(fits.textView.frame.height, fits.pageHeight)
+
+        let long = try open(Self.harbours(4) + String(repeating: "A line about the sea.\n\n", count: 60))
+        long.scroll(to: 1)
+        long.turnWheel(by: 2_000)
+        XCTAssertEqual(try XCTUnwrap(long.spaceBelowText), 24, accuracy: 1)
+
+        let plain = try open(String(repeating: "A line about the sea.\n\n", count: 90))
+        plain.scroll(to: 1)
+        plain.turnWheel(by: 2_000)
+        XCTAssertEqual(try XCTUnwrap(plain.spaceBelowText), 24, accuracy: 1)
+    }
+
+    // MARK: - A change that Undo brings back
+
+    func testAChangeOnThePageIsShownWithoutMovingIt() throws {
+        let reader = try open(Self.harbours(20))
+        reader.scroll(to: 0.4)
+        let lines = reader.lines
+        let before = reader.page.minY
+        for line in [lines[1], lines[lines.count / 2], lines[lines.count - 2]] {
+            let start = try XCTUnwrap(DocumentLineIndex(oneBased: line.number))
+            let range = try XCTUnwrap(reader.editor.documentState.engine.bridge.lineUTF16Range(for: start))
+            reader.editor.jump(to: NSRange(location: range.lowerBound.rawValue, length: 0), placing: .onPage)
+            XCTAssertEqual(reader.page.minY, before, "line \(line.number)")
+        }
+        let far = reader.symbols.last!.utf16Range.lowerBound.rawValue
+        reader.editor.jump(to: NSRange(location: 0, length: far), placing: .onPage)
+        XCTAssertEqual(reader.page.minY, before, "a change around the page")
+        reader.editor.jump(to: NSRange(location: reader.symbols[2].utf16Range.lowerBound.rawValue, length: 0), placing: .onPage)
+        reader.finishEvent()
+        let landed = try XCTUnwrap(reader.height(of: reader.symbols[2]))
+        XCTAssertEqual(landed, reader.pageHeight / 2, accuracy: 30)
+    }
+}

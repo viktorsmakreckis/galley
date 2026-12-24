@@ -21,6 +21,8 @@ public final class GalleyTextView: NSTextView {
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+    internal var heightForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var onScrollToEnd: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
@@ -643,8 +645,11 @@ public final class GalleyTextView: NSTextView {
         keepTextInPlace(end)
     }
 
+    /// AppKit asks for the height of the text. The room below it has to change in the same step. In a second one, the page
+    /// would be too short in between, and that scrolls it.
     public override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
+        let height = max(newSize.height, heightForLastHeading?(newSize.height) ?? 0)
+        super.setFrameSize(NSSize(width: newSize.width, height: height))
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
             return
@@ -762,6 +767,13 @@ public final class GalleyTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+    }
+
+    public override func scrollToEndOfDocument(_ sender: Any?) {
+        guard let onScrollToEnd else {
+            return super.scrollToEndOfDocument(sender)
+        }
+        onScrollToEnd()
     }
 
     public override func moveRight(_ sender: Any?) {

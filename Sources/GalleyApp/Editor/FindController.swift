@@ -105,7 +105,7 @@ public final class FindController: FindBarViewDelegate {
         guard isOpen else {
             return
         }
-        var position = editor.readingPosition
+        var position = editor.placeToKeep
         if let origin = previewOrigin {
             previewOrigin = nil
             moveSelection(to: origin.selection)
@@ -342,7 +342,7 @@ public final class FindController: FindBarViewDelegate {
         }
         let range = matches[index].range.nsRange
         moveSelection(to: range)
-        editor.reveal(range)
+        editor.jump(to: range, placing: .center)
     }
 
     private func moveSelection(to range: NSRange) {

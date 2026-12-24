@@ -312,7 +312,7 @@ final class FindDrawingEditorTests: XCTestCase {
         for location in [0, 5, 8_250, 16_494] {
             let word = NSRange(location: location, length: 4)
             editor.select(word)
-            editor.controller.reveal(word)
+            editor.controller.jump(to: word, placing: .center)
             editor.waitForScrolling()
             editor.select(NSRange(location: editor.text.utf16.count, length: 0))
             highlights.matchHighlights = .none

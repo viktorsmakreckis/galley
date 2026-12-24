@@ -112,7 +112,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public private(set) lazy var find = FindController(editor: self, scrollView: editorScrollView)
-    private var scrollTask: Task<Void, Never>?
+    private var jumpTask: Task<Void, Never>?
+    /// From the start of a jump until the page stands still.
+    private(set) var isJumping = false
+    var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     public private(set) var syncPhase: EditorSyncPhase = .idle
     public private(set) var currentFileURL: URL?
@@ -152,6 +155,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// The place that was last given back, and where its line came to stand, which can be lower near the end.
     /// Gone for good once the reader scrolls or edits.
     private var restored: (position: ReadingPosition, y: CGFloat)?
+
+    /// Where the last heading starts. The room below the text depends on it.
+    var lastHeading: Int? {
+        didSet {
+            guard lastHeading != oldValue else {
+                return
+            }
+            // Not at once, because this can come in the middle of an edit.
+            DispatchQueue.main.async { [weak self] in
+                self?.updateRoomBelowText()
+            }
+        }
+    }
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -247,6 +263,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.keepTextInPlace = keepTextInPlace
         scroll.keepTextInPlace = keepTextInPlace
+        editorView.heightForLastHeading = { [weak self] heightOfText in
+            guard let self, isNearEnd(ofHeight: heightOfText) else {
+                return nil
+            }
+            return heightForLastHeading()
+        }
+        editorView.onScrollToEnd = { [weak self] in
+            self?.scrollToEnd()
+        }
         layoutDelegate.onDidDrawFragment = { [weak self] in
             self?.completeEditToFrameInterval()
         }
@@ -260,6 +285,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleViewportBoundsDidChange()
+            }
+        }
+        let scrollTokens = [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification].map { name in
+            center.addObserver(forName: name, object: scroll, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.stopJump()
+                }
             }
         }
         let openGroupToken = center.addObserver(
@@ -289,7 +321,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleRedoPerformed()
             }
         }
-        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken]
+        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken] + scrollTokens
     }
 
     deinit {
@@ -816,8 +848,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         syncPhase = .idle
 
-        scrollTask?.cancel()
-        scrollTask = nil
+        stopJump()
         restored = nil
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -1419,9 +1450,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let position else {
             return
         }
+        stopJump()
         scroll {
             y(ofLineWith: position.character).map { scrollView.contentView.bounds.minY + $0 - position.y }
         }
+        remember(position)
+    }
+
+    private func remember(_ position: ReadingPosition) {
         restored = y(ofLineWith: position.character).map { (position, $0) }
     }
 
@@ -1439,6 +1475,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     func restore(verticalScrollOffset: CGFloat) {
+        stopJump()
         scroll { verticalScrollOffset }
     }
 
@@ -1448,11 +1485,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// A text whose heights still change after eight steps gets the step that came closest to its target. The page is
     /// then off by what was missing there.
     func scroll(to target: () -> CGFloat?) {
-        scrollTask?.cancel()
-        scrollTask = nil
         let clipView = scrollView.contentView
         func reachable() -> CGFloat? {
-            target().map { min(max(0, $0), max(0, textView.frame.height - clipView.bounds.height)) }
+            target().map(nearestReachable)
         }
         guard var next = reachable() else {
             return
@@ -1476,6 +1511,83 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         restoreScrollY(closest.offset)
         layoutVisibleViewport()
+    }
+
+    private var scrollLimit: CGFloat {
+        max(0, textView.frame.height - scrollView.contentView.bounds.height)
+    }
+
+    private func nearestReachable(_ scrollY: CGFloat) -> CGFloat {
+        if scrollY > scrollLimit {
+            makeRoomBelowText()
+        }
+        return min(max(0, scrollY), scrollLimit)
+    }
+
+    // MARK: - Room below the text
+
+    private func makeRoomBelowText() {
+        if let height = heightForLastHeading(), height > textView.frame.height {
+            textView.setFrameSize(NSSize(width: textView.frame.width, height: height))
+        }
+    }
+
+    /// Further away nobody can see the room, and to measure it would lay out text for nothing.
+    private func isNearEnd(ofHeight height: CGFloat) -> Bool {
+        scrollView.contentView.bounds.maxY + scrollView.bounds.height >= height
+    }
+
+    private func updateRoomBelowText() {
+        if isNearEnd(ofHeight: textView.frame.height) {
+            makeRoomBelowText()
+        }
+    }
+
+    /// Lets the last heading reach the top of the page. `nil` when the text is high enough for that, or fits the page. A
+    /// bar covers a part of the page and changes nothing here, so that the text can stay where it is when the bar comes
+    /// and goes.
+    private func heightForLastHeading() -> CGFloat? {
+        guard let lastHeading, let heading = makeTextRange(for: NSRange(location: lastHeading, length: 0)) else {
+            return nil
+        }
+        let page = scrollView.bounds.height
+        let margins = 2 * textView.textContainerOrigin.y
+        var top: CGFloat?
+        var bottom: CGFloat = 0
+        // Never more than one page, because this can run for every step of a scroll.
+        textView.galleyTextLayoutManager.enumerateTextLayoutFragments(
+            from: heading.location,
+            options: [.ensuresLayout, .ensuresExtraLineFragment]
+        ) { fragment in
+            top = top ?? fragment.layoutFragmentFrame.minY
+            bottom = fragment.layoutFragmentFrame.maxY
+            return bottom + margins < (top ?? 0) + page
+        }
+        guard let top, bottom + margins < top + page, bottom + margins > page else {
+            return nil
+        }
+        return (top + page).rounded(.up)
+    }
+
+    private var heightOfText: CGFloat {
+        let layoutManager = textView.galleyTextLayoutManager
+        var bottom: CGFloat = 0
+        layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.endLocation,
+            options: [.reverse, .ensuresLayout, .ensuresExtraLineFragment]
+        ) { fragment in
+            bottom = fragment.layoutFragmentFrame.maxY
+            return false
+        }
+        return bottom + 2 * textView.textContainerOrigin.y
+    }
+
+    /// Stops where the text ends, and goes on into the room below it the next time.
+    private func scrollToEnd() {
+        stopJump()
+        let page = scrollView.contentView.bounds
+        let isAtEnd = page.maxY > heightOfText - 1
+        scroll { isAtEnd ? .infinity : heightOfText - page.height }
     }
 
     private func y(ofLineWith character: Int) -> CGFloat? {
@@ -1515,7 +1627,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// The first line of the page stays where it is while `change` gives the text another width, look or bar above it.
     /// Inside another change, the outer one decides.
     func keepingTextInPlace(_ change: () -> Void) {
-        keepingText(at: isKeepingTextInPlace ? nil : readingPosition, change)
+        keepingText(at: isKeepingTextInPlace ? nil : placeToKeep, change)
+    }
+
+    /// A jump on its way looks its target up again by itself.
+    var placeToKeep: ReadingPosition? {
+        isJumping ? nil : readingPosition
     }
 
     func keepingText(at position: ReadingPosition?, _ change: () -> Void) {
@@ -1532,66 +1649,96 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         CATransaction.commit()
     }
 
-    func reveal(_ range: NSRange) {
-        let isOnTheWay = scrollTask != nil
-        scrollTask?.cancel()
-        scrollTask = nil
-        let clipView = scrollView.contentView
-        let height = clipView.bounds.height
-        let comfortable = clipView.bounds.insetBy(dx: 0, dy: min(8, height / 4))
-        guard let line = selectionFrames(for: range).first,
-              isOnTheWay || line.minY < comfortable.minY || line.maxY > comfortable.maxY
-        else {
-            return
-        }
+    // MARK: - Jumps
 
-        for _ in 0..<3 {
-            guard let target = scrollY(centering: range), abs(target - clipView.bounds.minY) > height / 2 else {
-                break
-            }
-            restoreScrollY(target + (target > clipView.bounds.minY ? -1 : 1) * height / 3)
-            layoutVisibleViewport()
-        }
-        guard let target = scrollY(centering: range) else {
+    /// Where a jump puts the first line of its target, below the top edge of the page or the bar that covers it.
+    enum JumpPlacement {
+        /// As high as the first line of a document stands, wherever the page was before.
+        case top
+        /// In the middle, unless the line is easy to see already.
+        case center
+        /// In the middle, unless a part of the target is on the page already.
+        case onPage
+    }
+
+    private func stopJump() {
+        jumpTask?.cancel()
+        isJumping = false
+    }
+
+    /// The only way to show another place in the text. The last jump wins.
+    func jump(to range: NSRange, placing placement: JumpPlacement) {
+        let isOnTheWay = isJumping
+        stopJump()
+        guard isOnTheWay || !isInPlace(range, for: placement), let target = scrollY(for: range, placing: placement) else {
             return
         }
-        guard scrollView.window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            center(range)
+        isJumping = true
+        guard scrollView.window?.isVisible == true, !reducesMotion() else {
+            land(on: range, placing: placement)
             return
         }
+        let clipView = scrollView.contentView
+        let page = clipView.bounds.height
+        if abs(target - clipView.bounds.minY) > page / 2 {
+            // Close enough to see the text move, and far enough to see from where.
+            let start = (target > clipView.bounds.minY ? -1 : 1) * page / 3
+            scroll { scrollY(for: range, placing: placement).map { $0 + start } }
+        }
+        let distance = clipView.bounds.minY - (scrollY(for: range, placing: placement) ?? target)
         let duration: Duration = .milliseconds(180)
-        let distance = clipView.bounds.minY - target
         let start = ContinuousClock.now
-        scrollTask = Task { [weak self] in
-            // The target is looked up again for every step, because the text can move while TextKit lays it out.
+        jumpTask = Task { [weak self] in
             while !Task.isCancelled, let self {
                 let remaining = 1 - start.duration(to: .now) / duration
-                guard remaining > 0, let target = scrollY(centering: range) else {
-                    center(range)
-                    scrollTask = nil
+                guard remaining > 0, abs(distance) > 0.5 else {
+                    land(on: range, placing: placement)
                     return
                 }
-                restoreScrollY(target + distance * pow(remaining, 3))
-                layoutVisibleViewport()
+                scroll { scrollY(for: range, placing: placement).map { $0 + distance * pow(remaining, 3) } }
                 try? await Task.sleep(for: .milliseconds(8))
             }
         }
     }
 
-    private func center(_ range: NSRange) {
-        for _ in 0..<3 {
-            guard let target = scrollY(centering: range), abs(target - scrollView.contentView.bounds.minY) > 0.5 else {
-                return
-            }
-            restoreScrollY(target)
-            layoutVisibleViewport()
+    private func land(on range: NSRange, placing placement: JumpPlacement) {
+        scroll { scrollY(for: range, placing: placement) }
+        isJumping = false
+        // The heading is what the reader looks at now, and not the end of the section above it.
+        if placement == .top, let y = y(ofLineWith: range.location) {
+            remember(ReadingPosition(character: range.location, y: y))
         }
     }
 
-    private func scrollY(centering range: NSRange) -> CGFloat? {
-        let height = scrollView.contentView.bounds.height
-        return selectionFrames(for: range).first.map {
-            min(max(0, $0.midY - height / 2), max(0, textView.frame.height - height))
+    private func isInPlace(_ range: NSRange, for placement: JumpPlacement) -> Bool {
+        let page = scrollView.contentView.bounds
+        switch placement {
+        case .top:
+            return false
+        case .center:
+            let comfortable = page.insetBy(dx: 0, dy: min(8, page.height / 4))
+            guard let line = selectionFrames(for: range).first else {
+                return true
+            }
+            return comfortable.minY <= line.minY && line.maxY <= comfortable.maxY
+        case .onPage:
+            let end = NSRange(location: max(range.location, NSMaxRange(range) - 1), length: 0)
+            guard let first = selectionFrames(for: NSRange(location: range.location, length: 0)).first,
+                  let last = selectionFrames(for: end).last
+            else {
+                return true
+            }
+            return min(last.maxY, page.maxY) - max(first.minY, page.minY) >= first.height / 2
+        }
+    }
+
+    private func scrollY(for range: NSRange, placing placement: JumpPlacement) -> CGFloat? {
+        selectionFrames(for: range).first.map { line in
+            let y = switch placement {
+            case .top: line.minY - textView.textContainerOrigin.y
+            case .center, .onPage: line.midY - scrollView.contentView.bounds.height / 2
+            }
+            return nearestReachable(y)
         }
     }
 
@@ -1852,6 +1999,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         find.textDidChange(in: oldNSRange, delta: delta)
         shiftPendingDirtyRanges(past: oldNSRange, delta: delta, newTotalLength: textStorage.length)
+        if let lastHeading, lastHeading >= NSMaxRange(oldNSRange) {
+            self.lastHeading = lastHeading + delta
+        }
 
         let backing = textStorage.string as NSString
         let safeLoc = min(max(0, editedRange.location), backing.length)
@@ -1971,6 +2121,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 storage.endEditing()
             }
             syncPhase = previousPhase
+
+            let layoutManager = textView.galleyTextLayoutManager
+            // AppKit scrolls to the caret next. Where the text above it has no layout, AppKit would go by a guess and could
+            // leave a page that shows the caret already.
+            let nearby = documentState.currentPlan.viewportUTF16Range.nsRange
+            for dirty in coalesced where NSIntersectionRange(dirty, nearby).length > 0 {
+                let end = min(NSMaxRange(dirty), savedSelection.location)
+                if end > dirty.location,
+                   let aboveCaret = makeTextRange(for: NSRange(location: dirty.location, length: end - dirty.location))
+                {
+                    layoutManager.ensureLayout(for: aboveCaret)
+                }
+            }
 
             let clampedLoc = min(max(0, savedSelection.location), storage.length)
             let clampedLen = min(max(0, savedSelection.length), storage.length - clampedLoc)
@@ -2215,6 +2378,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
         documentState.updateViewportLines(startLine...max(startLine, endLine))
+        updateRoomBelowText()
     }
 
     private func totalLineFragmentCountIfLaidOut(in range: NSRange) -> Int? {
