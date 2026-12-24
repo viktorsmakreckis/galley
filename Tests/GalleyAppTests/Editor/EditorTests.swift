@@ -2016,7 +2016,7 @@ final class EditorTests: XCTestCase {
                 let col1Del = (col1Text as NSString).range(of: "del")
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Ital.location, effectiveRange: nil) as? NSFont, theme.tableBodyItalicFont)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Code.location, effectiveRange: nil) as? NSFont, theme.tableInlineCodeFont)
-                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.inlineCodeBackground, at: col1Code.location, effectiveRange: nil) as? NSColor, theme.inlineCodeBackgroundColor)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.inlineCodeBackground, at: col1Code.location, effectiveRange: nil) as? NSColor, theme.tableCodeBackgroundColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.foregroundColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.underlineColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.strikethroughColor, at: col1Del.location, effectiveRange: nil) as? NSColor, theme.secondaryTextColor)
@@ -2042,7 +2042,7 @@ final class EditorTests: XCTestCase {
                 let activeLinkInfo = try paragraphAttributedString(atUTF16Offset: autolinkHost.location, in: controller)
 
                 XCTAssertEqual(activeBodyInfo.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
-                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.revealedDelimiterColor)
                 XCTAssertEqual(activeBoldInfo.paragraph.attribute(.font, at: activeBoldInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
                 XCTAssertEqual(activeItalInfo.paragraph.attribute(.font, at: activeItalInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableItalicFont)
                 XCTAssertEqual(activeCodeInfo.paragraph.attribute(.font, at: activeCodeInfo.localOffset, effectiveRange: nil) as? NSFont, theme.inlineCodeFont)
@@ -2233,7 +2233,7 @@ final class EditorTests: XCTestCase {
         XCTAssertTrue(revealedPr19.isActive)
         XCTAssertFalse(revealedPr20.isActive)
         XCTAssertEqual(revealedPr19Info.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
-        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.revealedDelimiterColor)
 
         controller.setSelection(NSRange(location: 0, length: 0))
         hosted.refreshLayout()
@@ -2631,7 +2631,6 @@ final class EditorTests: XCTestCase {
             ("tableHeaderBorderColor", theme.tableHeaderBorderColor),
             ("tableGridLineColor", theme.tableGridLineColor),
             ("tableActiveRowBackgroundColor", theme.tableActiveRowBackgroundColor),
-            ("tablePipeColor", theme.tablePipeColor),
             ("tableDelimiterColor", theme.tableDelimiterColor),
             ("frontmatterBackgroundColor", theme.frontmatterBackgroundColor),
             ("frontmatterBorderColor", theme.frontmatterBorderColor),

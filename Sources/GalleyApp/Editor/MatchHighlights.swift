@@ -45,6 +45,17 @@ extension Array {
     }
 }
 
+extension CGContext {
+    /// Between pixels, a thin border is drawn wider and fainter, and two see-through fills that meet show a seam.
+    func onWholePixels(_ box: CGRect) -> CGRect {
+        let pixels = convertToDeviceSpace(box)
+        let (minX, minY) = (pixels.minX.rounded(), pixels.minY.rounded())
+        return convertToUserSpace(
+            CGRect(x: minX, y: minY, width: pixels.maxX.rounded() - minX, height: pixels.maxY.rounded() - minY)
+        )
+    }
+}
+
 enum MatchHighlightStyle {
     /// In Dark it is hardly lighter than the page, so that links and code on it stay readable. The border makes it visible.
     private static let match = ChromePalette.adaptiveColor(light: 0xFFEFA8, dark: 0x401C00)
@@ -67,11 +78,19 @@ enum MatchHighlightStyle {
         )
     }
 
-    /// Tints what is already drawn, so the text keeps its colors.
-    static func draw(_ boxes: [CGRect], in context: CGContext) {
+    /// Tints what is already drawn, so the text keeps its colors. A paragraph is drawn without the page below it, and
+    /// blending needs all of the ground, so the page is added under the boxes in `seeThrough`.
+    static func draw(_ boxes: [CGRect], seeThrough: [CGRect], in context: CGContext) {
         let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let boxes = boxes.map { isDark ? onWholePixels(visible($0), in: context) : visible($0) }
+        let boxes = boxes.map { isDark ? context.onWholePixels(visible($0)) : visible($0) }
         context.saveGState()
+        context.saveGState()
+        context.addPath(outline(of: boxes))
+        context.clip()
+        context.setBlendMode(.destinationOver)
+        context.setFillColor(ChromePalette.canvasBackground.cgColor)
+        context.fill(seeThrough.map { context.onWholePixels(visible($0)) })
+        context.restoreGState()
         context.setBlendMode(isDark ? .screen : .multiply)
         context.setFillColor(match.cgColor)
         context.addPath(outline(of: boxes))
@@ -89,15 +108,6 @@ enum MatchHighlightStyle {
 
     private static func visible(_ box: CGRect) -> CGRect {
         box.width < 1 ? box.insetBy(dx: -1, dy: 0) : box
-    }
-
-    /// Between pixels, a thin border would be drawn wider and fainter.
-    private static func onWholePixels(_ box: CGRect, in context: CGContext) -> CGRect {
-        let pixels = context.convertToDeviceSpace(box)
-        let (minX, minY) = (pixels.minX.rounded(), pixels.minY.rounded())
-        return context.convertToUserSpace(
-            CGRect(x: minX, y: minY, width: pixels.maxX.rounded() - minX, height: pixels.maxY.rounded() - minY)
-        )
     }
 
     /// Covers what is already drawn. `drawText` draws the text again, in the one color that suits the fill.

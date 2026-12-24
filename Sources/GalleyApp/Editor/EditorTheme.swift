@@ -105,7 +105,9 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let tableHeaderBorderColor: NSColor
     public let tableGridLineColor: NSColor
     public let tableActiveRowBackgroundColor: NSColor
-    public let tablePipeColor: NSColor
+    let tableActiveRowCodeBackgroundColor: NSColor
+    /// Opaque, because it lies on the opaque fills of finished rows.
+    let tableCodeBackgroundColor: NSColor
     public let tableDelimiterColor: NSColor
     public let frontmatterBackgroundColor: NSColor
     public let frontmatterBorderColor: NSColor
@@ -214,7 +216,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.concealedFontSize = concealedFontSize
         self.topBottomInset = topBottomInset
 
-        self.canvasColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+        self.canvasColor = ChromePalette.canvasBackground
         self.proseColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xE6EDF3)
         self.headingColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
         self.strongColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
@@ -222,7 +224,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.blockquoteTextColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0xA5B1C2)
         self.blockquoteBarColor = ChromePalette.adaptiveColor(light: 0xC7D0DC, dark: 0x4E5B70)
         self.inlineCodeColor = ChromePalette.adaptiveColor(light: 0x9A5000, dark: 0xE5B567)
-        self.inlineCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F3F6, dark: 0x232730)
+        let codeFill: (light: UInt32, dark: UInt32) = (0xF1F3F6, 0x232730)
+        self.inlineCodeBackgroundColor = ChromePalette.pageTint(light: codeFill.light, dark: codeFill.dark)
         self.linkColor = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x58A6FF)
         self.gutterMarkerColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x6E7681)
         self.gutterMarkerActiveColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0x9AA5B4)
@@ -234,7 +237,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             darkAlpha: 0.2
         )
         self.revealedDelimiterColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x8B949E)
-        self.fencedCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1C2029)
+        self.fencedCodeBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1C2029)
         self.fencedCodeBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
         self.fencedCodeTextColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xDCE4EE)
         self.fencedCodeDelimiterColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x6E7681)
@@ -253,10 +256,14 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableBorderColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x303746)
         self.tableHeaderBorderColor = ChromePalette.adaptiveColor(light: 0xC4CDD8, dark: 0x3B4457)
         self.tableGridLineColor = ChromePalette.adaptiveColor(light: 0xE5E9F0, dark: 0x282F3C)
-        self.tableActiveRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xEDF4FD, dark: 0x1F2A3C)
-        self.tablePipeColor = ChromePalette.adaptiveColor(light: 0x9CA3AF, dark: 0x58606E)
+        let activeRowFill: (light: UInt32, dark: UInt32) = (0xEDF4FD, 0x1F2A3C)
+        self.tableActiveRowBackgroundColor = ChromePalette.pageTint(light: activeRowFill.light, dark: activeRowFill.dark)
+        self.tableActiveRowCodeBackgroundColor = ChromePalette.tint(
+            light: codeFill.light, dark: codeFill.dark, on: activeRowFill
+        )
+        self.tableCodeBackgroundColor = ChromePalette.adaptiveColor(light: codeFill.light, dark: codeFill.dark)
         self.tableDelimiterColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
-        self.frontmatterBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1A1E26)
+        self.frontmatterBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1A1E26)
         self.frontmatterBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2C323E)
         self.frontmatterFenceColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
         self.frontmatterKeyColor = ChromePalette.adaptiveColor(light: 0x0550AE, dark: 0x79C0FF)
