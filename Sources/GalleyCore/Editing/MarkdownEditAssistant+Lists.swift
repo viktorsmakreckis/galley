@@ -113,9 +113,13 @@ extension MarkdownEditAssistant {
     /// The item that `line` starts, unless the line is code, HTML, frontmatter or more text of a paragraph.
     /// Without a `quoteDepth`, the one that holds everything else on the line.
     func listItem(on line: SourceLine, quoteDepth: Int? = nil) -> MarkdownListItem? {
-        let prefix = source.prefix(of: line)
+        listItem(on: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
+    }
+
+    fileprivate func listItem(on line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int?) -> MarkdownListItem? {
         let depth = quoteDepth ?? prefix.containers.prefix { $0.marker.isQuote }.count
         guard let item = MarkdownListItem(line: line, prefix: prefix, quoteDepth: depth),
+              prefix.isContentBlank || !source.continuesParagraph(line),
               source.literalBlockQuoteDepth(on: line) == nil
         else {
             return nil
@@ -156,7 +160,7 @@ extension MarkdownEditAssistant {
                     state.sawOutsideText = false
                     return candidate
                 }
-                guard let indent = textIndent(of: line, quoteDepth: item.quoteDepth) else {
+                guard let indent = textIndent(of: line, prefix: prefix, quoteDepth: item.quoteDepth) else {
                     return nil
                 }
                 let isBlank = indent.range.upperBound == line.units.count
@@ -184,7 +188,11 @@ extension MarkdownEditAssistant {
 
     /// Leading whitespace after `quoteDepth` quote markers, or `nil` when the line is not quoted that deep.
     fileprivate func textIndent(of line: SourceLine, quoteDepth: Int) -> LineIndent? {
-        let containers = MarkdownLinePrefix(line.units).containers
+        textIndent(of: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
+    }
+
+    fileprivate func textIndent(of line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int) -> LineIndent? {
+        let containers = prefix.containers
         guard containers.count >= quoteDepth, containers.prefix(quoteDepth).allSatisfy(\.marker.isQuote) else {
             return nil
         }
@@ -281,13 +289,14 @@ private struct ListShiftWalk {
         if movedRange.contains(line.start), selected.contains(line.start) {
             visited.insert(line.start)
         }
-        let indent = assistant.textIndent(of: line, quoteDepth: firstItem.quoteDepth)
+        let prefix = MarkdownLinePrefix(line.units)
+        let indent = assistant.textIndent(of: line, prefix: prefix, quoteDepth: firstItem.quoteDepth)
         if let indent, indent.range.upperBound == line.units.count {
             previousLineIsBlank = true
             return true
         }
         defer { previousLineIsBlank = false }
-        if let item = assistant.listItem(on: line, quoteDepth: firstItem.quoteDepth),
+        if let item = assistant.listItem(on: line, prefix: prefix, quoteDepth: firstItem.quoteDepth),
            item.quoteDepth == firstItem.quoteDepth
         {
             let startsQuote = indent == nil
@@ -326,6 +335,9 @@ private struct ListShiftWalk {
     private mutating func placeText(_ line: SourceLine, _ indent: LineIndent) {
         let oldParent = open[open.count - 1]
         defer { containers[containers[oldParent].successor ?? oldParent].lastItemIsOpen = false }
+        guard !stays(indent.width, in: oldParent) else {
+            return
+        }
         guard let startByte = assistant.source.literalBlock(on: line)?.startByte else {
             resize(line, indent, by: place(indent.width, from: oldParent) - indent.width)
             return
@@ -341,6 +353,13 @@ private struct ListShiftWalk {
         }
         literalBlock = block
         resize(line, indent, outerWidth: min(block.textColumn, indent.width), by: block.shift)
+    }
+
+    private func stays(_ width: Int, in oldParent: Int) -> Bool {
+        let parent = containers[oldParent]
+        let limit = parent.lastItem.flatMap { parent.lastItemIsOpen ? containers[$0].contentColumn : nil } ?? .max
+        return parent.successor == nil && parent.shift == 0
+            && parent.contentColumn == parent.oldContentColumn && width < limit
     }
 
     /// The new column of something at `width` directly inside `oldParent`, as close as it can be while it stays
@@ -392,14 +411,19 @@ private struct ListShiftWalk {
         }
         renumber(&placed, item, from: oldParent, isMoved: isMoved)
 
-        let indent = resize(item.line, LineIndent(item.indent, in: item.line), by: placed.column - item.column)
-        let oldDigits = item.line.units[item.digitsRange]
-        var digits = Array(oldDigits)
-        if let number = placed.number, number != item.number {
-            digits = MarkdownLinePrefix.orderedDigits(number, replacing: oldDigits)
-            splices.append(TextSplice(start + item.digitsRange.lowerBound..<start + item.digitsRange.upperBound, digits))
+        placed.contentColumn = item.contentColumn
+        if placed.column != item.column || placed.number != item.number {
+            let indent = resize(item.line, LineIndent(item.indent, in: item.line), by: placed.column - item.column)
+            let oldDigits = item.line.units[item.digitsRange]
+            var digits = Array(oldDigits)
+            if let number = placed.number, number != item.number {
+                digits = MarkdownLinePrefix.orderedDigits(number, replacing: oldDigits)
+                splices.append(
+                    TextSplice(start + item.digitsRange.lowerBound..<start + item.digitsRange.upperBound, digits)
+                )
+            }
+            placed.contentColumn = item.contentColumn(indent: indent, digits: digits)
         }
-        placed.contentColumn = item.contentColumn(indent: indent, digits: digits)
 
         open.append(containers.count)
         containers[oldParent].lastItemBefore = containers.count
