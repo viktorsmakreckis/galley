@@ -208,6 +208,8 @@ final class NewlineEditingTests: XCTestCase {
         assertPlainEnter("<div>\n- one¦\n</div>")
         assertPlainEnter("```\r- one¦\r```\r")
         assertEnter("```\ncode\n```\n- one¦", "```\ncode\n```\n- one\n- ¦")
+        assertEnter("- ```\n  code\n  ```\n- one¦", "- ```\n  code\n  ```\n- one\n- ¦")
+        assertEnter("- ```\n  code\n  ```\n- ¦", "- ```\n  code\n  ```\n¦")
         assertEnter("---\na: b\n---\n- one¦", "---\na: b\n---\n- one\n- ¦")
     }
 

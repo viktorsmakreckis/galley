@@ -289,14 +289,14 @@ final class MarkdownEditingEditorTests: XCTestCase {
 
     func testKeysDuringCompositionOnlyCommitIt() {
         for key in [EditorHarness.Key.enter, .tab, .backtab] {
-            let editor = makeEditor("- one\n  - two ¦\n")
+            let editor = makeEditor("- one\n  - two\n  - three ¦\n")
             editor.compose("にほん")
             editor.press(key)
-            XCTAssertEqual(editor.marked, "- one\n  - two にほん¦\n", "\(key)")
+            XCTAssertEqual(editor.marked, "- one\n  - two\n  - three にほん¦\n", "\(key)")
             XCTAssertFalse(editor.textView.hasMarkedText(), "\(key)")
 
             editor.press(key)
-            XCTAssertNotEqual(editor.marked, "- one\n  - two にほん¦\n", "\(key) works again")
+            XCTAssertNotEqual(editor.marked, "- one\n  - two\n  - three にほん¦\n", "\(key) works again")
         }
     }
 
@@ -523,7 +523,7 @@ final class MarkdownEditingEditorTests: XCTestCase {
     private static let scrolledActions: [Action] = [.key(.enter), .key(.tab), .key(.backtab)] + commands.map(Action.command)
 
     private func makeLongList() -> EditorHarness {
-        makeEditor("¦Top\n\n" + (0..<300).map { "- one \($0) some words\n  - two \($0) and **bold** text\n" }.joined())
+        makeEditor("¦Top\n\n" + (0..<300).map { "- one \($0) some words\n  - and \($0)\n  - two \($0) and **bold** text\n" }.joined())
     }
 
     private func caretFrame(in editor: EditorHarness) -> CGRect {
@@ -804,5 +804,27 @@ final class MarkdownEditingEditorTests: XCTestCase {
                 XCTAssertLessThan(editor.controller.concealedWidth(for: closing), 1, "\(command)")
             }
         }
+    }
+
+    func testTabAndShiftTabMoveAWholeItemInOneUndoStep() {
+        let start = "8. a\n9. b¦\n\n   more\n   - c\n\n   ```\n   \tcode\n   ```\n10. d\n"
+        let indented = "8. a\n   1. b¦\n\n      more\n      - c\n\n      ```\n      \tcode\n      ```\n9. d\n"
+        let editor = makeEditor(start)
+        editor.press(.tab)
+        XCTAssertEqual(editor.marked, indented)
+        editor.undo()
+        XCTAssertEqual(editor.marked, start)
+        XCTAssertEqual(editor.textView.undoManager?.canUndo, false)
+        editor.redo()
+        XCTAssertEqual(editor.marked, indented)
+        editor.press(.backtab)
+        XCTAssertEqual(editor.marked, start)
+    }
+
+    func testTabOnAFirstItemChangesNothing() {
+        let editor = makeEditor("- a¦\n  - b\n")
+        editor.press(.tab)
+        XCTAssertEqual(editor.marked, "- a¦\n  - b\n")
+        XCTAssertEqual(editor.textView.undoManager?.canUndo, false)
     }
 }

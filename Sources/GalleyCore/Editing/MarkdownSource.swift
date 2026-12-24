@@ -68,9 +68,20 @@ struct MarkdownSource {
         return lower..<max(lower, characterRange(at: selection.upperBound.rawValue).upperBound)
     }
 
-    /// Quote depth of the fenced code, indented code, HTML or frontmatter block that `line` belongs to,
-    /// or `nil` when its text is ordinary Markdown.
+    /// Quote depth of the `literalBlock(on:)`.
     func literalBlockQuoteDepth(on line: SourceLine) -> Int? {
+        literalBlock(on: line)?.quoteDepth
+    }
+
+    struct LiteralBlock {
+        let quoteDepth: Int
+        let startByte: Int
+        let isIndentedCode: Bool
+    }
+
+    /// The fenced code, indented code, HTML or frontmatter block that `line` belongs to, or `nil` when its text
+    /// is ordinary Markdown.
+    func literalBlock(on line: SourceLine) -> LiteralBlock? {
         let isAtDocumentEnd = line.byteRange.isEmpty
         guard !isAtDocumentEnd || line.byteRange.lowerBound > 0 else {
             return nil
@@ -79,24 +90,28 @@ struct MarkdownSource {
             ? line.byteRange.lowerBound - 1..<line.byteRange.lowerBound
             : line.byteRange
 
-        var depth: Int?
+        var block: LiteralBlock?
         forEachBlock(in: probe) { node in
             let isFence = SyntaxNode.isType(node, "fenced_code_block")
             let isFrontmatter = SyntaxNode.isType(node, "minus_metadata") || SyntaxNode.isType(node, "plus_metadata")
             let isCodeOrHTML = SyntaxNode.isType(node, "indented_code_block") || SyntaxNode.isType(node, "html_block")
             guard isFence || isFrontmatter || isCodeOrHTML else {
-                return depth == nil
+                return block == nil
             }
             let quoteDepth = Self.quoteDepth(of: node)
             let isInside = isAtDocumentEnd
                 ? isFence && !Self.endsAbove(line, node)
                 : !Self.endsAbove(line, node) && !(isCodeOrHTML && isTrailingBlank(line, of: node, quoteDepth: quoteDepth))
             if isInside {
-                depth = quoteDepth
+                block = LiteralBlock(
+                    quoteDepth: quoteDepth,
+                    startByte: Int(ts_node_start_byte(node)),
+                    isIndentedCode: SyntaxNode.isType(node, "indented_code_block")
+                )
             }
             return false
         }
-        return depth
+        return block
     }
 
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
@@ -179,7 +194,8 @@ struct MarkdownSource {
         return MarkdownLinePrefix(line.units, readsListMarkers: false)
     }
 
-    private func continuesParagraph(_ line: SourceLine) -> Bool {
+    /// Whether the text on `line` goes on with a paragraph that starts above it.
+    func continuesParagraph(_ line: SourceLine) -> Bool {
         var result = false
         forEachBlock(in: line.byteRange) { node in
             guard SyntaxNode.isType(node, "paragraph") else {
