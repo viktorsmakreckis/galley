@@ -106,8 +106,22 @@ public final class CoordinatedDocumentIO: Sendable {
         to url: URL,
         replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
+        try await saveDocument(text: text, metadata: metadata, to: url, replacing: replaceable).result
+    }
+
+    /// Also returns the metadata that belongs to `text` now that it is in the file.
+    func saveDocument(
+        text: String,
+        metadata: DocumentMetadata,
+        to url: URL,
+        replacing replaceable: ReplaceableFile?
+    ) async throws -> (result: AtomicWriteResult, metadata: DocumentMetadata) {
         try await runOnIOQueue(for: url) {
-            try self.saveSync(text: text, metadata: metadata, to: url, replacing: replaceable)
+            // The bytes of a string from AppKit are slow to walk through.
+            var text = text
+            text.makeContiguousUTF8()
+            let metadata = metadata.withLineEndings(for: text)
+            return (try self.saveSync(text: text, metadata: metadata, to: url, replacing: replaceable), metadata)
         }
     }
 

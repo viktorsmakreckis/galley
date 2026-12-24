@@ -337,6 +337,219 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         try await waitUntil("the other workspace is behind") { desk.text == "old\n" && !desk.controller.isDocumentDirty }
     }
 
+    // MARK: - Mixed line endings
+
+    private static let mixed = "one\r\ntwo\nthree\rfour\r\n"
+    private static let theirs = "1\n2\r\n3\n"
+
+    private func deskWithMixedFile(warmCapacity: Int = 6) throws -> Desk {
+        let desk = try makeDesk(["notes/a.md": Self.mixed, "b.md": "# B\n"], warmCapacity: warmCapacity)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        return desk
+    }
+
+    private func replace(_ old: String, with new: String, in desk: Desk) {
+        desk.editor.textView.insertText(new, replacementRange: (desk.text as NSString).range(of: old))
+        desk.editor.textView.breakUndoCoalescing()
+    }
+
+    private func assertSaves(_ expected: String, _ desk: Desk, _ what: String = "", line: UInt = #line) async throws {
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), expected, what, line: line)
+        XCTAssertFalse(desk.controller.isDocumentDirty, what, line: line)
+        XCTAssertTrue(desk.errors.isEmpty, "\(what) \(desk.errors)", line: line)
+    }
+
+    func testSavesChangeOnlyTheEditedLinesOfAMixedFile() async throws {
+        let desk = try deskWithMixedFile()
+        desk.type("new\n")
+        replace("two", with: "2", in: desk)
+        try await assertSaves("new\r\none\r\n2\nthree\rfour\r\n", desk)
+        replace("three\n", with: "", in: desk)
+        try await assertSaves("new\r\none\r\n2\nfour\r\n", desk)
+        while undoManager(desk).canUndo {
+            undoManager(desk).undo()
+        }
+        try await assertSaves(Self.mixed, desk)
+    }
+
+    func testALineThatWasTypedAndSavedKeepsItsEnding() async throws {
+        let desk = try deskWithMixedFile()
+        replace("one\n", with: "one\nred\nblue\n", in: desk)
+        try await assertSaves("one\r\nred\r\nblue\r\ntwo\nthree\rfour\r\n", desk)
+        // Going by the file as it was read, "red" and "blue" would take the place of "one" and "two".
+        replace("one\n", with: "", in: desk)
+        replace("two", with: "2", in: desk)
+        try await assertSaves("red\r\nblue\r\n2\nthree\rfour\r\n", desk)
+    }
+
+    func testUndoAndRedoOfAReloadBringTheirLineEndings() async throws {
+        for isSilent in [false, true] {
+            let desk = try deskWithMixedFile()
+            replace("one\n", with: "", in: desk)
+            try await assertSaves("two\nthree\rfour\r\n", desk)
+            try Data(Self.theirs.utf8).write(to: desk.url("notes/a.md"))
+            if isSilent {
+                let evaluated = try await desk.editor.documentIO.evaluateExternalChange(at: desk.url("notes/a.md"))
+                let change = try XCTUnwrap(evaluated)
+                desk.editor.handleWatcherEvent(
+                    .documentReloaded(url: desk.url("notes/a.md"), outcome: change.outcome, state: change.state)
+                )
+            } else {
+                _ = try await desk.editor.reloadFromDisk()
+            }
+            XCTAssertEqual(desk.text, "1\n2\n3\n")
+            replace("1", with: "one", in: desk)
+            try await assertSaves("one\n2\r\n3\n", desk)
+            undoManager(desk).undo()
+            undoManager(desk).undo()
+            try await assertSaves("two\nthree\rfour\r\n", desk, "undone")
+            undoManager(desk).undo()
+            try await assertSaves(Self.mixed, desk, "the edit before the reload undone")
+            undoManager(desk).redo()
+            undoManager(desk).redo()
+            try await assertSaves(Self.theirs, desk, "redone")
+        }
+    }
+
+    func testASaveThatIsRefusedOrFailsLeavesTheLineEndingsAlone() async throws {
+        let desk = try deskWithMixedFile()
+        desk.type("new\n")
+        try Data(Self.theirs.utf8).write(to: desk.url("notes/a.md"))
+        let before = desk.editor.documentState.metadata
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        XCTAssertEqual(desk.editor.documentState.metadata, before)
+        desk.editor.keepMyEdits()
+        desk.errors = []
+
+        XCTAssertEqual(chmod(desk.root.path, 0o555), 0)
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(chmod(desk.root.path, 0o755), 0)
+        XCTAssertFalse(desk.errors.isEmpty)
+        XCTAssertEqual(desk.editor.documentState.metadata, before)
+        desk.errors = []
+        try await assertSaves("new\r\n" + Self.mixed, desk)
+    }
+
+    func testALineTypedDuringASaveIsNotTakenForASavedOne() async throws {
+        let desk = try deskWithMixedFile()
+        replace("two\n", with: "", in: desk)
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        desk.type("late\n")
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "one\r\nthree\rfour\r\n")
+        try await assertSaves("late\r\none\r\nthree\rfour\r\n", desk)
+    }
+
+    func testAReloadUndoneDuringASaveKeepsItsLineEndings() async throws {
+        let desk = try deskWithMixedFile()
+        try Data(Self.theirs.utf8).write(to: desk.url("notes/a.md"))
+        _ = try await desk.editor.reloadFromDisk()
+        desk.type("new\n")
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        undoManager(desk).undo()
+        undoManager(desk).undo()
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "new\n" + Self.theirs)
+        try await assertSaves(Self.mixed, desk)
+    }
+
+    func testAHiddenWorkspaceAndSaveAsKeepTheirLineEndings() async throws {
+        let desk = try deskWithMixedFile(warmCapacity: 1)
+        replace("one\n", with: "", in: desk)
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("b.md"))
+        disk.letGo()
+        try await waitForSaves(desk)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        replace("four", with: "4", in: desk)
+        try await assertSaves("two\nthree\r4\r\n", desk)
+
+        replace("two\n", with: "", in: desk)
+        saveCopy(desk, to: "copy.md")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("copy.md"), "three\r4\r\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "two\nthree\r4\r\n")
+        while undoManager(desk).canUndo {
+            undoManager(desk).undo()
+        }
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("copy.md"), Self.mixed)
+    }
+
+    /// Each line that came from the disk is there once, and has the same ending in every version.
+    func testLinesFromTheDiskKeepTheirEndingInRandomSessions() async throws {
+        for seed in 1...UInt64(ProcessInfo.processInfo.environment["SEEDS"] ?? "8")! {
+            var random = Dice(state: seed)
+            var endings: [String: String] = [:]
+            func diskLine() -> String {
+                let name = "disk \(endings.count)"
+                endings[name] = ["\n", "\r\n", "\r"].randomElement(using: &random)!
+                return name + endings[name]!
+            }
+            let desk = try makeDesk(["notes/a.md": (0..<12).map { _ in diskLine() }.joined()])
+            let file = desk.url("notes/a.md")
+            _ = try desk.controller.openStandaloneFile(at: file)
+            var steps: [String] = []
+            for step in 0..<25 {
+                let lines = desk.text.components(separatedBy: "\n").dropLast()
+                switch Int.random(in: 0..<12, using: &random) {
+                case 0...2:
+                    steps.append("add")
+                    let above = lines.randomElement(using: &random).map { $0 + "\n" } ?? ""
+                    replace(above, with: above + "typed \(step)\n", in: desk)
+                case 3...4:
+                    steps.append("delete")
+                    lines.randomElement(using: &random).map { replace($0 + "\n", with: "", in: desk) }
+                case 5...6:
+                    steps.append("undo")
+                    undoManager(desk).undo()
+                case 7:
+                    steps.append("redo")
+                    undoManager(desk).redo()
+                case 8:
+                    steps.append("reload")
+                    let onDisk = FileCodec.decode(try Data(contentsOf: file)).text.components(separatedBy: "\n")
+                    var theirs = onDisk.compactMap { line in endings[line].map { line + $0 } }
+                    theirs.insert(diskLine(), at: Int.random(in: 0...theirs.count, using: &random))
+                    try Data(theirs.joined().utf8).write(to: file)
+                    if Bool.random(using: &random) {
+                        _ = try await desk.editor.reloadFromDisk()
+                    } else {
+                        let change = try await desk.editor.documentIO.evaluateExternalChange(at: file)
+                        if let change {
+                            desk.editor.handleWatcherEvent(
+                                .documentReloaded(url: file, outcome: change.outcome, state: change.state)
+                            )
+                        }
+                        if desk.editor.conflictBannerState.isVisible {
+                            desk.editor.keepMyEdits()
+                        }
+                    }
+                default:
+                    steps.append("save")
+                    desk.press("s")
+                    try await waitForSaves(desk)
+                }
+                let saved = FileCodec.decode(try Data(contentsOf: file))
+                for (index, line) in saved.text.components(separatedBy: "\n").dropLast().enumerated() {
+                    let ending = saved.metadata.lineEndingProfile.ending(forLineAt: index).string
+                    if let known = endings[line], known != ending {
+                        return XCTFail("seed \(seed): \(line) changed its ending after \(steps)")
+                    }
+                }
+            }
+            desk.close()
+        }
+    }
+
     // MARK: - A disk that takes its time
 
     /// Asks for a reload of a file with unsaved edits, and returns while the disk is still busy.

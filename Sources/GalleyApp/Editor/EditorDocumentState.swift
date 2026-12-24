@@ -36,7 +36,7 @@ public final class EditorDocumentState {
     private static let longestWholeTable = 128
 
     public private(set) var engine: DualGrammarEngine
-    public private(set) var metadata: DocumentMetadata
+    public internal(set) var metadata: DocumentMetadata
     private var linkReferences: LinkReferenceDefinitionIndex
     public var chromeMode: EditorChromeMode {
         didSet {

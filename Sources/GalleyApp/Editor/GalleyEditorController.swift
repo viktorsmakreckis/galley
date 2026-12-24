@@ -527,8 +527,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let isOwnFile = isCurrentFile(fileURL)
 
         let result: AtomicWriteResult
+        let savedMetadata: DocumentMetadata
         do {
-            result = try await documentIO.save(
+            (result, savedMetadata) = try await documentIO.saveDocument(
                 text: textToSave,
                 metadata: metadataToSave,
                 to: fileURL,
@@ -547,6 +548,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         guard documentLoadGeneration == capturedLoadGeneration, currentFileURL == capturedFileURL else {
             return result
+        }
+        // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
+        if documentState.metadata == metadataToSave {
+            documentState.metadata = savedMetadata
         }
 
         if let previousURL = watcherBox.setTrackedURL(fileURL),
