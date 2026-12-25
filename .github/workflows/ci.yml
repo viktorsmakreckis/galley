@@ -13,11 +13,12 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# GitHub runs five macOS jobs at a time and mostly starts them in this order, so the longest come first. The two short
-# ones at the end wait for tsan-gate.
+# GitHub runs five macOS jobs at a time. The four long ones and tsan-gate start at once, and the two short ones follow
+# tsan-gate one after the other, so that no long one has to wait for a machine.
 jobs:
   # The suite in two halves: the tests that the oracles name, and all others. On macos-15 the oracle gate runs the
-  # first half. Both halves use the same pattern, so no test can fall between them.
+  # first half. On macos-26 two slow classes move to the first half, so that both take the same time. The halves of a
+  # system use the same pattern, so no test can fall between them.
   build-and-test:
     strategy:
       fail-fast: false
@@ -64,10 +65,11 @@ jobs:
       - name: Run unit tests in release, OraclesTests with zero skips
         env:
           HALF: ${{ matrix.tests == 'oracles' && '--filter' || '--skip' }}
+          ALSO: ${{ matrix.os == 'macos-26' && '|ReadingPositionTests|CrashRecoveryAndStuckSaveTests' || '' }}
         run: |
           set -eo pipefail
           ORACLE_TESTS="$(./scripts/verify-oracles.sh --print-tests)"
-          ./scripts/run-with-watchdog.sh -- swift test -c release "$HALF" "$ORACLE_TESTS" 2>&1 | tee .build/unit-tests.log
+          ./scripts/run-with-watchdog.sh -- swift test -c release "$HALF" "$ORACLE_TESTS$ALSO" 2>&1 | tee .build/unit-tests.log
           grep -q "Test Case '.*' passed" .build/unit-tests.log
           if grep -E "Test Case '.*OraclesTests .*' skipped" .build/unit-tests.log; then
             echo "OraclesTests must not skip any tests" >&2
@@ -117,6 +119,8 @@ jobs:
         run: ./scripts/verify-oracles.sh --sanitizer thread
 
   asan-gate:
+    needs: tsan-gate
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 20
 
@@ -129,6 +133,8 @@ jobs:
   # On macos-15 the oracle gate does this, and checks that GalleyCore does without AppKit. The app is built without
   # testability, so it shares nothing with the tests and costs a build of its own.
   build-and-launch:
+    needs: [tsan-gate, asan-gate]
+    if: ${{ !cancelled() }}
     runs-on: macos-26
     timeout-minutes: 15
 

@@ -2,10 +2,6 @@
 
 import PackageDescription
 
-/// The app and GalleyCore are tested as they ship, with -O. The code of the tests doesn't ship, and optimizing it took
-/// more than half of the time of a test build.
-let testSettings: [SwiftSetting] = [.unsafeFlags(["-Onone"])]
-
 let package = Package(
     name: "Galley",
     platforms: [
@@ -97,8 +93,7 @@ let package = Package(
                 "CTreeSitter",
                 "CTreeSitterMarkdown",
                 "CTreeSitterMarkdownInline"
-            ],
-            swiftSettings: testSettings
+            ]
         ),
         .testTarget(
             name: "GalleyAppTests",
@@ -109,7 +104,9 @@ let package = Package(
                 "CTreeSitterMarkdown",
                 "CTreeSitterMarkdownInline"
             ],
-            swiftSettings: testSettings
+            // The app is tested as it ships, with -O. The code of its tests doesn't ship, and optimizing it took more than
+            // half of the time of a test build. GalleyCoreTests keeps -O, because it computes a lot itself.
+            swiftSettings: [.unsafeFlags(["-Onone"])]
         )
     ],
     swiftLanguageModes: [.v6],
