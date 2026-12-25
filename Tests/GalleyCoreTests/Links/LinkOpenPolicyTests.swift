@@ -96,7 +96,7 @@ final class LinkOpenPolicyTests: XCTestCase {
     func testBlankAndLookalikeCharactersDoNotHideAnAddress() throws {
         for text in [
             "\u{2800}apple.com", "apple\u{2800}.com", "ht\u{2800}tps://apple.com", "apple\u{200A}.com", "\u{3164}apple.com",
-            "ap\u{34F}ple.com", "apple.com\u{FE0F}",
+            "ap\u{34F}ple.com", "apple.com\u{FE0F}", "apple\u{2006}.com", "apple\u{205F}.com",
             "apple\u{FF0E}com", "apple\u{2024}com", "apple\u{FF61}com", "apple\u{A4F8}com",
             "apple.com\u{FF0F}login", "apple.com\u{2215}login", "apple.com\u{2044}login", "apple.com\u{29F8}login",
             "https:\u{2215}\u{2215}apple.com", "https\u{A789}//apple.com", "Visit https\u{FF1A}\u{FF0F}\u{FF0F}apple.com",
@@ -105,7 +105,10 @@ final class LinkOpenPolicyTests: XCTestCase {
             try assertAsks("[\(text)](https://evil.example/x)", "https://evil.example/x", not: "apple.com")
         }
         try assertAsks("[https:\u{2215}\u{2215} sign in](https://evil.example/x)", "https://evil.example/x")
-        for text in ["example\u{FF0E}com", "\u{2800}docs", "1\u{2044}2", "docs\u{202F}: a\u{2215}b"] {
+        for text in [
+            "example\u{FF0E}com", "\u{2800}docs", "1\u{2044}2", "docs\u{202F}: a\u{2215}b",
+            "１．はじめに", "第１章．概要", "第２章．ITの基礎"
+        ] {
             try assertOpens("[\(text)](https://example.com/x)")
         }
         // Without the blank, the text would name the host that the link goes to. With it, a reader sees apple.com.
