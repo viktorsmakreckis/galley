@@ -1053,6 +1053,16 @@ public final class GalleyTextView: NSTextView {
         super.showContextMenuForSelection(sender)
     }
 
+    /// VoiceOver's command for the menu. AppKit's own answer is also about the left edge of a finished row.
+    public override func accessibilityPerformShowMenu() -> Bool {
+        guard #available(macOS 15.0, *) else {
+            return super.accessibilityPerformShowMenu()
+        }
+        // Later, because VoiceOver waits for the answer and an open menu does not return.
+        perform(#selector(showContextMenuForSelection(_:)), with: nil, afterDelay: 0)
+        return true
+    }
+
     public override func moveUp(_ sender: Any?) {
         moveVertically { super.moveUp(sender) }
     }
