@@ -264,6 +264,7 @@ EOF
 # says it, for sentences that belong to no oracle.
 V12_CLAUSES="$RUN_TMP_DIR/v12-clauses.txt"
 cat > "$V12_CLAUSES" <<'EOF'
+0 | Every "Done when" of sections 1.2 to 1.14 passes | manual: CI runs the tests of every section on macos-15 and macos-26. This script runs those that an oracle or section below names
 1 | Open, wheel, resize, toggle, Find, reload, relaunch and jump, one after another in each of the three real documents, keep the reader's line within 1 pt | V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheFirstSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheSecondSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheReadme
 1 | Scrolling with the wheel shows every line of the three real documents once and in order | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheFirstSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheSecondSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheReadme
 1 | The same in documents that are too long to be laid out in full | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheIDE; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheWriter; ScrollAndFreezeRegressionTests/testWheelKeepsUpInADocumentOfManyShortLines
