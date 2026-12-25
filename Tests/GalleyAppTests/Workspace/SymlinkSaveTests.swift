@@ -120,17 +120,16 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         }
     }
 
-    func testAFolderWithoutWritePermissionKeepsLinkFileAndText() async throws {
+    func testAFileWithoutWritePermissionKeepsLinkFileAndText() async throws {
         let desk = try makeDesk(["locked/real.md": "old\n"])
         try link(desk, "notes/link.md", to: "../locked/real.md")
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/link.md"))
         desk.type("new ")
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: desk.url("locked").path)
+        XCTAssertEqual(chmod(desk.url("locked/real.md").path, 0o444), 0)
         desk.press("s")
         try await waitForSaves(desk)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.url("locked").path)
 
-        XCTAssertEqual(desk.errors.count, 1)
+        XCTAssertEqual((desk.errors as? [SaveFailure])?.map(\.reason), [.readOnly(.permissions)])
         XCTAssertEqual(target(desk, "notes/link.md"), "../locked/real.md")
         XCTAssertEqual(try names(in: desk, "locked"), ["real.md"])
         XCTAssertEqual(try desk.contents("locked/real.md"), "old\n")

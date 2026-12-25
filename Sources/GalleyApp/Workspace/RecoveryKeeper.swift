@@ -100,7 +100,7 @@ final class RecoveryKeeper {
         let ids = Set(unsaved.map(\.id))
         // After the writes, because a document can have moved to another Workspace.
         for (id, copy) in copies where !ids.contains(id) {
-            // A write into the file itself can fail until it ends, also when the text was saved before.
+            // Undo can bring back the text the file had. Until a write into the file itself has ended, it may have neither.
             if let stack = coordinator.workspace(for: id)?.warmStack, !stack.filesBeingSaved.isEmpty {
                 continue
             }
@@ -209,7 +209,7 @@ final class RecoveryKeeper {
     /// For a quit that doesn't wait for a save. Returns when all unsaved text is on the disk, except that of `discarded`.
     func leaveForNextStart(without discarded: Set<WorkspaceID>) throws {
         var left: [RecoveryCopy] = []
-        for session in coordinator?.workspaces ?? [] where session.isDirty && !discarded.contains(session.id) {
+        for session in coordinator?.workspaces ?? [] where session.hasUnfinishedWork && !discarded.contains(session.id) {
             guard let editor = session.editorInMemory else {
                 continue
             }

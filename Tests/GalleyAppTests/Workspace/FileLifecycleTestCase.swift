@@ -33,7 +33,8 @@ class FileLifecycleTestCase: XCTestCase {
             in folder: URL = FileManager.default.temporaryDirectory,
             warmCapacity: Int = 6,
             watches: Bool = false,
-            recovery: RecoveryStore? = nil
+            recovery: RecoveryStore? = nil,
+            documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO()
         ) throws {
             TestApplication.start()
             base = folder
@@ -47,6 +48,7 @@ class FileLifecycleTestCase: XCTestCase {
             }
             controller = MainWindowController(
                 contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 760),
+                documentIO: documentIO,
                 autoWatchFiles: watches,
                 sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
                 recoveryStore: recovery,
@@ -148,9 +150,12 @@ class FileLifecycleTestCase: XCTestCase {
         in folder: URL = FileManager.default.temporaryDirectory,
         warmCapacity: Int = 6,
         watches: Bool = false,
-        recovery: RecoveryStore? = nil
+        recovery: RecoveryStore? = nil,
+        documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO()
     ) throws -> Desk {
-        let desk = try Desk(files: files, in: folder, warmCapacity: warmCapacity, watches: watches, recovery: recovery)
+        let desk = try Desk(
+            files: files, in: folder, warmCapacity: warmCapacity, watches: watches, recovery: recovery, documentIO: documentIO
+        )
         addTeardownBlock { @MainActor in desk.close() }
         return desk
     }
