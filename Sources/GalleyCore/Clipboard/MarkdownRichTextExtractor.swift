@@ -757,8 +757,10 @@ enum MarkdownRichTextExtractor {
             if endsSelected, selection.upperBound.rawValue >= Int(ts_node_end_byte(rowNode)) {
                 cells += Array(repeating: [], count: columnCount - column)
             }
-            // GitHub cuts cells the header has no column for. A selection of nothing else must not copy nothing.
-            return cells.isEmpty ? cellsPastTheHeader : cells
+            // GitHub cuts cells the header has no column for. A selection of no other text must not copy nothing.
+            let isPartOfRow = selection.lowerBound.rawValue > Int(ts_node_start_byte(rowNode))
+            let holdsNoText = cells.allSatisfy(\.isEmpty)
+            return isPartOfRow && holdsNoText && !cellsPastTheHeader.isEmpty ? cellsPastTheHeader : cells
         }
 
         private func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {

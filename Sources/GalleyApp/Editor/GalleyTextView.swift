@@ -36,7 +36,7 @@ public final class GalleyTextView: NSTextView {
     private var selectionAnchor: Int?
     private var isFocused = false
     private var pressedTarget: PointerTarget?
-    /// While AppKit builds a menu for a finished row, it can only select this.
+    /// While AppKit builds a menu for a finished row or from the keyboard, it can only select this.
     private var rangesForMenu: [NSValue]?
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
@@ -1032,14 +1032,35 @@ public final class GalleyTextView: NSTextView {
     public override func menu(for event: NSEvent) -> NSMenu? {
         let point = containerPoint(for: convert(event.locationInWindow, from: nil))
         let selected = selectedRanges
-        if let range = selectionNavigation.rangeForMenu(at: point, selected: selected.map(\.rangeValue)) {
+        if rangesForMenu == nil,
+           let range = selectionNavigation.rangeForMenu(at: point, selected: selected.map(\.rangeValue))
+        {
             let pointed = NSValue(range: range)
             let ranges = selected.contains(pointed) ? selected : [pointed]
             setSelectedRanges(ranges, affinity: selectionAffinity, stillSelecting: false)
             rangesForMenu = ranges
         }
+        // Before the menu opens, because its commands select too.
         defer { rangesForMenu = nil }
         return super.menu(for: event)
+    }
+
+    /// AppKit makes up a right-click for this. In a finished row it is at the left edge, wherever the selection is.
+    @available(macOS 15.0, *)
+    public override func showContextMenuForSelection(_ sender: Any?) {
+        rangesForMenu = selectedRanges
+        defer { rangesForMenu = nil }
+        super.showContextMenuForSelection(sender)
+    }
+
+    /// VoiceOver's command for the menu. AppKit's own answer is also about the left edge of a finished row.
+    public override func accessibilityPerformShowMenu() -> Bool {
+        guard #available(macOS 15.0, *) else {
+            return super.accessibilityPerformShowMenu()
+        }
+        // Later, because VoiceOver waits for the answer and an open menu does not return.
+        perform(#selector(showContextMenuForSelection(_:)), with: nil, afterDelay: 0)
+        return true
     }
 
     public override func moveUp(_ sender: Any?) {
