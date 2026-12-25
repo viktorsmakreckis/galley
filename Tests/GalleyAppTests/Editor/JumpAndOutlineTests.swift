@@ -350,11 +350,14 @@ final class JumpAndOutlineTests: XCTestCase {
                 (reader.lines.last?.top ?? .infinity) + reader.editor.scrollView.contentView.frame.minY
             }
             let before = lastLine()
-            for _ in 0..<2 {
-                reader.editor.find.open()
+            for withReplace in [false, true, false] {
+                reader.editor.find.open(showingReplace: withReplace)
                 reader.finishEvent()
-                XCTAssertEqual(reader.lines.last?.number, line.number)
-                XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), open")
+                // The Replace bar can cover a last section of one line.
+                if reader.editor.scrollView.contentView.frame.minY < before + line.bottom - line.top {
+                    XCTAssertEqual(reader.lines.last?.number, line.number)
+                    XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), open")
+                }
                 reader.editor.find.close()
                 reader.finishEvent()
                 XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), closed")

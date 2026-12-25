@@ -922,7 +922,9 @@ public final class GalleyTextView: NSTextView {
         guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
             return true
         }
-        let page = page
+        // At the end of the text a bar can cover the last lines, and the page is right with nothing on it.
+        let isAtEnd = viewport.endLocation.compare(galleyTextLayoutManager.documentRange.endLocation) != .orderedAscending
+        let page = (pageTop - (isAtEnd ? enclosingScrollView?.contentView.frame.minY ?? 0 : 0))..<page.upperBound
         var isBlank = true
         galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             let frame = fragment.layoutFragmentFrame
