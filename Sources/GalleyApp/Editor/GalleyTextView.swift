@@ -21,7 +21,8 @@ public final class GalleyTextView: NSTextView {
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
-    internal var heightForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var onDidLayOut: (() -> Void)?
     internal var onScrollToEnd: (() -> Void)?
     internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
@@ -505,6 +506,7 @@ public final class GalleyTextView: NSTextView {
             rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
+        onDidLayOut?()
     }
 
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
@@ -685,17 +687,17 @@ public final class GalleyTextView: NSTextView {
         withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
     }
 
-    private var roomBelowText: CGFloat = 0
+    private(set) var roomBelowText: CGFloat = 0
 
     /// What AppKit asked for last.
     internal var heightWithoutRoom: CGFloat {
         frame.height - roomBelowText
     }
 
-    /// Without a height, or with less than the text needs, there is no room.
-    internal func makeRoomBelowText(upTo height: CGFloat?) {
+    /// Not while AppKit scrolls. For a mouse wheel macOS 15 scrolls twice, and the second time to a share of the height.
+    /// With another height that is another place.
+    internal func setRoomBelowText(_ room: CGFloat) {
         let text = heightWithoutRoom
-        let room = max(0, (height ?? 0) - text)
         if room != roomBelowText {
             roomBelowText = room
             holdingViewportRange { super.setFrameSize(NSSize(width: frame.width, height: text + room)) }
@@ -707,7 +709,7 @@ public final class GalleyTextView: NSTextView {
     public override func setFrameSize(_ newSize: NSSize) {
         // With another width or a new layer, AppKit passes on the height that the view has.
         let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
-        roomBelowText = max(0, (heightForLastHeading?(height) ?? 0) - height)
+        roomBelowText = roomForLastHeading?(height) ?? roomBelowText
         holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {

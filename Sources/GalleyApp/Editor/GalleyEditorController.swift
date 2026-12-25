@@ -163,9 +163,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 return
             }
             // Not at once, because this can come in the middle of an edit.
-            DispatchQueue.main.async { [weak self] in
-                self?.updateRoomBelowText()
-            }
+            textView.needsLayout = true
         }
     }
     /// Called after the page has moved.
@@ -177,6 +175,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
     /// What a person moved last. The outline marks the section of that.
     private var lastMoved = Movable.caret
+    private var reportsAfterLayout = false
     private var pendingPostEditDirtyRanges: [NSRange] = []
     private var isAsyncPostEditFlushScheduled = false
     private var activeEditInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
@@ -272,11 +271,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.keepTextInPlace = keepTextInPlace
         scroll.keepTextInPlace = keepTextInPlace
-        editorView.heightForLastHeading = { [weak self] heightOfText in
+        editorView.roomForLastHeading = { [weak self] heightOfText in
             guard let self, isNearEnd(ofHeight: heightOfText) else {
                 return nil
             }
-            return heightForLastHeading()
+            return roomForLastHeading(below: heightOfText)
+        }
+        editorView.onDidLayOut = { [weak self] in
+            self?.handleDidLayOut()
         }
         editorView.onScrollToEnd = { [weak self] in
             self?.scrollToEnd()
@@ -865,6 +867,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         stopJump()
         restored = nil
         lastMoved = .caretWhileOnPage
+        textView.setRoomBelowText(0)
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         layoutVisibleViewport()
@@ -1534,28 +1537,31 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private func nearestReachable(_ scrollY: CGFloat) -> CGFloat {
         if scrollY > scrollLimit {
-            textView.makeRoomBelowText(upTo: heightForLastHeading())
+            textView.setRoomBelowText(roomForLastHeading(below: textView.heightWithoutRoom))
         }
         return min(max(0, scrollY), scrollLimit)
     }
 
     // MARK: - Room below the text
 
-    /// Further away nobody can see the room, and to measure it would lay out text for nothing.
+    /// Further away the room stays as it is. Nobody can see it, and to measure it would lay out text for nothing.
     private func isNearEnd(ofHeight height: CGFloat) -> Bool {
         scrollView.contentView.bounds.maxY + scrollView.bounds.height >= height
     }
 
     /// Also takes room away. In the middle of a jump, the place of the last heading can be a guess that is far too low.
     private func updateRoomBelowText() {
-        textView.makeRoomBelowText(upTo: isNearEnd(ofHeight: textView.heightWithoutRoom) ? heightForLastHeading() : nil)
+        let height = textView.heightWithoutRoom
+        if isNearEnd(ofHeight: height) {
+            textView.setRoomBelowText(roomForLastHeading(below: height))
+        }
     }
 
-    /// Lets the last heading reach the top of the page. `nil` when the text fits the page. A bar covers a part of the page
+    /// Lets the last heading reach the top of the page. None when the text fits the page. A bar covers a part of the page
     /// and changes nothing here, so that the text can stay where it is when the bar comes and goes.
-    private func heightForLastHeading() -> CGFloat? {
+    private func roomForLastHeading(below heightOfText: CGFloat) -> CGFloat {
         guard let lastHeading, let heading = makeTextRange(for: NSRange(location: lastHeading, length: 0)) else {
-            return nil
+            return 0
         }
         let page = scrollView.bounds.height
         let margins = 2 * textView.textContainerOrigin.y
@@ -1571,9 +1577,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return bottom + margins < (top ?? 0) + page
         }
         guard let top, bottom + margins > page else {
-            return nil
+            return 0
         }
-        return (top + page).rounded(.up)
+        return max(0, (top + page).rounded(.up) - heightOfText)
     }
 
     private var heightOfText: CGFloat {
@@ -1839,6 +1845,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
 
         syncViewportLineRangeFromLayout()
+        updateRoomBelowText()
     }
 
     public func diagnosticsSnapshot() -> TextKit2Diagnostics {
@@ -2403,11 +2410,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onDidScroll?()
         // After a long way, the new page has no layout yet. Only AppKit's own pass may make it. An extra one here moves the
         // text when the lines above the page turn out taller than TextKit guessed.
-        if markedLine == nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.textView.layoutSubtreeIfNeeded()
-                self?.onDidScroll?()
-            }
+        reportsAfterLayout = markedLine == nil
+    }
+
+    private func handleDidLayOut() {
+        updateRoomBelowText()
+        if reportsAfterLayout {
+            reportScroll()
         }
     }
 
@@ -2480,7 +2489,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
         documentState.updateViewportLines(startLine...max(startLine, endLine))
-        updateRoomBelowText()
     }
 
     private func totalLineFragmentCountIfLaidOut(in range: NSRange) -> Int? {
