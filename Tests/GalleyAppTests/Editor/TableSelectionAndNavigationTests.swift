@@ -692,6 +692,23 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         }
     }
 
+    func testAMoveWithoutShiftForgetsTheWayBackFromTheEnd() {
+        let text = "One line\nand more\nThe last line"
+        let editor = openEditor(text)
+        let caret = editor.range("last").location
+        for moves in [[Selector.down], [.shiftDown, .down]] {
+            editor.select(NSRange(location: caret, length: 0))
+            moves.forEach { editor.press($0) }
+            XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: text.utf16.count, length: 0))
+            editor.press(.shiftUp)
+            XCTAssertLessThan(editor.textView.selectedRange().location, editor.range("The").location, "\(moves)")
+        }
+        editor.select(NSRange(location: 4, length: 0))
+        editor.press(.up)
+        editor.press(.shiftDown)
+        XCTAssertGreaterThan(editor.textView.selectedRange().length, 8)
+    }
+
     func testAnEscapedPipeIsSelectedWhole() {
         let text = "Top\n\n| Name | Note |\n| --- | --- |\n| one | left \\| right |\n| two | plain |\n"
         let editor = openEditor(text)

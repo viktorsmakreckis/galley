@@ -178,7 +178,8 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
         let origin: Place
         /// Where Up and Down left the caret.
         var caret: Place
-        /// The caret before the last step, when that step found no more lines and went to the start or end of the text.
+        /// The caret before the last step with Shift, when that step found no more lines and went to the start or end of
+        /// the text.
         var beforeEdge: Place?
     }
 
@@ -234,17 +235,17 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
             )
         }
         var column = column ?? Column(x: x(of: caret, on: line), origin: caret, caret: caret)
-        if extending, let beforeEdge = column.beforeEdge, isDown != (column.caret.offset > 0) {
+        let beforeEdge = extending ? column.beforeEdge : nil
+        column.beforeEdge = nil
+        if let beforeEdge, isDown != (column.caret.offset > 0) {
             column.caret = beforeEdge
-            column.beforeEdge = nil
         } else if let next = next(to: line, isDown: isDown, atX: column.x) {
             let isBack = self.line(of: column.origin).map { $0.fragment === next.fragment && $0.number == next.number } ?? false
             column.caret = isBack ? column.origin : place(on: next, atX: column.x)
-            column.beforeEdge = nil
         } else {
             let edge = isDown ? lengthOfText : 0
-            if column.caret.offset != edge {
-                column.beforeEdge = column.caret
+            if extending {
+                column.beforeEdge = column.caret.offset == edge ? beforeEdge : column.caret
             }
             column.caret = Place(offset: edge, isAtLineEnd: false)
         }
