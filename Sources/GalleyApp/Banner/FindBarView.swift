@@ -408,7 +408,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
             }
             return true
         case #selector(cancelOperation(_:)):
-            cancelOperation(control)
+            escape()
             return true
         default:
             return false
@@ -416,7 +416,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     }
 
     /// Esc takes the question back first and closes the bar when there is none.
-    public override func cancelOperation(_ sender: Any?) {
+    private func escape() {
         if question == nil {
             delegate?.findBarClose(self)
         } else {
@@ -425,6 +425,15 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     }
 
     // MARK: Buttons
+
+    /// A button passes on the keys it has no use for, and AppKit makes no command of them.
+    public override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == "\u{1B}" {
+            escape()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     @objc private func changeOptions(_ sender: Any?) {
         delegate?.findBarQueryDidChange(self)

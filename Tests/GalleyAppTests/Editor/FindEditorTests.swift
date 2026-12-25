@@ -773,7 +773,7 @@ final class FindEditorTests: XCTestCase {
             ("the text", { $0.textView.insertText("a", replacementRange: NSRange(location: 0, length: 0)) }),
             ("the replace row", { $0.bar.replaceRowButton.performClick(nil) }),
             ("Esc", { $0.press(.escape) }),
-            ("Esc on a button", { $0.bar.replaceButton.doCommand(by: #selector(NSResponder.cancelOperation(_:))) })
+            ("Esc on a button", { $0.window.makeFirstResponder($0.bar.replaceButton); $0.press(.escape) })
         ]
         for (name, change) in changes {
             let editor = askAboutLinks()
