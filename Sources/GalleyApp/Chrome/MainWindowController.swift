@@ -655,6 +655,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
         autoWatchFiles: Bool = true,
         sessionStore: SessionStore = SessionStore(),
+        recoveryStore: RecoveryStore? = nil,
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
         appearanceController: AppearanceController = .shared
     ) {
@@ -683,6 +684,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let coordinator = WorkspaceCoordinator(
             warmCapacity: warmCapacity,
             sessionStore: sessionStore,
+            recoveryStore: recoveryStore,
             documentIO: documentIO,
             autoWatchFiles: autoWatchFiles
         )
@@ -1142,6 +1144,31 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         return outcome
     }
 
+    /// For a start after two crashes. Lists the Workspaces and opens none of them, since one can be the reason.
+    /// `startAsUsual` is what the user gets when they want everything after all.
+    func startSafely(startAsUsual: @escaping () -> Void) {
+        workspaceCoordinator.listSession()
+        let note = openScratchDocument(text: "", chromeMode: .monospaceWriter)
+        editorController.showRecoveryNotice(.safeStart)
+        editorController.onOpenThemAgain = { [weak self, weak note] in
+            guard let self else {
+                return
+            }
+            note?.warmStack?.editorController.showRecoveryNotice(nil)
+            workspaceCoordinator.recovery?.startAgain()
+            startAsUsual()
+            closeIfEmptyUntitled(note)
+        }
+    }
+
+    func openWhatWasOpen() throws {
+        syncActiveSessionChromeState()
+        try workspaceCoordinator.openWhatWasOpen(stageFrame: currentStageFrame) { [weak self] session, stack in
+            self?.mountWorkspace(session, stack: stack)
+        }
+        syncCursorAndStatusFromActiveSession()
+    }
+
     public struct ModeTogglePhaseTimings: Sendable {
         public var applyLayoutMs: Double = 0
         public var editorSetModeMs: Double = 0
@@ -1568,7 +1595,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func closeIfEmptyUntitled(_ session: WorkspaceSession?) {
         guard let session, session !== activeWorkspace, session.kind == .scratch,
-              session.holdsNoText, !session.isBeingSaved
+              session.holdsNoText, !session.isBeingSaved,
+              session.warmStack?.editorController.recoveryNotice != .safeStart
         else {
             return
         }
@@ -2181,7 +2209,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     private func setScratchDirty(_ isEdited: Bool) {
-        let isDirty = isEdited && editorController.textView.galleyTextStorage.length > 0
+        let isDirty = (isEdited || activeWorkspace?.isRecoveredNote == true)
+            && editorController.textView.galleyTextStorage.length > 0
         guard scratchDirty != isDirty else {
             return
         }

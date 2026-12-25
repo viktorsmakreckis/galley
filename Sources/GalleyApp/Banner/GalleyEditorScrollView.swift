@@ -5,6 +5,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     public let conflictBannerView: ConflictBannerView
     /// Never up together with the one about a conflict.
     let fileDeletedBannerView = FileDeletedBannerView(frame: .zero)
+    let recoveryBannerView = RecoveryBannerView(frame: .zero)
     public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
@@ -18,6 +19,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
 
         addSubview(banner)
         addSubview(fileDeletedBannerView)
+        addSubview(recoveryBannerView)
     }
 
     @available(*, unavailable)
@@ -78,11 +80,14 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         }
         let banner = [conflictBannerView, fileDeletedBannerView].first { !$0.isHidden }
         if let documentFindBar, showsDocumentFindBar {
-            let sharedMargin = banner == nil ? 0 : FindBarView.outerInset
+            let sharedMargin = banner == nil && recoveryBannerView.isHidden ? 0 : FindBarView.outerInset
             place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
         }
         if let banner {
             place(banner, height: ConflictBannerView.preferredHeight)
+        }
+        if !recoveryBannerView.isHidden {
+            place(recoveryBannerView, height: recoveryBannerView.preferredHeight(forWidth: bounds.width))
         }
         guard top > 0 else {
             return
@@ -145,7 +150,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     }
 
     private var visibleBars: [NSView] {
-        [documentFindBar, conflictBannerView, fileDeletedBannerView].compactMap { $0 }.filter { !$0.isHidden }
+        [documentFindBar, conflictBannerView, fileDeletedBannerView, recoveryBannerView].compactMap { $0 }.filter { !$0.isHidden }
     }
 
     public override func accessibilityChildren() -> [Any]? {

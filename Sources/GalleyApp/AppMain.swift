@@ -17,6 +17,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let showOutline: Bool
     public let holdSeconds: Double?
     public let sessionFilePath: String?
+    public let recoveryFolderPath: String?
     public let restoreSession: Bool
     public let workspaceLiveProbe: Bool
     public let workspaceRelaunchProbePath: String?
@@ -41,6 +42,17 @@ public struct LaunchConfiguration: Sendable, Equatable {
         !isProbe && (sessionFilePath != nil || holdSeconds == nil)
     }
 
+    /// `nil` when this run neither shows nor keeps unsaved text. Only a run for a person may use the real folder.
+    var recoveryFolderURL: URL? {
+        guard keepsSession else {
+            return nil
+        }
+        if let recoveryFolderPath {
+            return URL(fileURLWithPath: (recoveryFolderPath as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return sessionFilePath == nil && holdSeconds == nil ? RecoveryStore.defaultFolderURL : nil
+    }
+
     /// Why Galley can't start with these arguments. The probe replaces the session with its own Workspaces.
     var mistake: String? {
         workspaceLiveProbe && sessionFilePath == nil ? "--workspace-live-probe needs --session-file" : nil
@@ -60,6 +72,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         showOutline: Bool = false,
         holdSeconds: Double? = nil,
         sessionFilePath: String? = nil,
+        recoveryFolderPath: String? = nil,
         restoreSession: Bool = false,
         workspaceLiveProbe: Bool = false,
         workspaceRelaunchProbePath: String? = nil,
@@ -83,6 +96,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         self.showOutline = showOutline
         self.holdSeconds = holdSeconds
         self.sessionFilePath = sessionFilePath
+        self.recoveryFolderPath = recoveryFolderPath
         self.restoreSession = restoreSession
         self.workspaceLiveProbe = workspaceLiveProbe
         self.workspaceRelaunchProbePath = workspaceRelaunchProbePath
@@ -108,6 +122,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         var showOutline = false
         var holdSeconds: Double?
         var sessionFilePath: String?
+        var recoveryFolderPath: String?
         var restoreSession = false
         var workspaceLiveProbe = false
         var workspaceRelaunchProbePath: String?
@@ -164,6 +179,11 @@ public struct LaunchConfiguration: Sendable, Equatable {
                 if index + 1 < arguments.count {
                     index += 1
                     sessionFilePath = arguments[index]
+                }
+            case "--recovery-dir":
+                if index + 1 < arguments.count {
+                    index += 1
+                    recoveryFolderPath = arguments[index]
                 }
             case "--workspace-relaunch-probe":
                 if index + 1 < arguments.count {
@@ -244,6 +264,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
             showOutline: showOutline,
             holdSeconds: holdSeconds,
             sessionFilePath: sessionFilePath,
+            recoveryFolderPath: recoveryFolderPath,
             restoreSession: restoreSession,
             workspaceLiveProbe: workspaceLiveProbe,
             workspaceRelaunchProbePath: workspaceRelaunchProbePath,
@@ -352,7 +373,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             contentRect: MainWindowController.defaultWindowRect,
             initialMode: resolvedMode,
             autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe && !configuration.appearanceLiveProbe,
-            sessionStore: sessionStore
+            sessionStore: sessionStore,
+            recoveryStore: configuration.recoveryFolderURL.map { RecoveryStore(folderURL: $0) }
         )
         controller.onError = { [weak self, weak controller] error in
             guard let window = controller?.window else {
@@ -463,9 +485,22 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         let hasPath = startupPath != nil || configuration.initialFilePath != nil
         let shouldAttemptRestore = configuration.restoreSession || configuration.keepsSession || (!isSmokeOnly && !hasPath)
+        let isSafeStart = controller.workspaceCoordinator.recovery?.start() ?? false
+        if isSafeStart {
+            controller.startSafely { [weak self, weak controller, configuration] in
+                do {
+                    try controller?.openWhatWasOpen()
+                    if hasPath {
+                        try controller?.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
+                    }
+                } catch {
+                    self?.show(error, on: window)
+                }
+            }
+        }
 
         var restoredAnyWorkspace = false
-        if shouldAttemptRestore {
+        if shouldAttemptRestore, !isSafeStart {
             do {
                 let outcome = try controller.restoreSession()
                 restoredAnyWorkspace = !outcome.restoredWorkspaceIDs.isEmpty
@@ -476,7 +511,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         }
 
         var openFailure: (any Error)?
-        if hasPath || (!restoredAnyWorkspace && !isSmokeOnly) {
+        if !isSafeStart, hasPath || (!restoredAnyWorkspace && !isSmokeOnly) {
             do {
                 try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
             } catch {
@@ -578,6 +613,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        windowController?.workspaceCoordinator.recovery?.end()
         if let windowController, windowController.workspaceCoordinator.keepsSession {
             _ = try? windowController.saveSession()
         }

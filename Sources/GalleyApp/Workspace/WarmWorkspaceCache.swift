@@ -89,6 +89,8 @@ public final class EmptyEditorShellPool {
     }
 
     private var pooledShells: [PooledShell] = []
+    /// Hears of every edit in every editor from here.
+    weak var recovery: RecoveryKeeper?
 
     public private(set) var allocations: Int = 0
     public private(set) var recycles: Int = 0
@@ -129,6 +131,15 @@ public final class EmptyEditorShellPool {
             documentIO: documentIO,
             autoWatchOpenedFiles: false
         )
+        if let recovery {
+            editorController.onUnsavedTextChange = { [weak recovery] isSaved in
+                if isSaved {
+                    recovery?.updateSoon()
+                } else {
+                    recovery?.textDidChange()
+                }
+            }
+        }
         let gutterView = LineNumberGutterView(frame: .zero, editorController: editorController)
         allocations += 1
         return (editorController, gutterView, false)
