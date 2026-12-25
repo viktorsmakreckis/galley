@@ -441,7 +441,13 @@ public final class WorkspaceCoordinator {
     }
 
     public func findWorkspace(matchingCanonicalRootPath canonicalRootPath: String) -> WorkspaceSession? {
-        workspaces.first { $0.kind.canonicalRootPath == canonicalRootPath }
+        workspaces.first {
+            // The disk of a missing one may not answer. Its saved path has no links left to follow.
+            if let pending = $0.pendingRestoreState, case .workspace = pending.missing {
+                return pending.persisted.rootPath == canonicalRootPath
+            }
+            return $0.kind.canonicalRootPath == canonicalRootPath
+        }
     }
 
     /// A folder that is already open keeps the file it shows, whatever `initialFileURL` says. The
@@ -1127,6 +1133,11 @@ public final class WorkspaceCoordinator {
         )
     }
 
+    /// What isn't in memory was saved with canonical paths before, and its disk may not answer.
+    private var savedBefore: Set<WorkspaceID> {
+        Set(workspaces.filter(\.isPendingRestore).map(\.id))
+    }
+
     /// Asks the disk about nothing. `withCanonicalPaths` does that, away from the main thread.
     private func sessionSnapshot() -> SessionSnapshot {
         var persistedWorkspaces: [PersistedWorkspace] = []
@@ -1201,7 +1212,8 @@ public final class WorkspaceCoordinator {
             isSessionWriteScheduled = false
             if keepsSession {
                 let snapshot = sessionSnapshot()
-                sessionWriter.save { snapshot.withCanonicalPaths }
+                let savedBefore = savedBefore
+                sessionWriter.save { snapshot.withCanonicalPaths(except: savedBefore) }
             }
         }
     }
@@ -1210,7 +1222,8 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func saveSession() throws -> SessionSnapshot {
         let snapshot = sessionSnapshot()
-        return try sessionWriter.saveAndWait { snapshot.withCanonicalPaths }
+        let savedBefore = savedBefore
+        return try sessionWriter.saveAndWait { snapshot.withCanonicalPaths(except: savedBefore) }
     }
 
     @discardableResult
@@ -1590,7 +1603,9 @@ public final class WorkspaceCoordinator {
     /// that knowledge, and only the first watcher to look at a changed file is told what is new.
     func catchUp(on fileURL: URL) {
         let path = CanonicalFilePath(url: fileURL)
-        for session in workspaces where session.activeFileURL.map(CanonicalFilePath.init(url:)) == path {
+        for session in workspaces where !session.isPendingRestore
+            && session.activeFileURL.map(CanonicalFilePath.init(url:)) == path
+        {
             catchUp(session)
         }
     }
@@ -1631,7 +1646,7 @@ public final class WorkspaceCoordinator {
             return nil
         }
         let canonical = CanonicalFilePath(url: fileURL)
-        for other in workspaces where other.id != excludedWorkspaceId {
+        for other in workspaces where other.id != excludedWorkspaceId && !other.isPendingRestore {
             guard let otherURL = other.activeFileURL,
                   CanonicalFilePath(url: otherURL) == canonical
             else {
@@ -1713,10 +1728,13 @@ public final class WorkspaceCoordinator {
 }
 
 private extension SessionSnapshot {
-    var withCanonicalPaths: SessionSnapshot {
+    func withCanonicalPaths(except unchanged: Set<WorkspaceID>) -> SessionSnapshot {
         SessionSnapshot(
             workspaces: workspaces.compactMap { workspace in
-                PersistedWorkspace(
+                if unchanged.contains(workspace.id) {
+                    return workspace
+                }
+                return PersistedWorkspace(
                     id: workspace.id,
                     rootPath: CanonicalFilePath(path: workspace.rootPath).path,
                     activeFile: workspace.activeFile.flatMap { file in
