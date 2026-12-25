@@ -660,6 +660,8 @@ final class FileLifecycleCoordinator {
                             isWanted: isWanted
                         )
                     }
+                    // Nobody heard of a change to the file while the question was open.
+                    document.editorController.lookForNewerVersion()
                 } else {
                     report(failure, about: document)
                 }

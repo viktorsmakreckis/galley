@@ -539,6 +539,24 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual((desk.errors as? [SaveFailure])?.map(\.reason), [.changedOnDisk])
     }
 
+    func testAFileThatBecomesAProgramDuringTheQuestionIsNoticed() async throws {
+        let desk = try await open(windowsFile, watches: true)
+        desk.type("😀")
+        var answers: [(Bool) -> Void] = []
+        desk.controller.askToConvert = { _, _, completion in answers.append(completion) }
+        desk.press("s")
+        try await waitUntil { answers.count == 1 }
+        try Data([0x7F, 0x45, 0x4C, 0x46, 0, 0, 0, 1]).write(to: desk.url("notes/a.md"), options: .atomic)
+        // Longer than the watcher needs.
+        try await Task.sleep(for: .milliseconds(900))
+        answers[0](false)
+        try await waitForSaves(desk)
+        let bar = (desk.editor.scrollView as! GalleyEditorScrollView).newerVersionBannerView
+        try await waitUntil("no bar") { !bar.isHidden }
+        XCTAssertEqual(desk.text, "😀" + windowsText)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
     func testAQuitGoesOnAfterTheConversion() async throws {
         for agrees in [false, true] {
             let desk = try await open(windowsFile)
