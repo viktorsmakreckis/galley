@@ -617,6 +617,30 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         }
     }
 
+    func testTextWhoseFolderIsGoneWaitsForNoFiles() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/b.md"))
+        desk.type("x")
+        try await waitUntil("not written") { !self.texts(in: folder).isEmpty }
+        // The first is as quick as usual. The other answers after the window is there.
+        for delay in [0.0, 0.5] {
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["x# B\n"], watches: true) { next in
+                try? FileManager.default.moveItem(at: desk.root, to: desk.url("away"))
+                next.controller.workspaceCoordinator.readContents = { workspace, kind in
+                    Thread.sleep(forTimeInterval: delay)
+                    return WorkspaceContents.read(workspace, as: kind)
+                }
+            }
+            XCTAssertEqual(next.text, "x# B\n")
+            try await waitUntil("no bar") { next.editor.isFileMissing }
+            let words = views(NSTextField.self, in: next.controller.window).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+            XCTAssertTrue(words.contains("“notes” can’t be found"), "\(words)")
+            XCTAssertNil(emptyQuickSwitcher(next), "it waits for files")
+            try FileManager.default.moveItem(at: desk.url("away"), to: desk.root)
+        }
+    }
+
     func testDiscardWhenTheFileIsGoneKeepsTheText() async throws {
         let folder = try makeFolder()
         let desk = try makeDesk(notes, in: folder)

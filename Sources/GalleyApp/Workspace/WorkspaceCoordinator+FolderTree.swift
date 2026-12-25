@@ -1,15 +1,52 @@
 import Foundation
 import GalleyCore
 
+/// The files of a Workspace, as far as Galley knows them.
+enum FolderTree {
+    /// There is no folder, or nobody has asked for its files.
+    case unknown
+    /// Only for as long as an answer is on its way. Every read ends with `read` or `unreadable`, also one that finds
+    /// nothing new.
+    case reading
+    case read(WorktreeSnapshot)
+    case unreadable(UnavailableItem)
+}
+
 extension WorkspaceSession {
+    public var worktreeSnapshot: WorktreeSnapshot? {
+        if case .read(let snapshot) = folderTree {
+            return snapshot
+        }
+        return nil
+    }
+
     var isReadingTree: Bool {
-        workspaceRootURL != nil && worktreeSnapshot == nil && treeFailure == nil
+        if case .reading = folderTree {
+            return true
+        }
+        return false
+    }
+
+    /// Keeps the files that are known until the answer is there.
+    func treeIsBeingRead() {
+        if workspaceRootURL != nil, worktreeSnapshot == nil {
+            folderTree = .reading
+        }
+    }
+
+    /// A folder that isn't there is neither read nor watched.
+    func folderIsMissing(_ item: UnavailableItem) {
+        if workspaceRootURL != nil {
+            watcherBox.stop()
+            folderTree = .unreadable(item)
+        }
     }
 
     /// The folder can't be read, so its page takes the place of an empty editor.
     fileprivate func becomeMissing(_ item: UnavailableItem) {
         if let rootPath = kind.rootPath, let persisted = PersistedWorkspace(id: id, rootPath: rootPath, activeFile: nil) {
-            residency = .pendingRestore(PendingSessionRestoreState(persisted: persisted, missing: .workspace(item)))
+            residency = .pendingRestore(PendingSessionRestoreState(persisted: persisted))
+            setMissing(.workspace(item))
         }
     }
 }
@@ -27,7 +64,7 @@ extension WorkspaceCoordinator {
             }
             return
         }
-        session.treeFailure = nil
+        session.treeIsBeingRead()
         if let watcher = session.watcherBox.watcher(of: CanonicalFilePath(url: rootURL)) {
             watcher.readTreeAgain()
         } else {
@@ -39,8 +76,7 @@ extension WorkspaceCoordinator {
         guard let rootURL = session.workspaceRootURL, CanonicalFilePath(url: rootURL).path == tree.rootPath else {
             return
         }
-        session.worktreeSnapshot = tree
-        session.treeFailure = nil
+        session.folderTree = .read(tree)
         session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
         openFirstFile(of: session)
     }

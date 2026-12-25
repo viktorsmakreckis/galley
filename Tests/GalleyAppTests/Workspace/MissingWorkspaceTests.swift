@@ -212,6 +212,39 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         }
     }
 
+    // MARK: - Its files
+
+    func testAMissingFolderIsNotBeingRead() throws {
+        let desk = try makeRestoredDesk { try self.hide("notes", on: $0) }
+        assertPage(desk, about: "notes")
+        XCTAssertEqual(emptyQuickSwitcher(desk), "No files in workspace")
+    }
+
+    func testTheFilesComeBackWithAFolderThatWentAwayAfterItsOpenFile() async throws {
+        let desk = try makeDesk(files, watches: true)
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/b.md"))
+        try await letTheWatchersStart(desk)
+        try desk.controller.saveSession()
+        try FileManager.default.removeItem(at: desk.url("notes/b.md"))
+        try desk.controller.restoreSession()
+        assertPage(desk, about: "b.md")
+        try await waitUntil("no files") { desk.controller.worktreeSnapshot?.relativePaths == ["a.md"] }
+
+        try hide("notes", on: desk)
+        try await giveWrongFollowUpsTime()
+        page(desk).tryAgainButton.performClick(nil)
+        try await waitUntil("no page") { self.page(desk).titleLabel.stringValue == "“notes” can’t be found" }
+        XCTAssertNil(desk.controller.worktreeSnapshot)
+        XCTAssertEqual(emptyQuickSwitcher(desk), "No files in workspace")
+        desk.controller.panelCoordinator.dismissActivePanel(restoreFocus: false)
+
+        try putBack("notes", on: desk)
+        try await giveWrongFollowUpsTime()
+        page(desk).tryAgainButton.performClick(nil)
+        try await waitUntil("the files never came back") { desk.controller.worktreeSnapshot?.relativePaths == ["a.md"] }
+        assertPage(desk, about: "b.md")
+    }
+
     // MARK: - Reasons
 
     func testTheReasonIsInPlainWords() throws {

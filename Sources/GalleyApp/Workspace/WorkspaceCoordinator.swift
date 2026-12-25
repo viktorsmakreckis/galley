@@ -19,9 +19,10 @@ internal final class WorkspaceWatcherBox: Sendable {
         watcher(of: rootPath) != nil
     }
 
-    /// The watcher of `rootPath`, once it runs.
+    /// The watcher of `rootPath`, once it runs. It finds files by their exact spelling, so a file whose name changed
+    /// from `a.md` to `A.md` needs a new one.
     func watcher(of rootPath: CanonicalFilePath) -> WorktreeFSEventsWatcher? {
-        lock.withLock { !$0.isShutDown && $0.watchedRootPath == rootPath ? $0.watcher : nil }
+        lock.withLock { !$0.isShutDown && $0.watchedRootPath?.path == rootPath.path ? $0.watcher : nil }
     }
 
     func beginGeneration(for rootPath: CanonicalFilePath) -> UInt64? {
@@ -29,7 +30,7 @@ internal final class WorkspaceWatcherBox: Sendable {
             guard !state.isShutDown else {
                 return (nil, nil)
             }
-            if state.watchedRootPath == rootPath, state.watcher != nil {
+            if state.watchedRootPath?.path == rootPath.path, state.watcher != nil {
                 return (nil, nil)
             }
             state.generation &+= 1
@@ -99,10 +100,8 @@ public final class WorkspaceSession {
     public internal(set) var kind: WorkspaceKind
 
     public internal(set) var residency: WorkspaceResidency
-    /// `nil` until the folder was read, which happens in the background.
-    public internal(set) var worktreeSnapshot: WorktreeSnapshot?
-    /// Why there is no tree.
-    var treeFailure: UnavailableItem?
+    /// A folder is read in the background.
+    var folderTree = FolderTree.unknown
     /// Whether the first file of the tree opens when it arrives, unless there is something else on the page by then.
     var awaitsFirstFile = false
     public internal(set) var activeFileURL: URL?
@@ -239,6 +238,9 @@ public final class WorkspaceSession {
         if case .pendingRestore(var state) = residency {
             state.missing = missing
             residency = .pendingRestore(state)
+            if case .workspace(let item) = missing {
+                folderIsMissing(item)
+            }
         }
     }
 
@@ -394,6 +396,8 @@ public final class WorkspaceCoordinator {
     public var onError: ((Error) -> Void)?
     /// `tryAgain` has an answer for the Workspace on screen.
     var onMissingWorkspaceRead: ((WorkspaceSession, WorkspaceContents) -> Void)?
+    /// The folder of a recovered text isn't there.
+    var onFolderMissing: ((WorkspaceSession) -> Void)?
     /// The open file has another name or folder now, and the same text.
     var onFileMoved: ((WorkspaceSession) -> Void)?
     var filesBeingLookedFor: Set<CanonicalFilePath> = []
@@ -916,16 +920,15 @@ public final class WorkspaceCoordinator {
             session.kind = contents.kind
             session.chromeMode = contents.kind.defaultChromeMode
             session.watcherBox.stop()
-            session.worktreeSnapshot = nil
+            session.folderTree = .unknown
         }
         session.gitBranch = contents.gitBranch
         session.setMissing(contents.missing)
 
         if case .workspace = contents.missing {
-            session.worktreeSnapshot = nil
-        } else {
-            startWatching(session)
+            return
         }
+        startWatching(session)
     }
 
     /// Reads a missing folder again after a save into it. Returns whether its tree can be shown.
@@ -1324,6 +1327,9 @@ public final class WorkspaceCoordinator {
         for workspace in workspaces {
             workspace.watcherBox.stop()
             workspace.linkedFileWatcherBox.stop()
+            if workspace.isReadingTree {
+                workspace.folderTree = .unknown
+            }
         }
     }
 
@@ -1573,6 +1579,14 @@ public final class WorkspaceCoordinator {
         }
         let io = documentIO
         let watchesChanges = autoWatchFiles
+        let report: @Sendable (any Error) -> Void = { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, watcherBox.isCurrent(generation: generation) else {
+                    return
+                }
+                self.onError?(error)
+            }
+        }
 
         watcherStartupQueue.async { [weak self] in
             guard watcherBox.isCurrent(generation: generation) else {
@@ -1592,15 +1606,16 @@ public final class WorkspaceCoordinator {
                 guard watcherBox.isCurrent(generation: generation) else {
                     return
                 }
-                try watcher.start(watchesChanges: watchesChanges)
+                do {
+                    try watcher.start(watchesChanges: watchesChanges)
+                } catch where readsTree {
+                    // The files are shown anyway, but their changes go unnoticed.
+                    try watcher.start(watchesChanges: false)
+                    report(error)
+                }
                 _ = watcherBox.installIfCurrent(watcher, generation: generation)
             } catch {
-                Task { @MainActor [weak self] in
-                    guard let self, watcherBox.isCurrent(generation: generation) else {
-                        return
-                    }
-                    self.onError?(error)
-                }
+                report(error)
             }
         }
     }
@@ -1618,8 +1633,10 @@ public final class WorkspaceCoordinator {
             take(snapshot, in: session)
 
         case .treeUnreadable(let error):
-            if session.worktreeSnapshot == nil {
-                session.treeFailure = UnavailableItem(error)
+            if session.worktreeSnapshot == nil, let rootURL = session.workspaceRootURL {
+                session.folderTree = .unreadable(
+                    UnavailableItem(error) ?? UnavailableItem(path: rootURL.path, reason: .unknown)
+                )
             }
 
         case .documentReloaded where session.editorInMemory?.isFileMissing == true || session.isPageHeld:

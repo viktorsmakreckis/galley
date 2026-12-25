@@ -87,6 +87,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private struct GenerationState: Sendable {
         var nextGeneration: UInt64 = 0
         var activeGeneration: UInt64?
+        /// The one whose whole tree is being read, and will be reported.
+        var readingGeneration: UInt64?
     }
 
     private static let streamQueueKey = DispatchSpecificKey<UInt8>()
@@ -259,9 +261,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
         }
     }
 
-    /// Reads the whole tree once more, unless the first read is still on its way.
+    /// Reads the whole tree once more, unless such a read is still on its way. Reports what it finds in any case.
     func readTreeAgain() {
-        if let generation = generationLock.withLock({ $0.activeGeneration }), currentSnapshot != nil {
+        if let generation = generationLock.withLock({ $0.activeGeneration }) {
             readWholeTree(generation: generation)
         }
     }
@@ -273,11 +275,23 @@ public final class WorktreeFSEventsWatcher: Sendable {
     }
 
     private func readWholeTree(generation: UInt64) {
-        guard readsTree else {
+        let isNew = generationLock.withLock { state -> Bool in
+            guard readsTree, state.readingGeneration != generation else {
+                return false
+            }
+            state.readingGeneration = generation
+            return true
+        }
+        guard isNew else {
             return
         }
         workerQueue.async { [weak self] in
-            self?.updateTree(changedPaths: nil, generation: generation)
+            self?.updateTree(changedPaths: nil, isRequested: true, generation: generation)
+            self?.generationLock.withLock { state in
+                if state.readingGeneration == generation {
+                    state.readingGeneration = nil
+                }
+            }
         }
     }
 
@@ -388,8 +402,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
         reportLinks(in: batch, generation: generation)
     }
 
-    /// Reads everything when `changedPaths` is `nil`.
-    private func updateTree(changedPaths: [String]?, generation: UInt64) {
+    /// Reads everything when `changedPaths` is `nil`. Someone waits for the answer when it `isRequested`.
+    private func updateTree(changedPaths: [String]?, isRequested: Bool = false, generation: UInt64) {
         let isCancelled = { [weak self] in
             self?.isActive(generation: generation) != true
         }
@@ -402,14 +416,14 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path, isCancelled: isCancelled)
             }
 
-            if !isCancelled(), updatedSnapshot != previousSnapshot {
+            if !isCancelled(), isRequested || updatedSnapshot != previousSnapshot {
                 snapshotLock.withLock { $0 = updatedSnapshot }
                 emit(
                     .worktreeUpdated(snapshot: updatedSnapshot, changedPaths: changedPaths ?? []),
                     generation: generation
                 )
             }
-        } catch WorktreeError.rootNotFound where previousSnapshot != nil {
+        } catch WorktreeError.rootNotFound where previousSnapshot != nil && !isRequested {
             // The documents in it are reported missing.
         } catch let error as WorktreeError {
             emit(.treeUnreadable(error), generation: generation)

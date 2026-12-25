@@ -36,8 +36,13 @@ extension WorkspaceCoordinator {
         if case .directory(let rootURL) = owner.kind {
             owner.activeRelativePath = Self.relativePath(for: fileURL, under: rootURL)
             let path = CanonicalFilePath(url: fileURL).path
-            if let snapshot = try? owner.worktreeSnapshot?.applying(changedPaths: [path]) {
-                owner.worktreeSnapshot = snapshot
+            if let tree = owner.worktreeSnapshot {
+                // One file is added at once. If a folder has to be read for it, that happens in the background.
+                if let snapshot = try? tree.applying(changedPaths: [path], isCancelled: { true }) {
+                    owner.folderTree = .read(snapshot)
+                } else {
+                    startWatching(owner)
+                }
             }
         } else {
             owner.kind = .standaloneFile(fileURL: fileURL)

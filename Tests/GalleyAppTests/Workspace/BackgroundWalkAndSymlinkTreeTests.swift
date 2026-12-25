@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
@@ -123,6 +124,22 @@ final class BackgroundWalkAndSymlinkTreeTests: FileLifecycleTestCase {
         XCTAssertEqual(selectedPath(desk), "b.md")
     }
 
+    func testTheFirstFileLeavesTheFocusWhereItIs() throws {
+        let desk = try makeDesk(notes)
+        try desk.controller.openWorkspace(at: desk.root)
+        desk.press("f")
+        let field = try XCTUnwrap(desk.controller.window?.firstResponder as? NSTextView)
+        XCTAssertFalse(field === desk.editor.textView, "the Find field has no focus")
+        waitForTree(desk)
+        XCTAssertEqual(desk.text, "# A\n")
+        XCTAssertTrue(desk.controller.window?.firstResponder === field, "the next keys go into the file")
+
+        let other = try makeDesk(notes)
+        try other.controller.openWorkspace(at: other.root)
+        waitForTree(other)
+        XCTAssertTrue(other.controller.window?.firstResponder === other.editor.textView)
+    }
+
     func testAWorkspaceThatIsNotOnScreenGetsItsTreeAndFile() async throws {
         let desk = try makeDesk(["notes/a.md": "# A\n", "c.md": "# C\n"])
         let folder = try desk.controller.openWorkspace(at: desk.root)
@@ -241,6 +258,51 @@ final class BackgroundWalkAndSymlinkTreeTests: FileLifecycleTestCase {
         XCTAssertTrue(sidebarText(other).contains("“notes” can’t be opened"))
     }
 
+    func testAReadThatFailsEndsTheWait() throws {
+        let desk = try makeDesk(["notes/README.md": "# Hello\n"])
+        let session = try desk.controller.openWorkspace(at: desk.root)
+        let coordinator = desk.controller.workspaceCoordinator
+        XCTAssertEqual(emptyQuickSwitcher(desk), "Reading the folder…")
+        let failure = WorktreeWatcherEvent.treeUnreadable(.unreadableDirectory(path: desk.root.path, errno: EACCES))
+        coordinator.handleWatcherEvent(failure, forWorkspaceId: session.id)
+        let panel = desk.controller.panelCoordinator.quickSwitcherPanel
+        XCTAssertEqual(panel.currentSnapshot.rows.map(\.relativePath), ["README.md"], "it still waits")
+    }
+
+    func testAFolderCanBeReadAgainAfterTheFirstReadFailed() async throws {
+        let desk = try makeDesk(notes)
+        lock("notes", on: desk)
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        let watcher = try WorktreeFSEventsWatcher(rootURL: desk.root, documentIO: CoordinatedDocumentIO()) { event in
+            if case .treeUnreadable = event {
+                failures.withLock { $0 += 1 }
+            }
+        }
+        defer { watcher.stop() }
+        try watcher.start(watchesChanges: false)
+        XCTAssertNil(watcher.waitForTree())
+        try await waitUntil { failures.withLock { $0 } == 1 }
+
+        chmod(desk.root.path, 0o755)
+        watcher.readTreeAgain()
+        XCTAssertEqual(watcher.waitForTree()?.relativePaths, ["a.md", "b.md"])
+    }
+
+    /// A link that led nowhere leads to a folder now, so the whole folder has to be read again.
+    func testASaveDoesNotReadTheFolderOnTheMainThread() async throws {
+        let desk = try makeDesk(notes)
+        try link("notes/later", to: "../far", on: desk)
+        let session = try desk.controller.openWorkspace(at: desk.root)
+        waitForTree(desk)
+        try FileManager.default.createDirectory(at: desk.url("far"), withIntermediateDirectories: true)
+        try Data().write(to: desk.url("far/x.md"))
+        try Data().write(to: desk.url("notes/new.md"))
+
+        _ = desk.controller.workspaceCoordinator.rebind(session, to: desk.url("notes/new.md"), mayChangeWorkspace: false)
+        XCTAssertEqual(session.worktreeSnapshot?.relativePaths, ["a.md", "b.md"], "read at once")
+        try await waitUntil { session.worktreeSnapshot?.relativePaths == ["a.md", "b.md", "later/x.md", "new.md"] }
+    }
+
     // MARK: - A file that is opened alone
 
     func testAFileAloneIsWatchedWithoutReadingItsFolder() async throws {
@@ -256,6 +318,18 @@ final class BackgroundWalkAndSymlinkTreeTests: FileLifecycleTestCase {
         try await waitUntil("the change never came") { desk.text == "# Changed\n" }
         XCTAssertNil(watcher.currentSnapshot)
         XCTAssertEqual(desk.errors.count, 0)
+    }
+
+    func testAFileAloneIsStillWatchedWhenOnlyItsCaseChanged() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n"], watches: true)
+        try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        XCTAssertEqual(rename(desk.url("notes/a.md").path, desk.url("notes/A.md").path), 0)
+        try await waitUntil("not followed") { desk.controller.activeFileURL?.lastPathComponent == "A.md" }
+        try await letTheWatchersStart(desk)
+
+        try Data("# Later\n".utf8).write(to: desk.url("notes/A.md"))
+        try await waitUntil("the change never came") { desk.text == "# Later\n" }
     }
 
     func testAFileAloneThatIsALinkIsWatchedAtBothEnds() async throws {

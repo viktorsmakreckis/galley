@@ -28,6 +28,7 @@ extension WorkspaceCoordinator {
             else {
                 continue
             }
+            session.treeIsBeingRead()
             let kind = session.kind
             let readContents = readContents
             DispatchQueue.global(qos: .userInitiated).async(group: reads) { [weak self] in
@@ -137,15 +138,15 @@ extension WorkspaceCoordinator {
         } else if isUpToDate, isNowhere {
             session.editorInMemory?.fileWentMissing()
         }
-        // Without its folder, a Workspace has nothing to read or to watch.
-        var isFolderThere = true
-        if case .workspace = contents.missing {
+        if case .workspace(let item) = contents.missing {
             let folder = session.workspaceRootURL ?? session.activeFileURL?.deletingLastPathComponent()
-            isFolderThere = isNowhere && folder.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            guard isNowhere, folder.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else {
+                session.folderIsMissing(item)
+                onFolderMissing?(session)
+                return
+            }
         }
-        if isFolderThere {
-            startWatching(session)
-            watchLinkedFile(of: session)
-        }
+        startWatching(session)
+        watchLinkedFile(of: session)
     }
 }
