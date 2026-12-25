@@ -33,6 +33,7 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
     @objc public func copyMarkdown(_ sender: Any?) {}
     @objc public func copyRenderedRichText(_ sender: Any?) {}
     @objc public func copyPathAndHeadingReference(_ sender: Any?) {}
+    @objc public func pasteAsIs(_ sender: Any?) {}
     @objc public func toggleBold(_ sender: Any?) {}
     @objc public func toggleItalic(_ sender: Any?) {}
     @objc public func toggleStrikethrough(_ sender: Any?) {}

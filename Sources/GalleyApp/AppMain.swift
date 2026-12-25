@@ -1023,7 +1023,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         )
 
         let editingCommands: Set<CommandId> = [
-            .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+            .pasteAsIs, .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
         ]
         let findCommands: Set<CommandId> = [
             .findInDocument, .findAndReplaceInDocument, .findNextMatch, .findPreviousMatch

@@ -53,6 +53,11 @@ struct MarkdownLinePrefix {
         var end: Int {
             padding.upperBound
         }
+
+        /// Whether text at `caret` is inside. `>` can do without a space, a list marker cannot.
+        func isPassed(by caret: Int) -> Bool {
+            caret >= markerRange.upperBound + (marker.isQuote ? 0 : 1)
+        }
     }
 
     private static let maximumOrderedDigits = 9

@@ -1,7 +1,7 @@
 import XCTest
 @testable import GalleyCore
 
-/// Judges Tab, Shift+Tab and Return by what a second Markdown reader (cmark-gfm, through Foundation) says about who
+/// Judges Tab, Shift+Tab, Return and Paste by what a second Markdown reader (cmark-gfm, through Foundation) says about who
 /// belongs to whom before and after. Galley does not use it, so a mistake in how Galley reads lists shows up here.
 final class ListStructureOracleTests: XCTestCase {
     func testTheTableInTheSpecification() throws {
@@ -193,6 +193,80 @@ final class ListStructureOracleTests: XCTestCase {
                 ]
                 _ = tally.count(problems, seed: seed, "Paste", start, end)
             }
+        }
+        tally.report()
+    }
+
+    /// Two list lines, at the end of random items.
+    func testPasteKeepsEveryItemWithItsParent() throws {
+        var tally = Tally()
+        for seed in Self.seeds {
+            var random = SplitMix64(seed: seed)
+            guard let (list, before) = try RandomList.readable(using: &random) else {
+                continue
+            }
+            let document = list.withLineFeeds
+            for _ in 0..<4 {
+                let item = before.randomItems(several: false, using: &random)[0]
+                // Right below pasted items, the first row of a table is text. Lines of code have a test of their own.
+                guard !before.places[item.name]!.isCode, !document.hasTable(rightBelow: item.line) else {
+                    continue
+                }
+                let start = document.randomCaret(atTheEndOf: item.line, using: &random)
+                let end = start.applying(try XCTUnwrap(start.assistant().paste("- n0\n- n1", selection: start.selection)))
+                tally.edits += 1
+
+                var pasted = document
+                pasted.unnamed[item.line] = nil
+                let after = try pasted.typing("", in: end, linesAdded: 1, from: item.line).outline()
+                let isEmpty = document.unnamed[item.line] != nil
+                func problems(owner: [String], ofItems path: [String], ofChildren parent: String) -> [String] {
+                    var expected = before.places
+                    // Wrapped text goes on with the last pasted line, and code can be too far right to stay out of it.
+                    let code = before.codeLines.filter { $0.isIndented && before.places[$0.name]!.path == item.path }.map(\.name)
+                    for name in before.wrappedNames(of: item) + code + (isEmpty ? [item.name] : []) {
+                        expected[name] = nil
+                    }
+                    for (name, place) in expected {
+                        expected[name]!.path = place.path.map { $0 == item.name ? parent : $0 }
+                    }
+                    expected["n0"] = Outline.Place(path: owner, isCode: false)
+                    expected["n1"] = Outline.Place(path: path + ["n1"], isCode: false)
+                    return after.differences(from: expected)
+                }
+                let outer = Array(item.path.dropLast())
+                var found = isEmpty
+                    ? problems(owner: outer + ["n0"], ofItems: outer, ofChildren: "n1")
+                    : problems(owner: item.path, ofItems: item.path, ofChildren: item.name)
+                if isEmpty, !found.isEmpty {
+                    // What is below did not fit into `n1`, so the empty item is still there. Its first word is `n0` now.
+                    found = problems(owner: outer + ["n0", "n0"], ofItems: outer + ["n0"], ofChildren: "n0")
+                }
+                _ = tally.count(found, seed: seed, "Paste", start, end)
+            }
+        }
+        tally.report()
+    }
+
+    /// Three lines, at the end of random lines of code.
+    func testPasteInCodeStaysInTheBlock() throws {
+        var tally = Tally()
+        for seed in Self.seeds {
+            var random = SplitMix64(seed: seed)
+            guard let (list, before) = try RandomList.readable(using: &random),
+                  let code = before.codeLines.randomElement(using: &random)
+            else {
+                continue
+            }
+            let document = list.withLineFeeds
+            let start = document.selection(from: code.line, to: code.line)
+            let end = start.applying(try XCTUnwrap(start.assistant().paste("\nn0\n\n\tn1", selection: start.selection)))
+            tally.edits += 1
+            var expected = before.places
+            expected["n0"] = expected[code.name]
+            expected["n1"] = expected[code.name]
+            let after = try document.typing("", in: end, linesAdded: 3, from: code.line).outline()
+            _ = tally.count(after.differences(from: expected), seed: seed, "Paste", start, end)
         }
         tally.report()
     }
@@ -425,6 +499,10 @@ private struct ListDocument {
             lines[line] += lines[line].hasSuffix("]") ? " " + name : name
         }
         return try Outline(lines.joined(separator: "\n"), usesTabs: usesTabs)
+    }
+
+    var withLineFeeds: ListDocument {
+        ListDocument(text: text.replacingOccurrences(of: ending, with: "\n"), unnamed: unnamed, ending: "\n", usesTabs: usesTabs)
     }
 
     /// Whether the empty items leave everything else what it is in `outline`, where they have text.

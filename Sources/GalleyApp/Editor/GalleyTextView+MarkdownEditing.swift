@@ -45,6 +45,56 @@ extension GalleyTextView {
         }
     }
 
+    @objc public func pasteAsIs(_ sender: Any?) {
+        if canFormat {
+            pasteText(asIs: true, actionName: "Paste as Is")
+        }
+    }
+
+    private func pasteOverColumn(actionName: String) {
+        guard !hasMarkedText(), pasteboard.insertableText != nil else {
+            return
+        }
+        breakUndoCoalescing()
+        if readSelection(from: pasteboard) {
+            undoManager?.setActionName(actionName)
+        }
+        breakUndoCoalescing()
+    }
+
+    func pasteText(asIs: Bool, actionName: String) {
+        guard selectedRanges.count == 1 else {
+            // Option-drag selects a column. AppKit replaces all of it, not only its first part.
+            pasteOverColumn(actionName: actionName)
+            return
+        }
+        guard !hasMarkedText(), let selection, let text = pasteboard.insertableText,
+              let plan = editAssistant.paste(text, selection: selection, asIs: asIs)
+        else {
+            return
+        }
+        onMarkdownEdit?(plan, actionName)
+    }
+
+    /// AppKit has put the caret where the text goes. Returns `false` for a file, which AppKit inserts as its path.
+    func dropText(from pasteboard: NSPasteboard) -> Bool {
+        guard pasteboard.availableType(from: [.fileURL]) == nil, let selection, let text = pasteboard.insertableText,
+              let plan = editAssistant.paste(text, selection: selection)
+        else {
+            return false
+        }
+        // After a move, AppKit deletes the dragged text. It only knows where that is now if it hears of this change.
+        let range = plan.replacementRange.nsRange
+        breakUndoCoalescing()
+        guard shouldChangeText(in: range, replacementString: plan.replacementText) else {
+            return false
+        }
+        galleyTextStorage.replaceCharacters(in: range, with: plan.replacementText)
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location, length: plan.replacementText.utf16.count))
+        return true
+    }
+
     @objc public func toggleBold(_ sender: Any?) {
         toggle(.bold, actionName: "Bold")
     }
@@ -124,5 +174,25 @@ extension GalleyTextView {
         unmarkText()
         inputContext?.discardMarkedText()
         return true
+    }
+}
+
+private extension NSPasteboard {
+    /// `nil` when there is no text to insert, as with an image.
+    var insertableText: String? {
+        if let text = string(forType: .string) {
+            return text
+        }
+        // Some apps offer text only as RTF, HTML or an address.
+        let objects = readObjects(forClasses: [NSAttributedString.self, NSURL.self]) ?? []
+        let texts = objects.compactMap { object -> String? in
+            if let url = object as? URL {
+                return url.isFileURL ? url.path : url.absoluteString
+            }
+            let attachment = "\u{FFFC}"
+            return (object as? NSAttributedString)?.string.replacingOccurrences(of: attachment, with: "")
+        }
+        let text = texts.joined(separator: "\n")
+        return text.allSatisfy(\.isWhitespace) ? nil : text
     }
 }

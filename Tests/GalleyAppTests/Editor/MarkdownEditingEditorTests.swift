@@ -135,6 +135,208 @@ final class MarkdownEditingEditorTests: XCTestCase {
         }
     }
 
+    private static let pastes: [(asIs: Bool, text: String, before: String, after: String)] = [
+        (false, "x\ny", "- on‹e›\n- two\n", "- onx\n  y¦\n- two\n"),
+        (false, "- x\n- y", "- one\n- ¦\n", "- one\n- x\n- y¦\n"),
+        (false, "| A |\r|---|\r| 1 |\r", "one\n\n¦\n", "one\n\n| A |\n|---|\n| 1 |\n¦\n"),
+        (false, "if x\r\n\ty\r\nfi", "1. a\n   ```\n   ¦\n   ```\n2. b\n", "1. a\n   ```\n   if x\n   \ty\n   fi¦\n   ```\n2. b\n"),
+        (true, "x\r\ny", "- on‹e›\n- two\n", "- onx\ny¦\n- two\n")
+    ]
+
+    private func paste(_ text: String, asIs: Bool, in editor: EditorHarness) {
+        editor.textView.pasteboard.clearContents()
+        editor.textView.pasteboard.setString(text, forType: .string)
+        editor.textView.doCommand(by: asIs ? #selector(GalleyTextView.pasteAsIs(_:)) : #selector(NSText.paste(_:)))
+        editor.finishEvent()
+        editor.layout()
+    }
+
+    func testAPasteIsOneUndoStepOfItsOwn() {
+        for (asIs, text, before, after) in Self.pastes {
+            let editor = makeEditor(before)
+            let undoManager = editor.textView.undoManager!
+            paste(text, asIs: asIs, in: editor)
+            XCTAssertEqual(editor.marked, after)
+            XCTAssertEqual(editor.controller.documentState.engine.buffer.fullString(), editor.text)
+            XCTAssertEqual(undoManager.undoActionName, asIs ? "Paste as Is" : "Paste")
+            editor.select(NSRange(location: 0, length: 0))
+            editor.undo()
+            XCTAssertEqual(editor.marked, before)
+            XCTAssertFalse(undoManager.canUndo)
+            editor.redo()
+            XCTAssertEqual(editor.marked, after)
+
+            editor.marked = before
+            editor.type("a")
+            let typed = editor.text
+            paste(text, asIs: asIs, in: editor)
+            let pasted = editor.text
+            editor.type("b")
+            editor.undo()
+            XCTAssertEqual(editor.text, pasted)
+            editor.undo()
+            XCTAssertEqual(editor.text, typed)
+            XCTAssertTrue(editor.textView.hasEmptyRenderingAttributes())
+            XCTAssertEqual(editor.textView.willSwitchToNSLayoutManagerCount, 0)
+        }
+    }
+
+    func testAClipboardWithoutTextLeavesTheSelection() throws {
+        let png = try XCTUnwrap(Self.image.representation(using: .png, properties: [:]))
+        let contents: [[NSPasteboard.PasteboardType: Data]] = [
+            [:],
+            [.string: Data()],
+            [.png: png],
+            // What a browser copies for an image.
+            [.html: Data("<img src=\"data:,\">".utf8), .png: png]
+        ]
+        for content in contents {
+            for command in [#selector(NSText.paste(_:)), #selector(GalleyTextView.pasteAsIs(_:))] {
+                let editor = makeEditor("a ‹word› b\n")
+                write(content, to: editor.textView.pasteboard)
+                editor.textView.doCommand(by: command)
+                editor.finishEvent()
+                XCTAssertEqual(editor.marked, "a ‹word› b\n", "\(content.keys)")
+                XCTAssertFalse(editor.textView.undoManager!.canUndo, "\(content.keys)")
+            }
+        }
+    }
+
+    func testAPasteReplacesEveryPartOfAColumn() {
+        for asIs in [false, true] {
+            let before = "gull one\ntern two\n"
+            let editor = makeEditor("¦" + before)
+            editor.textView.setSelectedRanges(
+                [NSRange(location: 0, length: 4), NSRange(location: 9, length: 4)].map { NSValue(range: $0) },
+                affinity: .downstream,
+                stillSelecting: false
+            )
+            XCTAssertEqual(editor.textView.selectedRanges.count, 2)
+            paste("boat", asIs: asIs, in: editor)
+            XCTAssertEqual(editor.text, "boat one\n two\n")
+            XCTAssertEqual(editor.controller.documentState.engine.buffer.fullString(), editor.text)
+            XCTAssertEqual(editor.textView.undoManager?.undoActionName, asIs ? "Paste as Is" : "Paste")
+            editor.undo()
+            XCTAssertEqual(editor.text, before)
+        }
+    }
+
+    func testTextWithoutAPlainVersionIsStillPasted() {
+        let contents: [(NSPasteboard.PasteboardType, String, String)] = [
+            (.rtf, "{\\rtf1 one\\par two}", "- one\n  two¦\n"),
+            (.URL, "https://example.com/a", "- https://example.com/a¦\n"),
+            (.fileURL, "file:///tmp/a%20b.png", "- /tmp/a b.png¦\n")
+        ]
+        for (type, content, after) in contents {
+            let editor = makeEditor("- ¦\n")
+            write([type: Data(content.utf8)], to: editor.textView.pasteboard)
+            editor.textView.paste(nil)
+            editor.finishEvent()
+            XCTAssertEqual(editor.marked, after)
+        }
+    }
+
+    func testNothingIsPastedOrDroppedDuringComposition() {
+        let editor = makeEditor("- one ¦\n\n- two\n")
+        write([.string: Data("x\ny".utf8)], to: editor.textView.pasteboard)
+        editor.compose("かん")
+        let text = editor.text
+        editor.textView.paste(nil)
+        editor.textView.pasteAsIs(nil)
+        XCTAssertFalse(drop(on: "two", in: editor))
+        XCTAssertEqual(editor.text, text)
+        XCTAssertTrue(editor.textView.hasMarkedText())
+    }
+
+    func testADropStaysInTheContainerInOneUndoStep() {
+        let editor = makeEditor("- one¦\n- two\n")
+        editor.type("s")
+        write([.string: Data("x\r\ny".utf8)], to: editor.textView.pasteboard)
+        let listener = ChangeListener(undoManager: editor.textView.undoManager)
+        let delegate = editor.textView.delegate
+        editor.textView.delegate = listener
+        XCTAssertTrue(drop(on: "two", in: editor))
+        editor.textView.delegate = delegate
+        editor.finishEvent()
+
+        let dropped = editor.marked
+        XCTAssertTrue(dropped.contains("‹x\n  y›"), dropped)
+        XCTAssertEqual(dropped.replacingOccurrences(of: "‹x\n  y›", with: ""), "- ones\n- two\n")
+        XCTAssertEqual(editor.controller.documentState.engine.buffer.fullString(), editor.text)
+        // A move of text inside the document deletes the wrong characters without this.
+        XCTAssertEqual(listener.replacements, ["x\n  y"])
+
+        editor.undo()
+        XCTAssertEqual(editor.text, "- ones\n- two\n")
+        editor.undo()
+        XCTAssertEqual(editor.text, "- one\n- two\n")
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+    }
+
+    func testADropInAFinishedTableRowLandsUnderThePointer() {
+        let editor = makeEditor("¦Intro\n\n| A | B |\n| --- | --- |\n| alpha | bravo |\n| charlie | delta |\n\nEnd\n")
+        write([.string: Data("new ".utf8)], to: editor.textView.pasteboard)
+        let row = editor.fragment(of: "| alpha")
+        XCTAssertTrue(row.isRenderedTableRow)
+        let word = editor.range("bravo")
+        let box = row.boxes(ofText: word.location..<NSMaxRange(word), at: row.layoutFragmentFrame.origin)[0]
+        let origin = editor.textView.textContainerOrigin
+        XCTAssertTrue(drop(at: NSPoint(x: box.minX + 0.5 + origin.x, y: box.midY + origin.y), in: editor))
+        XCTAssertTrue(editor.text.contains("| alpha | new bravo |\n| charlie"), editor.text)
+    }
+
+    func testADroppedFileIsItsPath() {
+        let editor = makeEditor("¦- one\n- two\n")
+        write([.fileURL: Data("file:///tmp/a%20b.md".utf8)], to: editor.textView.pasteboard)
+        XCTAssertTrue(drop(on: "two", in: editor))
+        XCTAssertTrue(editor.text.contains("/tmp/a b.md"), editor.text)
+    }
+
+    private static let image = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 1,
+        pixelsHigh: 1,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+
+    private func write(_ content: [NSPasteboard.PasteboardType: Data], to pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        guard !content.isEmpty else {
+            return
+        }
+        let item = NSPasteboardItem()
+        for (type, data) in content {
+            item.setData(data, forType: type)
+        }
+        pasteboard.writeObjects([item])
+    }
+
+    /// Drops what is on the editor's own pasteboard. A real drag would wait for a mouse button.
+    private func drop(on needle: String, in editor: EditorHarness) -> Bool {
+        drop(at: editor.center(of: needle), in: editor)
+    }
+
+    private func drop(at point: NSPoint, in editor: EditorHarness) -> Bool {
+        let view = editor.textView
+        let drag = Drag(
+            draggingPasteboard: view.pasteboard,
+            draggingDestinationWindow: editor.window,
+            draggingLocation: view.convert(point, to: nil)
+        )
+        guard !view.draggingEntered(drag).isEmpty, view.prepareForDragOperation(drag), view.performDragOperation(drag) else {
+            view.draggingExited(drag)
+            return false
+        }
+        view.concludeDragOperation(drag)
+        return true
+    }
+
     func testPressingTheShortcutAgainEndsTheStyle() {
         let steps: [(steps: [Any], expected: String)] = [
             ([CommandId.toggleBold, "solid", CommandId.toggleBold, " plan"], "**solid** plan¦"),
@@ -870,4 +1072,55 @@ final class MarkdownEditingEditorTests: XCTestCase {
         XCTAssertEqual(editor.marked, "- a¦\n  - b\n")
         XCTAssertEqual(editor.textView.undoManager?.canUndo, false)
     }
+}
+
+private final class ChangeListener: NSObject, NSTextViewDelegate {
+    let undoManager: UndoManager?
+    var replacements: [String?] = []
+
+    init(undoManager: UndoManager?) {
+        self.undoManager = undoManager
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        undoManager
+    }
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        replacements.append(replacementString)
+        return true
+    }
+}
+
+@MainActor
+private final class Drag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggingSource: Any? = nil
+    let draggingSourceOperationMask: NSDragOperation = [.copy, .generic]
+    let draggingSequenceNumber = 1
+    nonisolated var draggedImage: NSImage? { nil }
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+    var draggingFormation = NSDraggingFormation.none
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+
+    var draggedImageLocation: NSPoint { draggingLocation }
+
+    init(draggingPasteboard: NSPasteboard, draggingDestinationWindow: NSWindow, draggingLocation: NSPoint) {
+        self.draggingPasteboard = draggingPasteboard
+        self.draggingDestinationWindow = draggingDestinationWindow
+        self.draggingLocation = draggingLocation
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions,
+        for view: NSView?,
+        classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }

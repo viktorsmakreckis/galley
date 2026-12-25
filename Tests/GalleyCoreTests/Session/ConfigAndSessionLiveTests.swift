@@ -220,6 +220,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
                 .copyMarkdown,
                 .copyRenderedRichText,
                 .copyPathAndHeadingReference,
+                .pasteAsIs,
                 .toggleBold,
                 .toggleItalic,
                 .toggleStrikethrough,
