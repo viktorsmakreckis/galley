@@ -475,6 +475,12 @@ public final class EditorDocumentState {
         rebuildCurrentPlan()
         let newPlan = currentPlan
 
+        func changes(to newPlan: ConcealmentPlan) -> [UTF16Range] {
+            changedLooks(
+                from: oldPlan, to: newPlan, past: safeOldRange, delta: deltaUTF16, columnsBefore: columnsBefore,
+                hasOtherLineCount: oldLineCount != newLineCount
+            )
+        }
         var extraDirtyRanges = changedLinks + leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
             remapRange($0, past: safeOldRange, delta: deltaUTF16)
         }
@@ -490,6 +496,34 @@ public final class EditorDocumentState {
             }
         }
 
+        extraDirtyRanges += changes(to: newPlan)
+        if safeLower < newPlan.viewportUTF16Range.lowerBound, let line = engine.bridge.lineIndex(for: safeLower)?.rawValue {
+            // An undo can bring back more lines than a plan has, and the caret is then behind the last one.
+            let start = ConcealmentPlan.build(
+                engine: engine,
+                references: linkReferences,
+                lineRange: Self.clampedLineRange(
+                    lower: line - Self.recenterOverscanLines, upper: line + Self.recenterOverscanLines, lineCount: newLineCount
+                ),
+                selection: activeSelection,
+                openTableRow: openTableRow,
+                chromeMode: chromeMode
+            )
+            extraDirtyRanges += changes(to: start)
+        }
+        return coalescedParagraphNSRanges(for: extraDirtyRanges)
+    }
+
+    /// What `newPlan` shows in another way than `oldPlan` did before the edit.
+    private func changedLooks(
+        from oldPlan: ConcealmentPlan,
+        to newPlan: ConcealmentPlan,
+        past safeOldRange: UTF16Range,
+        delta deltaUTF16: Int,
+        columnsBefore: [UTF16Range: MeasuredTableColumns],
+        hasOtherLineCount: Bool
+    ) -> [UTF16Range] {
+        var extraDirtyRanges: [UTF16Range] = []
         let shiftedOldConcealed = Set(
             oldPlan.concealedSpans.compactMap { shift($0.range, past: safeOldRange, delta: deltaUTF16) }
         )
@@ -577,7 +611,7 @@ public final class EditorDocumentState {
                 let oldColumns = oldTable.flatMap(rangeOfMeasuredRows).flatMap { columnsBefore[$0] }
                 let newColumns = columns(of: newTable, in: newPlan, theme: .theme(for: chromeMode))
                 // Another width or alignment changes every row, and so does a new row, because it moves the stripes.
-                if oldLineCount != newLineCount
+                if hasOtherLineCount
                     || oldTable?.columnAlignments != newTable.columnAlignments
                     || oldColumns?.isSame(as: newColumns) != true
                 {
@@ -750,7 +784,7 @@ public final class EditorDocumentState {
             }
         }
 
-        return coalescedParagraphNSRanges(for: extraDirtyRanges)
+        return extraDirtyRanges
     }
 
     /// The text that looks different now that `labels` have a definition, or have none any more. Brackets show or hide

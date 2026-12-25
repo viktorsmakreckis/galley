@@ -550,6 +550,31 @@ final class TypingUndoEditorTests: XCTestCase {
         }
     }
 
+    /// The text comes back with the caret far below, and its beginning lies outside the lines around that.
+    func testUndoOfALongDeletionBringsTheLookBackAboveIt() {
+        let lines = (0..<150).map { "Line \($0) of the log.\n\n" }.joined()
+        for (block, start) in [
+            ("| Name | Kind |\n| --- | --- |\n| a much longer name | two |\n| c | d |\n", "two |"),
+            ("Some **bold words** here\n", "words"),
+            ("```swift\nlet a = 1\nlet b = 2\n```\n", "let b")
+        ] {
+            let editor = openEditor("Top\n\n" + block + "\n" + lines)
+            func look() -> Shot {
+                editor.select(NSRange(location: 0, length: 0))
+                editor.textView.scrollToBeginningOfDocument(nil)
+                editor.layout()
+                let fragments = block.split(separator: "\n").map { editor.fragment(of: String($0)) }
+                return Shot(of: fragments, appearance: editor.textView.effectiveAppearance)
+            }
+            let before = look()
+            let from = editor.range(start).location
+            editor.select(NSRange(location: from, length: editor.range("Line 140").location - from))
+            command(#selector(NSResponder.deleteBackward(_:)), in: editor)
+            editor.undo()
+            XCTAssertEqual(look().rows(differingFrom: before), [], block)
+        }
+    }
+
     func testTypingAfterUndoOrRedoIsAStepOfItsOwn() {
         let editor = openEditor("")
         type("ab", in: editor)
