@@ -111,8 +111,11 @@ final class LinkOpenPolicyTests: XCTestCase {
     }
 
     func testTextThatStartsLikeAnAddressButNamesNoHostAsks() throws {
-        for text in ["https://", "http:", "HTTPS:///", "https:// sign in", "https://?x"] {
+        for text in ["https://", "http:/", "HTTPS:///", "https: // sign in", "https:// sign in", "https://?x"] {
             try assertAsks("[\(text)](https://evil.example/x)", "https://evil.example/x")
+        }
+        for text in ["HTTP: a guide", "HTTPS:", "http or https"] {
+            try assertOpens("[\(text)](https://example.com/x)")
         }
     }
 

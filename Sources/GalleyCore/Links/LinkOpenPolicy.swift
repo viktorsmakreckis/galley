@@ -18,7 +18,9 @@ public enum LinkOpenPolicy {
     public static func decision(for url: URL, displayText: String) -> LinkOpenDecision {
         let named = hostNamed(by: displayText)
         let falseHost = named == host(of: url) ? nil : named
-        let isClearText = named != nil || webScheme(atStartOf: visible(displayText)) == nil
+        // “https:// sign in” looks like an address, “HTTP: a guide” does not.
+        let isClearText = named != nil
+            || visible(displayText).range(of: "^https?:\\s*[/\\\\]", options: [.regularExpression, .caseInsensitive]) == nil
         if falseHost == nil, isClearText, opensWithoutQuestion(url) {
             return .open
         }
