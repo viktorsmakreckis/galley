@@ -380,22 +380,25 @@ final class FileLifecycleCoordinator {
 
     /// Saves `document` to `chosenURL`, or to its own file, after the saves to the same place it was asked for
     /// earlier. An unfinished composition is not text yet, so nothing is written until the user commits it.
-    /// With `isCopy` the document keeps its own file and stays as unsaved as it is.
+    /// With `isCopy` the document keeps its own file and stays as unsaved as it is. `earlierRequest` is for a save that
+    /// couldn't go where it was meant to.
     private func write(
         _ document: WarmWorkspaceStack,
         to chosenURL: URL? = nil,
         isCopy: Bool = false,
+        as earlierRequest: SaveRequest? = nil,
         then finish: @escaping (_ hasStarted: Bool) -> Void = { _ in }
     ) {
         let editor = document.editorController
-        guard !editor.textView.hasMarkedText() else {
+        guard earlierRequest != nil || !editor.textView.hasMarkedText() else {
             finish(false)
             return
         }
+        let request = earlierRequest ?? editor.requestSave()
         let newFileURL = chosenURL.map(Self.resolvingLink)
         // While a Save As is on its way, the document gets its file from that.
         guard let fileURL = newFileURL ?? (document.nextFile == nil ? editor.currentFileURL : nil) else {
-            enqueueSave(of: document, to: nil, replacing: nil)
+            enqueueSave(request, of: document, to: nil, replacing: nil)
             finish(true)
             return
         }
@@ -419,7 +422,7 @@ final class FileLifecycleCoordinator {
         let replaceable = editor.replaceableFile(at: fileURL)
         askWhetherLinkIsMeant(replaceable, chosenURL: chosenURL, for: document) { isMeant in
             if isMeant {
-                self.enqueueSave(of: document, to: newFileURL, isCopy: isCopy, replacing: replaceable)
+                self.enqueueSave(request, of: document, to: newFileURL, isCopy: isCopy, replacing: replaceable)
             }
             finish(isMeant)
         }
@@ -470,13 +473,13 @@ final class FileLifecycleCoordinator {
 
     /// Without `replaceable`, the save goes to the file the document has by then and replaces the version it knows.
     private func enqueueSave(
+        _ request: SaveRequest,
         of document: WarmWorkspaceStack,
         to chosenURL: URL?,
         isCopy: Bool = false,
         replacing replaceable: ReplaceableFile?
     ) {
         let editor = document.editorController
-        let request = editor.requestSave()
         let ownFile = editor.currentFileURL
         let path = chosenURL.map(CanonicalFilePath.init(url:))
             ?? document.nextFile
@@ -502,7 +505,12 @@ final class FileLifecycleCoordinator {
         let save = Task { @MainActor in
             await earlierSave?.value
             var wentWell = true
-            if isWanted() {
+            if chosenURL == nil, replaceable == nil, editor.currentFileURL.map(CanonicalFilePath.init(url:)) != path {
+                // The Save As it waited for has failed. The file the document has can have saves of its own to wait for.
+                wentWell = await withCheckedContinuation { continuation in
+                    self.write(document, as: request) { continuation.resume(returning: $0) }
+                }
+            } else if isWanted() {
                 wentWell = await self.writeNow(
                     request,
                     of: document,
@@ -577,7 +585,11 @@ final class FileLifecycleCoordinator {
             let path = CanonicalFilePath(url: fileURL)
             var replaceable = replaceable
             if let ownVersion = document.writtenVersions[path] {
-                replaceable?.addKnownVersion(sha256: ownVersion)
+                guard ownVersion.save < request.number else {
+                    // A later save was faster, and the file has newer text.
+                    return true
+                }
+                replaceable?.addKnownVersion(sha256: ownVersion.sha256)
             }
             let editor = document.editorController
             let recovery = workspaceCoordinator.recovery
@@ -614,7 +626,7 @@ final class FileLifecycleCoordinator {
                 convertingTo: encoding,
                 keepingText: keepText
             )
-            document.writtenVersions[path] = written.identity.sha256
+            document.writtenVersions[path] = (request.number, written.identity.sha256)
             workspaceCoordinator.removeLeftovers(nextTo: fileURL, in: session)
             if chosenURL != nil,
                editor.currentFileURL == fileURL,

@@ -21,9 +21,9 @@ public final class WarmWorkspaceStack {
     }
     /// What the document gets from the last of them.
     var nextFile: CanonicalFilePath? { newPlaces.last?.path }
-    /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
-    /// before one of these may replace it.
-    var writtenVersions: [CanonicalFilePath: Data] = [:]
+    /// What the saves so far have written, until none is left. A save that was asked for before one of
+    /// these had ended may replace it.
+    var writtenVersions: [CanonicalFilePath: (save: Int, sha256: Data)] = [:]
     /// Until no save is left, so pressing Cmd+S twice doesn't report the same thing twice.
     var lastSaveFailure: SaveFailure?
 
