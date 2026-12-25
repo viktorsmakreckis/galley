@@ -9,7 +9,11 @@ internal final class WorkspaceWatcherBox: Sendable {
     private struct State: Sendable {
         var watcher: WorktreeFSEventsWatcher?
         var watchedRootPath: CanonicalFilePath?
+        /// The links on the way to it, when it is a file.
+        var watchedLinks: [String] = []
         var generation: UInt64 = 0
+        /// From `beginGeneration` until its watcher is installed or has failed.
+        var isStarting = false
         var isShutDown = false
     }
 
@@ -25,16 +29,25 @@ internal final class WorkspaceWatcherBox: Sendable {
         lock.withLock { !$0.isShutDown && $0.watchedRootPath?.path == rootPath.path ? $0.watcher : nil }
     }
 
-    func beginGeneration(for rootPath: CanonicalFilePath) -> UInt64? {
+    /// `nil` when nothing was watched yet, or no longer.
+    var rootPath: CanonicalFilePath? {
+        lock.withLock { $0.watchedRootPath }
+    }
+
+    func beginGeneration(for rootPath: CanonicalFilePath, links: [String] = []) -> UInt64? {
         let (oldWatcher, generation) = lock.withLock { state -> (WorktreeFSEventsWatcher?, UInt64?) in
             guard !state.isShutDown else {
                 return (nil, nil)
             }
-            if state.watchedRootPath?.path == rootPath.path, state.watcher != nil {
+            if state.watchedRootPath?.path == rootPath.path, state.watchedLinks == links,
+               state.watcher != nil || state.isStarting
+            {
                 return (nil, nil)
             }
             state.generation &+= 1
             state.watchedRootPath = rootPath
+            state.watchedLinks = links
+            state.isStarting = true
             let old = state.watcher
             state.watcher = nil
             return (old, state.generation)
@@ -50,6 +63,7 @@ internal final class WorkspaceWatcherBox: Sendable {
             }
             let previous = state.watcher
             state.watcher = watcher
+            state.isStarting = false
             return (true, previous)
         }
         outcome.displaced?.stop()
@@ -57,6 +71,15 @@ internal final class WorkspaceWatcherBox: Sendable {
             watcher.stop()
         }
         return outcome.installed
+    }
+
+    /// The next request starts another one.
+    func couldNotStart(generation: UInt64) {
+        lock.withLock { state in
+            if state.generation == generation {
+                state.isStarting = false
+            }
+        }
     }
 
     func isCurrent(generation: UInt64) -> Bool {
@@ -125,8 +148,9 @@ public final class WorkspaceSession {
     /// Whether `tryAgain` waits for the disk.
     fileprivate(set) var isBeingRead = false
 
+    /// For the folder, or the file that was opened alone.
     internal let watcherBox = WorkspaceWatcherBox()
-    /// For an open file that a link takes out of the folder `watcherBox` watches.
+    /// For an open file of the folder that is reached through a link.
     internal let linkedFileWatcherBox = WorkspaceWatcherBox()
 
     public init(
@@ -1089,29 +1113,28 @@ public final class WorkspaceCoordinator {
         return closing
     }
 
-    /// The one used last that can be read, or else the first of the missing ones. Those that weren't used since the
-    /// launch come after the others, the nearest in the list first.
+    /// The one used last that can be read. Then the first folder that only misses its open file, and then the first of the
+    /// missing ones. Those that weren't used since the launch come after the others, the nearest in the list first.
     private func workspaceToShow(afterClosingAt index: Int) -> (WorkspaceSession, WorkspaceContents?) {
         let used = recentlyUsed.reversed().compactMap(workspace(for:))
         let unused = (workspaces[index...] + workspaces[..<index].reversed()).filter { !recentlyUsed.contains($0.id) }
+        var folderWithoutItsFile: (WorkspaceSession, WorkspaceContents?)?
         for candidate in used + unused {
             guard let pending = candidate.pendingRestoreState else {
                 return (candidate, nil)
             }
-            if case .workspace = pending.missing {
-                continue
-            }
-            // A folder without its open file can still be read, and `selectWorkspace` looks for the file.
-            guard pending.missing == nil else {
-                return (candidate, nil)
-            }
-            let contents = readContents(pending.persisted, candidate.kind)
-            guard case .workspace = contents.missing else {
+            // One that is known to miss something isn't read here. `selectWorkspace` looks for it again.
+            let contents = pending.missing == nil ? readContents(pending.persisted, candidate.kind) : nil
+            switch pending.missing ?? contents?.missing {
+            case nil:
                 return (candidate, contents)
+            case .openFile:
+                folderWithoutItsFile = folderWithoutItsFile ?? (candidate, contents)
+            case .workspace:
+                candidate.setMissing(contents?.missing ?? pending.missing)
             }
-            candidate.setMissing(contents.missing)
         }
-        return (workspaces[0], nil)
+        return folderWithoutItsFile ?? (workspaces[0], nil)
     }
 
     func releaseEditor(of session: WorkspaceSession) {
@@ -1514,7 +1537,7 @@ public final class WorkspaceCoordinator {
         session.awaitsFirstFile = false
         stack.undoController.bind(to: stack.editorController, resetHistory: true)
         refreshSessionMetadata(for: session, stack: stack)
-        watchLinkedFile(of: session)
+        watchOpenFile(of: session)
         sessionDidChange()
     }
 
@@ -1537,7 +1560,7 @@ public final class WorkspaceCoordinator {
 
         stack.undoController.bind(to: stack.editorController, resetHistory: true)
         refreshSessionMetadata(for: session, stack: stack)
-        watchLinkedFile(of: session)
+        watchOpenFile(of: session)
     }
 
     func refreshSessionMetadata(
@@ -1564,26 +1587,57 @@ public final class WorkspaceCoordinator {
         )
     }
 
-    /// Watches the open file itself when a link takes it out of the folder that is watched already.
-    func watchLinkedFile(of session: WorkspaceSession) {
-        guard autoWatchFiles,
-              let folder = session.kind.watchRootURL,
-              let file = session.activeFileURL.map(CanonicalFilePath.init(url:)),
-              !file.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
-        else {
+    /// Decides again what to watch, because the file and the links on the way to it can be elsewhere now. The watcher of
+    /// its folder is enough for a file without such links.
+    func watchOpenFile(of session: WorkspaceSession) {
+        guard autoWatchFiles, let fileURL = session.activeFileURL else {
             session.linkedFileWatcherBox.stop()
             return
         }
-        startWatching(file.url, readsTree: false, in: session.linkedFileWatcherBox, for: session.id)
+        let links = WorktreeFSEventsWatcher.links(on: fileURL)
+        if session.workspaceRootURL == nil {
+            startWatching(fileURL, readsTree: false, links: links, in: session.watcherBox, for: session.id)
+        } else if links.isEmpty {
+            session.linkedFileWatcherBox.stop()
+        } else {
+            startWatching(fileURL, readsTree: false, links: links, in: session.linkedFileWatcherBox, for: session.id)
+        }
+    }
+
+    /// What is known about a file belongs to its real path. When a link leads to another file now, this Workspace needs
+    /// that of the other one, and any other that shows the file from before keeps its own.
+    private func followLink(of session: WorkspaceSession) {
+        guard let fileURL = session.activeFileURL, let state = session.editorInMemory?.bufferSyncState else {
+            return
+        }
+        let box = session.workspaceRootURL == nil ? session.watcherBox : session.linkedFileWatcherBox
+        // Another Workspace can already show the file the link leads to now, so go by the URL this one was opened with.
+        let opened = documentIO.trackedBuffers().first { $0.url.standardizedFileURL == fileURL.standardizedFileURL }
+        let now = CanonicalFilePath(url: fileURL)
+        let before: CanonicalFilePath = box.rootPath ?? opened?.canonicalPath ?? now
+        guard before != now else {
+            return
+        }
+        if let keepForOthers = makeSharedDocumentIOGuard(for: before, excluding: session.id) {
+            keepForOthers()
+        } else {
+            documentIO.unregisterBuffer(at: before)
+        }
+        if documentIO.syncState(for: fileURL) == nil {
+            documentIO.registerBuffer(url: fileURL, state: state)
+        }
+        watchOpenFile(of: session)
+        readAgain(session)
     }
 
     func startWatching(
         _ rootURL: URL,
         readsTree: Bool,
+        links: [String] = [],
         in watcherBox: WorkspaceWatcherBox,
         for workspaceId: WorkspaceID
     ) {
-        guard let generation = watcherBox.beginGeneration(for: CanonicalFilePath(url: rootURL)) else {
+        guard let generation = watcherBox.beginGeneration(for: CanonicalFilePath(url: rootURL), links: links) else {
             return
         }
         let io = documentIO
@@ -1624,6 +1678,7 @@ public final class WorkspaceCoordinator {
                 }
                 _ = watcherBox.installIfCurrent(watcher, generation: generation)
             } catch {
+                watcherBox.couldNotStart(generation: generation)
                 report(error)
             }
         }
@@ -1656,14 +1711,17 @@ public final class WorkspaceCoordinator {
             // The unsaved edits are those of another workspace that shows the same file.
             break
 
-        case .documentReloaded, .documentMissing, .watcherError:
+        case .documentReloaded, .documentMissing, .linkChanged, .watcherError:
             session.warmStack?.editorController.handleWatcherEvent(event)
         }
 
         switch event {
         case .documentReloaded(let url, _, _):
             catchUp(on: url)
-            watchLinkedFile(of: session)
+            followLink(of: session)
+            watchOpenFile(of: session)
+        case .linkChanged:
+            followLink(of: session)
         case .documentMissing(let url):
             lookForFile(at: url)
         case .worktreeUpdated, .treeUnreadable, .watcherError:
@@ -1729,10 +1787,13 @@ public final class WorkspaceCoordinator {
         for fileURL: URL?,
         excluding excludedWorkspaceId: WorkspaceID
     ) -> (() -> Void)? {
-        guard let fileURL else {
-            return nil
-        }
-        let canonical = CanonicalFilePath(url: fileURL)
+        fileURL.flatMap { makeSharedDocumentIOGuard(for: CanonicalFilePath(url: $0), excluding: excludedWorkspaceId) }
+    }
+
+    private func makeSharedDocumentIOGuard(
+        for canonical: CanonicalFilePath,
+        excluding excludedWorkspaceId: WorkspaceID
+    ) -> (() -> Void)? {
         for other in workspaces where other.id != excludedWorkspaceId && !other.isPendingRestore {
             guard let otherURL = other.activeFileURL,
                   CanonicalFilePath(url: otherURL) == canonical
@@ -1809,10 +1870,28 @@ public final class WorkspaceCoordinator {
         guard let fileURL = chosenURL ?? session.activeFileURL else {
             return false
         }
-        return workspaces.compactMap(\.workspaceRootURL).contains { folder in
-            !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
+        return workspaces.contains { workspace in
+            // The disk of a missing folder may not answer, and the file isn't in it.
+            if case .workspace = workspace.missing {
+                return false
+            }
+            guard let folder = workspace.workspaceRootURL else {
+                return false
+            }
+            return !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
                 && Self.writtenPath(for: fileURL, under: folder) != nil
         }
+    }
+
+    /// The real path of a file that was opened alone, when a link in another open folder leads out of that folder to it.
+    func realPathToShow(for session: WorkspaceSession) -> String? {
+        guard session.workspaceRootURL == nil, let fileURL = session.activeFileURL,
+              !WorktreeFSEventsWatcher.links(on: fileURL).isEmpty
+        else {
+            return nil
+        }
+        let place = CanonicalFilePath(url: fileURL)
+        return linkLeadsOut(to: place, chosenURL: nil, in: session) ? place.path : nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Double {

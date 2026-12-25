@@ -668,9 +668,9 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         let desk = try makeDesk(notes)
         let trace = try XCTUnwrap(FileTrace(of: desk.url("notes/a.md")))
         move("notes/a.md", to: "far.md", on: desk)
-        XCTAssertEqual(trace.find(), desk.url("far.md"))
+        XCTAssertEqual(trace.find(from: desk.url("notes/a.md"), knownAs: Data()), desk.url("far.md"))
         // The bookmark goes by the path first.
         try write("another\n", to: "notes/a.md", on: desk)
-        XCTAssertNil(trace.find())
+        XCTAssertNil(trace.find(from: desk.url("notes/a.md"), knownAs: Data()))
     }
 }

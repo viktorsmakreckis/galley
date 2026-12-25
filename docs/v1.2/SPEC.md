@@ -223,7 +223,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- When the target file is missing, Galley creates it where the link points. When its folder is missing, or the links go in a circle, the save fails with a message and nothing changes.
 	- `AtomicFileWriter.followingLinks(_:)` runs before the file coordination starts. Save As uses it too.
 	- A stranger's folder can hold a `README.md` that is a link to `~/.zshrc`. When a link in an open folder leads outside that folder, the title shows the real path. The first save asks "This is a link to ~/.zshrc. Save there?". After **Save**, Galley doesn't ask about that link again until it quits, in any Workspace, unless the link leads to another file by then.
-	- Galley also watches the real file when it lies outside the open folder. The extra watcher checks only that document and never walks the folder.
+	- When a link leads to the open file, Galley also watches that link, any further link on the way, and the real file. The extra watcher checks only that document and never walks a folder. When a link changes, Galley shows the file it leads to now, and watches that one.
 - **Mixed line endings (#43).** Compare at save time. Keep the text as it was last read or saved, and run `BufferDiff` between it and the text on screen (`LineEndingBase` in `GalleyCore/Codec`).
 	- An untouched line keeps its ending. A changed line keeps the ending of the line it replaced. A new line gets the ending of the line above it, or of the line below at the top of the file.
 	- The issue suggests moving endings along with each edit. That breaks Undo, which works today.
@@ -303,13 +303,13 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 - **Missing is a state, not an error (#45).**
 	- **The folder is missing, or a file that was opened alone.** The window shows a page in place of the text. It says “notes” can't be found, the full path, the reason in plain words, and the buttons **Try Again** and **Close Workspace**. Galley tries again each time you select it. It stays in the list until you close it.
 	- **The folder is there and only its open file is missing.** The tree shows as usual, and the page has only **Try Again**. Today Galley opens another file of the folder without a word.
-	- `Cmd+W` goes to the Workspace you used last that can be read. If none can, the page for the first one shows. If none is left, the empty editor shows.
+	- `Cmd+W` goes to the Workspace you used last that can be read. A folder that misses its open file comes after those with a text. If none can be read, the page for the first one shows. If none is left, the empty editor shows.
 	- `Cmd+Shift+]` and `Cmd+Shift+[` go through missing Workspaces like any other.
 	- At launch, a path that can't be read shows a message over a normal window. Galley no longer exits without a word.
 	- To see the bug of #45, delete the file while Galley runs. Deleting it before the start does not show it.
 - **A file that moves or disappears.** Today nothing tells you. After a delete, `Cmd+W` drops the last copy of the text without a question. After a rename, `Cmd+S` creates a second file under the old name.
 	- **Wait half a second first.** If a file is at the old path again, that file wins. Some apps save by renaming the old file to a backup, and Galley must not follow the backup.
-	- **Moved or renamed.** Galley follows the file inside the same folder, or anywhere when it was opened alone. It does what Save As does, with edits, Undo and caret intact. It keeps a bookmark for each open file, made on load and after each save. A file in the Trash, or outside the folder, counts as deleted.
+	- **Moved or renamed.** Galley follows the file inside the same folder, or anywhere when it was opened alone. It does what Save As does, with edits, Undo and caret intact. It keeps a bookmark for each open file, made on load and after each save. On a disk where a bookmark can't do that, such as ExFAT, Galley finds a file that was renamed within its folder and has the same bytes. A file in the Trash, or outside the folder, counts as deleted.
 	- **Deleted.** The bar says “a.md” was moved or deleted, with **Save Again** and **Close**. The text counts as unsaved, so `Cmd+W` and `Cmd+Q` ask.
 	- **Back again**, for example after a branch switch. With the same text, the bar goes away. Otherwise the rules for a changed file apply.
 

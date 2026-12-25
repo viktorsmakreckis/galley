@@ -55,21 +55,20 @@ extension WorkspaceCoordinator {
     /// Reads the folder of `session` in the background and watches it, or watches the file that was opened alone.
     /// A folder that is watched already is only read again.
     func startWatching(_ session: WorkspaceSession) {
-        guard let rootURL = session.kind.watchRootURL else {
-            return
-        }
-        guard session.workspaceRootURL != nil else {
-            if autoWatchFiles {
-                startWatching(rootURL, readsTree: false, in: session.watcherBox, for: session.id)
-            }
+        guard let rootURL = session.workspaceRootURL else {
+            watchOpenFile(of: session)
             return
         }
         session.treeIsBeingRead()
         if let watcher = session.watcherBox.watcher(of: CanonicalFilePath(url: rootURL)) {
-            watcher.readTreeAgain()
-        } else {
-            startWatching(rootURL, readsTree: true, in: session.watcherBox, for: session.id)
+            guard autoWatchFiles, !watcher.watchesChanges else {
+                watcher.readTreeAgain()
+                return
+            }
+            // macOS refused to watch the folder before, and is asked again.
+            session.watcherBox.stop()
         }
+        startWatching(rootURL, readsTree: true, in: session.watcherBox, for: session.id)
     }
 
     func take(_ tree: WorktreeSnapshot, in session: WorkspaceSession) {

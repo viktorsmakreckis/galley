@@ -173,6 +173,8 @@ public enum WorktreeWatcherEvent: Sendable, Equatable {
     case treeUnreadable(WorktreeError)
     case documentReloaded(url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)
     case documentMissing(url: URL)
+    /// The document at `url` is another file now.
+    case linkChanged(url: URL)
     case watcherError(String)
 }
 
