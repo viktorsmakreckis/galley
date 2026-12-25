@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1](https://github.com/viktorsmakreckis/galley/compare/v1.1.0...v1.1.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **editor:** never show an empty page after the text gets shorter ([#61](https://github.com/viktorsmakreckis/galley/issues/61)) ([4a42dbd](https://github.com/viktorsmakreckis/galley/commit/4a42dbdcd7c37d492f572bf3af1aae9b40712fcf))
+* **editor:** show every line while scrolling and never freeze while editing ([#53](https://github.com/viktorsmakreckis/galley/issues/53)) ([a290019](https://github.com/viktorsmakreckis/galley/commit/a290019e261b4e2e5d92b1b26df29563529fc489))
+* **editor:** stop three ways to freeze or crash Galley ([#56](https://github.com/viktorsmakreckis/galley/issues/56)) ([0a16f1f](https://github.com/viktorsmakreckis/galley/commit/0a16f1fae03e19b4ac2bc9b8eddf58221bc78c6f))
+* **release:** require macOS 15, macOS 14 users keep Galley 1.1.0 ([17a8b6f](https://github.com/viktorsmakreckis/galley/commit/17a8b6f77d42b051d5fbab4e5cbcb7ed9a9c8274))
+
 ## [1.1.0](https://github.com/viktorsmakreckis/galley/compare/v1.0.0...v1.1.0) (2026-12-22)
 
 
