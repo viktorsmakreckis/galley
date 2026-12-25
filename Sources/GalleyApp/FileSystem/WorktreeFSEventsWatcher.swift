@@ -480,13 +480,17 @@ public final class WorktreeFSEventsWatcher: Sendable {
                     emit(.documentMissing(url: url), generation: generation)
                 }
             case .unfinished(let sha256):
-                // Other files and other changes don't wait for this one.
-                workerQueue.asyncAfter(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting) { [weak self] in
+                // Other files and other changes don't wait for this one. `asyncAfter` can come a tenth later than asked.
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: workerQueue)
+                timer.schedule(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting, leeway: .nanoseconds(0))
+                timer.setEventHandler { [weak self] in
+                    timer.cancel()
                     guard let self, isActive(generation: generation) else {
                         return
                     }
                     reportChange(of: buffer, accepting: sha256, generation: generation)
                 }
+                timer.resume()
             }
         } catch CoordinatedDocumentIOError.fileNotFound {
             emit(.documentMissing(url: buffer.url), generation: generation)
