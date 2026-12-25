@@ -91,6 +91,14 @@ extension MarkdownEditAssistant {
         return plan(TextSplice(start..<rest.start, ended.text + newline + marker), followedBy: renumbering)
     }
 
+    /// A plain line break in place of `selection`, for when `insertNewline` has nothing to add. Undo of a plan brings
+    /// the selection back, and Undo of typed text doesn't.
+    public func replaceWithNewline(_ selection: UTF16Range) -> MarkdownEditPlan? {
+        let selection = source.snapped(selection)
+        let newline = source.lineEnding(near: source.line(at: selection.lowerBound)).string
+        return breakLine(replacing: selection, with: Array(newline.utf16))
+    }
+
     private static let emptyCheckbox = Array("[ ] ".utf16)
 
     /// Whether `caret` is in the blanks before text that belongs to an item from a line above.

@@ -11,7 +11,11 @@ extension GalleyTextView {
             return
         }
         let openStyles = documentState.openStyles
-        guard let plan = selection.flatMap({ editAssistant.insertNewline(selection: $0, openStyles: openStyles) }) else {
+        guard let plan = selection.flatMap({ selection in
+            editAssistant.insertNewline(selection: selection, openStyles: openStyles)
+                // AppKit replaces all parts of a column selection.
+                ?? (selection.isEmpty || selectedRanges.count > 1 ? nil : editAssistant.replaceWithNewline(selection))
+        }) else {
             super.insertNewline(sender)
             return
         }

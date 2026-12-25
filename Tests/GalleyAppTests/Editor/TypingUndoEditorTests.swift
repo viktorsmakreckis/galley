@@ -535,6 +535,21 @@ final class TypingUndoEditorTests: XCTestCase {
 
     // MARK: - Undo and Redo
 
+    func testUndoOfReturnBringsTheSelectionBack() {
+        for text in ["---\ntitle: one two\n---\n", "one two three\n", "- one two\n", "```\none two\n```\n"] {
+            let editor = openEditor(text)
+            editor.select(editor.range("two"))
+            let before = editor.marked
+            editor.press(.enter)
+            let after = editor.marked
+            XCTAssertNotEqual(after, before)
+            editor.undo()
+            XCTAssertEqual(editor.marked, before)
+            editor.redo()
+            XCTAssertEqual(editor.marked, after)
+        }
+    }
+
     func testTypingAfterUndoOrRedoIsAStepOfItsOwn() {
         let editor = openEditor("")
         type("ab", in: editor)
