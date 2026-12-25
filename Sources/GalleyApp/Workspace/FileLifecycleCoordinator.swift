@@ -533,6 +533,9 @@ final class FileLifecycleCoordinator {
             if let index = document.filesBeingSaved.firstIndex(of: fileURL) {
                 document.filesBeingSaved.remove(at: index)
             }
+            if let index = document.filesWrittenInPlace.firstIndex(of: fileURL) {
+                document.filesWrittenInPlace.remove(at: index)
+            }
             // A copy, or the file of a document that has another one by now.
             if !workspaceCoordinator.isInUse(fileURL) {
                 workspaceCoordinator.documentIO.unregisterBuffer(url: fileURL)
@@ -594,6 +597,7 @@ final class FileLifecycleCoordinator {
         in recovery: RecoveryKeeper?,
         beforeWriting fileURL: URL
     ) async throws {
+        document.filesWrittenInPlace.append(fileURL)
         do {
             guard let recovery else {
                 throw CocoaError(.featureUnsupported)

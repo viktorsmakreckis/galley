@@ -9,6 +9,8 @@ final class RecoveryKeeper {
         let id: UUID
         /// What was written last. `nil` after a failure, so that the next change tries again.
         var version: Version?
+        /// The document that was written in place once this copy was safe.
+        weak var document: WarmWorkspaceStack?
     }
 
     private struct Version: Equatable {
@@ -100,8 +102,9 @@ final class RecoveryKeeper {
         let ids = Set(unsaved.map(\.id))
         // After the writes, because a document can have moved to another Workspace.
         for (id, copy) in copies where !ids.contains(id) {
-            // Undo can bring back the text the file had. Until a write into the file itself has ended, it may have neither.
-            if let stack = coordinator.workspace(for: id)?.warmStack, !stack.filesBeingSaved.isEmpty {
+            // Undo can bring back the text of the document's file, and Save As can give it another file. The one that is
+            // written in place still has nothing but this copy.
+            if let document = copy.document, !document.filesWrittenInPlace.isEmpty {
                 continue
             }
             writer.remove(copy.id)
@@ -135,7 +138,7 @@ final class RecoveryKeeper {
         }
         let editor = document.editorController
         let id = copies[session.id]?.id ?? UUID()
-        copies[session.id] = Copy(id: id, version: Version(editor, in: session))
+        copies[session.id] = Copy(id: id, version: Version(editor, in: session), document: document)
         do {
             try await writer.writeDurably(id, makeCopy: makeCopy(id, of: editor, in: session))
         } catch {

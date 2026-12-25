@@ -245,6 +245,41 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         XCTAssertEqual(copies(in: recovery), ["# A\n"], "Quit Anyway leaves what is on the page")
     }
 
+    /// While another file than the document's own is written in place, the document can look saved.
+    func testTheCopyStaysUntilTheWriteThatNeedsItHasEnded() async throws {
+        let disk = Disk()
+        let (desk, recovery) = try makeDesk(notes, disk: disk)
+        for name in ["a.md", "b.md"] {
+            try FileManager.default.linkItem(at: desk.url("notes/\(name)"), to: desk.url("other \(name)"))
+        }
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("typed ")
+        disk.isStuck = true
+        saveCopy(desk, to: "notes/b.md")
+        try await waitUntil { disk.isAsked }
+        desk.editor.textView.undoManager?.undo()
+        XCTAssertFalse(desk.controller.isDocumentDirty, "its own file has this text")
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(copies(in: recovery), ["typed # A\n"], "Save As and Undo")
+        disk.isStuck = false
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.openFiles, ["b.md"])
+        try await waitUntil("what is unsaved now") { self.copies(in: recovery) == ["# A\n"] }
+
+        disk.stuckFile = "b.md"
+        disk.isStuck = true
+        desk.press("s")
+        try await waitUntil { disk.isAsked }
+        saveCopy(desk, to: "new.md")
+        try await waitUntil { desk.openFiles == ["new.md"] && !desk.controller.isDocumentDirty }
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(copies(in: recovery), ["# A\n"], "the document has another file by now")
+        disk.isStuck = false
+        try await waitForSaves(desk)
+        try await waitUntil("nothing needs it any more") { self.copies(in: recovery).isEmpty }
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
     func testAFileThatWasLeftDamagedCountsAsKnown() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-damaged-\(UUID().uuidString).md")
         let otherName = file.appendingPathExtension("other")
@@ -399,6 +434,13 @@ private final class Disk: @unchecked Sendable {
     private var stuck = false
     private var asked = false
     private var code: Int32 = 0
+    private var file: String?
+
+    /// `nil` for all files.
+    var stuckFile: String? {
+        get { state.withLock { file } }
+        set { state.withLock { file = newValue } }
+    }
 
     var isStuck: Bool {
         get { state.withLock { stuck } }
@@ -422,9 +464,11 @@ private final class Disk: @unchecked Sendable {
 
     @Sendable func flush(_ url: URL) throws {
         try state.withLock {
-            asked = true
-            while stuck {
-                state.wait()
+            if file == nil || file == url.lastPathComponent {
+                asked = true
+                while stuck {
+                    state.wait()
+                }
             }
             if code != 0 {
                 throw AtomicFileWriterError.posixError(operation: "fsync", code: code, path: url.path)

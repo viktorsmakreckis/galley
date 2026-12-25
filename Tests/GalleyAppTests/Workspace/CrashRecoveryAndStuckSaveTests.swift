@@ -671,10 +671,11 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
             let folder = try makeFolder()
             let desk = try await openWatched(alone: true, in: folder)
             desk.type("edit ")
+            try await waitUntil("not written") { self.texts(in: folder) == ["edit # A\n"] }
             let disk = try await startSlowSave(desk, of: "notes/a.md")
             saveCopy(desk, to: "other.md")
             try await waitUntil { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
-            try await waitUntil { self.names(in: folder) == [] }
+            try await waitUntil("the copy names a file that has all of its text") { self.names(in: folder) == [] }
             try await letTheWatchersStart(desk)
 
             if isRenamed {
