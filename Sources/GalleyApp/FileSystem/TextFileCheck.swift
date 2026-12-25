@@ -37,8 +37,14 @@ enum TextFileCheck {
         if head.contains(0), !byteOrderMarks.contains(where: head.starts(with:)) {
             throw CoordinatedDocumentIOError.binaryFile(path: path)
         }
-        let isMarkdown = markdownExtensions.contains((path as NSString).pathExtension.lowercased())
-        if byteCount > largestSizeWithoutAsking, !isMarkdown, !allowsLargeFile {
+        try checkSize(byteCount, path: path, allowsLargeFile: allowsLargeFile)
+    }
+
+    static func checkSize(_ byteCount: Int64, path: String, allowsLargeFile: Bool) throws {
+        guard byteCount > largestSizeWithoutAsking, !allowsLargeFile else {
+            return
+        }
+        guard markdownExtensions.contains((path as NSString).pathExtension.lowercased()) else {
             throw CoordinatedDocumentIOError.largeNonMarkdownFile(path: path, byteCount: byteCount)
         }
     }

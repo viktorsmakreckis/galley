@@ -755,6 +755,8 @@ public final class CoordinatedDocumentIO: Sendable {
             }
             if bytesRead > 0 {
                 bytes.append(contentsOf: chunk[0..<bytesRead])
+                // Another app can still be writing, so the size from above may be too small by now.
+                try TextFileCheck.checkSize(Int64(bytes.count), path: readPath, allowsLargeFile: allowsLargeFile)
             } else if bytesRead == 0 {
                 break
             } else {

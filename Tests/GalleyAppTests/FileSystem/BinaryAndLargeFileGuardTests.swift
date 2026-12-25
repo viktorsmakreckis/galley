@@ -349,6 +349,34 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         try await letTheWatchersStart(desk)
     }
 
+    /// Its size is fine when Galley opens it, and another app is still writing.
+    func testALogThatGrowsVeryLargeWhileItIsReadIsNotLoaded() async throws {
+        let desk = try makeDesk(["notes/a.log": ""])
+        let url = desk.url("notes/a.log")
+        let line = Data((String(repeating: "word ", count: 2_000) + "\n").utf8)
+        var start = Data()
+        while start.count + line.count <= limit { start.append(line) }
+        for round in 0..<80 {
+            try start.write(to: url)
+            let writer = Task.detached {
+                let file = try FileHandle(forWritingTo: url)
+                defer { try? file.close() }
+                try file.seekToEnd()
+                usleep(UInt32(round % 40 * 50))
+                for _ in 0..<20 { try file.write(contentsOf: line) }
+            }
+            do {
+                let length = try await CoordinatedDocumentIO().load(url: url, track: false).text.utf8.count
+                XCTAssertLessThanOrEqual(length, limit, "round \(round)")
+            } catch CoordinatedDocumentIOError.largeNonMarkdownFile {
+                // It was seen in time.
+            }
+            try await writer.value
+        }
+        let read = try await CoordinatedDocumentIO().load(url: url, track: false, allowsLargeFile: true)
+        XCTAssertGreaterThan(read.text.utf8.count, limit)
+    }
+
     func testALogThatGrowsVeryLargeSaysThatThePageIsOld() async throws {
         for alone in [false, true] {
             let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
@@ -361,7 +389,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
             XCTAssertEqual(bar.accessibilityLabel(), bar.label.stringValue)
             XCTAssertEqual(bar.buttons.map(\.title), ["Reload from Disk"])
 
-            bar.buttons[0].performClick(nil)
+            try XCTUnwrap(bar.buttons.first).performClick(nil)
             try await waitFor([], on: desk, "not reloaded")
             XCTAssertGreaterThan(desk.editor.textView.galleyTextStorage.length, limit)
             XCTAssertFalse(desk.controller.isDocumentDirty)
@@ -410,7 +438,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         try await waitFor([.newer], on: desk)
         XCTAssertEqual(desk.errors.count, 0)
 
-        newerBar(desk).buttons[0].performClick(nil)
+        try XCTUnwrap(newerBar(desk).buttons.first).performClick(nil)
         try await waitUntil("no refusal") { !desk.errors.isEmpty }
         XCTAssertEqual(reasons(desk), [.notText])
         XCTAssertEqual(desk.text, "one\n")
@@ -602,7 +630,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(bars(desk), [])
         desk.press("1")
         try await waitFor([.newer], on: desk, "saved in the other one")
-        newerBar(desk).buttons[0].performClick(nil)
+        try XCTUnwrap(newerBar(desk).buttons.first).performClick(nil)
         try await waitFor([], on: desk)
         XCTAssertTrue(desk.text.hasPrefix("mine "))
         XCTAssertEqual(questions, [])
