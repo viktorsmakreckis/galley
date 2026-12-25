@@ -169,6 +169,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
     private var saveCount = 0
+    /// While Save As is on its way. It is about the text on screen, so no version of the old file takes its place.
+    var hasNextFile = false
     /// The number of the save that gave the document its file.
     private var lastSaveAs = 0
     /// Goes up when the user asks for a reload, and when they decide against it while the disk is still answering.
@@ -589,7 +591,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 throw error
             }
             let newerVersion = try await documentIO.load(url: fileURL)
-            guard isStillOpen() else {
+            guard isStillOpen(), !hasNextFile else {
                 throw error
             }
             showVersionOnDisk(newerVersion)

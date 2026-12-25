@@ -17,7 +17,9 @@ public final class WarmWorkspaceStack {
     /// The oldest comes first.
     var filesBeingSaved: [URL] = []
     /// What the last Save As gives the document, until that has ended.
-    var nextFile: CanonicalFilePath?
+    var nextFile: CanonicalFilePath? {
+        didSet { editorController.hasNextFile = nextFile != nil }
+    }
     var saveAsCount = 0
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
     /// before one of these may replace it.

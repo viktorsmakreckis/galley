@@ -262,6 +262,15 @@ public final class WorkspaceSession {
         (warmStack?.unfinishedSaves ?? 0) > 0
     }
 
+    /// Whether a new version of the file has to wait before it comes on the page. A running save to that file catches up
+    /// when it ends. So does Save As, which is about the text on screen.
+    fileprivate var isPageHeld: Bool {
+        guard let warmStack, let activeFileURL else {
+            return false
+        }
+        return warmStack.nextFile != nil || warmStack.filesBeingSaved.contains(activeFileURL)
+    }
+
     /// Whether closing the document or replacing it now could lose something.
     var hasUnfinishedWork: Bool {
         isDirty || isBeingSaved
@@ -1600,8 +1609,8 @@ public final class WorkspaceCoordinator {
                 session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
             }
 
-        case .documentReloaded where session.editorInMemory?.isFileMissing == true:
-            // `catchUp` compares the whole text.
+        case .documentReloaded where session.editorInMemory?.isFileMissing == true || session.isPageHeld:
+            // `catchUp` compares the whole text, and runs again when a save ends.
             break
 
         case .documentReloaded(_, .conflictDetected, _) where !session.isDirty:
@@ -1652,8 +1661,7 @@ public final class WorkspaceCoordinator {
                     catchUp(session)
                     return
                 }
-                // A running save to this file catches up when it ends. So does Save As, which is about the text on screen.
-                if let snapshot, stack.nextFile == nil, !stack.filesBeingSaved.contains(fileURL) {
+                if let snapshot, !session.isPageHeld {
                     stack.editorController.showVersionOnDisk(snapshot)
                 }
             }

@@ -970,6 +970,43 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
+    func testAnotherVersionOfTheOldFileNeverGetsIntoTheNewOne() async throws {
+        let cases: [(name: String, isOldFileStuck: Bool, isRefused: Bool)] = [
+            ("the watcher hears of it", false, false),
+            ("the watcher hears of it, and Save As fails", false, true),
+            ("a save to the old file finds it", true, false)
+        ]
+        for (name, isOldFileStuck, isRefused) in cases {
+            let desk = try makeDesk(notes, watches: !isOldFileStuck)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            try await letTheWatchersStart(desk)
+            let oldDisk = isOldFileStuck ? try await startSlowSave(desk, of: "notes/a.md") : nil
+            let disk = makeSlow(desk.url("other.md"))
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { disk.isHoldingASave }
+            try write("theirs\n", to: "notes/a.md", on: desk)
+            if let oldDisk {
+                oldDisk.letGo()
+                try await waitUntil(name) { !desk.errors.isEmpty }
+            } else {
+                try await Task.sleep(for: .milliseconds(800))
+            }
+            XCTAssertEqual(desk.text, "# A\n", name)
+            if isRefused {
+                try write("taken\n", to: "other.md", on: desk)
+            }
+            disk.letGo()
+            try await waitForSaves(desk)
+
+            XCTAssertEqual(desk.errors.count, isOldFileStuck || isRefused ? 1 : 0, "\(name) \(desk.errors)")
+            XCTAssertEqual(desk.openFiles, [isRefused ? "a.md" : "other.md"], name)
+            try await waitUntil(name) { desk.text == (isRefused ? "theirs\n" : "# A\n") }
+            XCTAssertFalse(desk.controller.isDocumentDirty, name)
+            XCTAssertEqual(try desk.contents("other.md"), isRefused ? "taken\n" : "# A\n", name)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n", name)
+        }
+    }
+
     func testACopyLeavesTheDocumentAsItIs() async throws {
         for isQuitting in [false, true] {
             let desk = try makeDesk(notes)
