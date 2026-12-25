@@ -416,6 +416,6 @@ final class LineMetricsAndSpacingTests: XCTestCase {
 
     /// Text is the only bright thing on a dark page.
     private func brightInk(of shot: Shot, in area: Shot.Box) -> Shot.Box? {
-        shot.ink(in: area, on: Shot.Color(0x16, 0x18, 0x1D), by: 110)
+        shot.ink(in: area, on: Shot.Color(0x16, 0x18, 0x1D), by: 135)
     }
 }
