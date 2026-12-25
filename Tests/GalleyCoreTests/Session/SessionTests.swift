@@ -827,7 +827,10 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(store.load().snapshot, last, "an older one came after it")
 
         writer.save { new }
-        for _ in 0..<200 where store.load().snapshot != new {
+        for _ in 0..<200 {
+            if store.load().snapshot == new {
+                break
+            }
             Thread.sleep(forTimeInterval: 0.01)
         }
         XCTAssertEqual(store.load().snapshot, new)

@@ -25,14 +25,7 @@ class FileLifecycleTestCase: XCTestCase {
         var whileAsking: (() -> Void)?
 
         var editor: GalleyEditorController { controller.editorController }
-        /// A copy, made in one go. Swift compares the string of the storage itself letter by letter, and a test that waits
-        /// for a text then keeps the main thread from showing it.
-        var text: String {
-            let string = editor.textView.galleyTextStorage.mutableString
-            var letters = [UInt16](repeating: 0, count: string.length)
-            string.getCharacters(&letters, range: NSRange(location: 0, length: letters.count))
-            return String(decoding: letters, as: UTF16.self)
-        }
+        var text: String { editor.textView.galleyTextStorage.string }
         var openFiles: [String] {
             controller.workspaces.map { $0.activeFileURL?.lastPathComponent ?? "untitled" }
         }
@@ -247,7 +240,11 @@ class FileLifecycleTestCase: XCTestCase {
         line: UInt = #line,
         _ condition: @escaping () -> Bool
     ) async throws {
-        for _ in 0..<500 where !condition() {
+        for _ in 0..<500 {
+            // `where` in the loop would skip rounds, but not end it.
+            if condition() {
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), what, line: line)
