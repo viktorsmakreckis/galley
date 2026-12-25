@@ -384,6 +384,29 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         }
     }
 
+    func testTheQuestionNamesTheSizeOfAFileThatGrewWhileItWasRead() async throws {
+        let desk = try makeDesk(["notes/a.log": ""])
+        let url = desk.url("notes/a.log")
+        let start = Data(repeating: 0x61, count: limit)
+        let size = Int64(limit + 3 * 1024 * 1024)
+        var questions = 0
+        for round in 0..<40 {
+            try start.write(to: url)
+            let writer = Task.detached {
+                usleep(UInt32(round * 50))
+                truncate(url.path, off_t(size))
+            }
+            do {
+                _ = try GalleyEditorController.read(url)
+            } catch CoordinatedDocumentIOError.largeNonMarkdownFile(_, let byteCount) {
+                XCTAssertEqual(byteCount, size, "round \(round)")
+                questions += 1
+            }
+            _ = await writer.value
+        }
+        XCTAssertGreaterThan(questions, 0)
+    }
+
     func testALogThatGrowsVeryLargeSaysThatThePageIsOld() async throws {
         for alone in [false, true] {
             let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
