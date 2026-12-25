@@ -505,11 +505,13 @@ final class V12OraclesTests: FileLifecycleTestCase {
 
     /// Measures the lines between the columns in a picture of the page, at every turn of the wheel.
     func testSection14EveryRowOfALongTableHasTheSameColumns() throws {
+        // Only the first 128 rows decide how wide a column is, and the widest names come after them.
         let rows = (1...300).map { row in
-            switch row > 60 ? row % 4 : 3 {
-            case 0: "| Berth \(row) | **Heron and Tern** | Scrape the **whole** hull before the tide |"
+            let name = row > 128 ? "Heron, Tern and Plover" : "Heron"
+            return switch row > 60 ? row % 4 : 3 {
+            case 0: "| Berth \(row) | **\(name)** | Scrape the **whole** hull before the tide |"
             case 1: "| Berth \(row) | `mooring --line` | Coil the rope |"
-            case 2: "| Berth \(row) | [Plover](https://example.com/boats/plover/history) | Oil the winch |"
+            case 2: "| Berth \(row) | [\(name)](https://example.com/boats/plover/history) | Oil the winch |"
             default: "| Berth \(row) | Gull | Paint |"
             }
         }
