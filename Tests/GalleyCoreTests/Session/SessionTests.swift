@@ -687,7 +687,7 @@ final class SessionTests: XCTestCase {
 
     func testAPlaceThatMakesNoSenseDoesNotCostTheWorkspaces() throws {
         let anchor = #"{"paragraph":\#(Int.max),"column":\#(Int.max),"hash":1}"#
-        let places = ["7", "{}", #"{"top":\#(anchor),"distanceFromTop":0,"selectionStart":\#(anchor)}"#]
+        let places = ["7", "{}", #"{"top":\#(anchor),"distanceFromTop":0,"caret":\#(anchor)}"#]
         for place in places {
             let json = """
                 {"workspaces":[{"id":"a","rootPath":"/a",\
@@ -730,6 +730,18 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(place.selection(in: "New.\n" + log as NSString), NSRange(location: start + 5, length: selection.length))
         let edited = log.replacingOccurrences(of: "Line 91 ", with: "Somebody else's line 91 ")
         XCTAssertEqual(place.selection(in: edited as NSString), NSRange(location: start, length: 0))
+        // As long as before, and only the middle is different.
+        let sameLength = log.replacingOccurrences(of: "Line 91 ", with: "Lime 91 ")
+        XCTAssertEqual(place.selection(in: "New.\n" + sameLength as NSString), NSRange(location: start + 5, length: 0))
+        XCTAssertEqual(place.selection(in: log.replacingOccurrences(of: "Line 93 ", with: "Row 93 ") as NSString), selection)
+    }
+
+    func testTheCaretStaysInItsRowAmongEqualRows() {
+        let rows = "# Tasks\n" + String(repeating: "- [ ] call\n", count: 40)
+        let caret = 8 + 20 * 11 + 6
+        let place = DocumentPlace(top: 0, distanceFromTop: 0, selection: NSRange(location: caret, length: 0), in: rows as NSString)
+        let new = String(repeating: "Note\n", count: 10)
+        XCTAssertEqual(place.selection(in: new + rows as NSString), NSRange(location: caret + 50, length: 0))
     }
 
     // MARK: - Writer
