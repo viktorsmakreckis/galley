@@ -3,6 +3,8 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
+    /// Never up together with the one about a conflict.
+    let fileDeletedBannerView = FileDeletedBannerView(frame: .zero)
     public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
@@ -15,6 +17,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         super.init(frame: frameRect)
 
         addSubview(banner)
+        addSubview(fileDeletedBannerView)
     }
 
     @available(*, unavailable)
@@ -73,12 +76,13 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             )
             top += height
         }
+        let banner = [conflictBannerView, fileDeletedBannerView].first { !$0.isHidden }
         if let documentFindBar, showsDocumentFindBar {
-            let sharedMargin = conflictBannerView.isHidden ? 0 : FindBarView.outerInset
+            let sharedMargin = banner == nil ? 0 : FindBarView.outerInset
             place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
         }
-        if !conflictBannerView.isHidden {
-            place(conflictBannerView, height: ConflictBannerView.preferredHeight)
+        if let banner {
+            place(banner, height: ConflictBannerView.preferredHeight)
         }
         guard top > 0 else {
             return
@@ -141,7 +145,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     }
 
     private var visibleBars: [NSView] {
-        [documentFindBar, conflictBannerView].compactMap { $0 }.filter { !$0.isHidden }
+        [documentFindBar, conflictBannerView, fileDeletedBannerView].compactMap { $0 }.filter { !$0.isHidden }
     }
 
     public override func accessibilityChildren() -> [Any]? {

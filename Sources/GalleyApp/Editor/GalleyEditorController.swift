@@ -121,6 +121,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public private(set) var currentFileURL: URL?
     public private(set) var bufferSyncState: BufferSyncState?
     public private(set) var conflictBannerState: ConflictBannerState = .hidden
+    /// The file was deleted, or moved to where Galley doesn't follow it. The text on screen can be the last copy.
+    public private(set) var isFileMissing = false
+    /// `nil` for text that has no file.
+    var isDirty: Bool? {
+        isFileMissing ? true : bufferSyncState?.isDirty
+    }
     public private(set) var activeDiffSheet: ConflictDiffSheetController?
 
     public var onSyncStateChange: ((BufferSyncState?) -> Void)?
@@ -128,6 +134,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// Takes over Cmd+S, including for a document that has no file yet.
     public var onSaveRequested: (() -> Void)?
     public var onReloadError: ((Error) -> Void)?
+    var onCloseRequested: (() -> Void)?
 
     internal struct AppearanceRefreshTimings: Sendable {
         var applyThemeMs: Double = 0
@@ -236,6 +243,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         scroll.conflictBannerView.onAction = { [weak self] action in
             self?.handleBannerAction(action)
+        }
+        scroll.fileDeletedBannerView.onSaveAgain = { [weak self] in
+            _ = self?.textView.commitMarkedText()
+            self?.saveDocumentAction(nil)
+        }
+        scroll.fileDeletedBannerView.onClose = { [weak self] in
+            self?.onCloseRequested?()
         }
         scroll.shouldAllowTextMutatingCommand = { [weak self] in
             guard let self else {
@@ -384,7 +398,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         currentFileURL = nil
         bufferSyncState = nil
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        hideBanners()
         undoCleanTracker.resetToClean()
         find.reset()
 
@@ -423,7 +437,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         currentFileURL = url
         bufferSyncState = cleanState
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        hideBanners()
         undoCleanTracker.resetToClean()
 
         replaceEditorContents(
@@ -469,7 +483,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         currentFileURL = url
         bufferSyncState = cleanState
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        hideBanners()
         undoCleanTracker.resetToClean()
 
         replaceEditorContents(
@@ -572,7 +586,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         currentFileURL = fileURL
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        hideBanners()
 
         // Typing and undoing it during the save changes nothing in the end. `textToSave` is no good for
         // this: an optimized build turns `textToSave as NSString` back into the text storage it came
@@ -643,11 +657,94 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         )
     }
 
+    // MARK: - A file that moves or disappears
+
+    /// Another app moved or renamed the file. Everything else about the document stays.
+    func fileWasMoved(to newURL: URL) {
+        guard let oldURL = currentFileURL, let bufferSyncState else {
+            return
+        }
+        documentIO.moveBuffer(from: oldURL, to: newURL, state: bufferSyncState)
+        _ = watcherBox.setTrackedURL(newURL)
+        currentFileURL = newURL
+        setFileMissing(false)
+        if case .visible(let details) = conflictBannerState {
+            conflictBannerState = .visible(details.about(newURL))
+        }
+        if activeDiffSheet != nil {
+            presentConflictDiffSheet()
+        }
+        onSyncStateChange?(bufferSyncState)
+    }
+
+    func fileWentMissing() {
+        guard currentFileURL != nil, !isFileMissing else {
+            return
+        }
+        if case .conflict(let baseInode, _, _) = bufferSyncState {
+            // The other version is gone, so there is nothing to choose. No version is known, so any that comes back asks again.
+            bufferSyncState = .dirty(baseInode: baseInode, baseSHA256: Data())
+        }
+        dismissConflictDiffSheet()
+        setConflictBannerState(.hidden)
+        setFileMissing(true)
+        onSyncStateChange?(bufferSyncState)
+    }
+
+    func fileCameBack() {
+        guard isFileMissing else {
+            return
+        }
+        setFileMissing(false)
+        onSyncStateChange?(bufferSyncState)
+    }
+
+    func fileCameBack(with snapshot: DocumentSnapshot) {
+        fileCameBack()
+        if bufferSyncState?.isDirty == true, wouldSave(snapshot.identity.sha256), let fileURL = currentFileURL {
+            let cleanState: BufferSyncState = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
+            documentIO.registerBuffer(url: fileURL, state: cleanState)
+            bufferSyncState = cleanState
+            undoCleanTracker.resetToClean()
+            updateWindowDirtyAppearance()
+            onSyncStateChange?(cleanState)
+        }
+        showVersionOnDisk(snapshot)
+    }
+
+    private func wouldSave(_ sha256: Data) -> Bool {
+        let text = documentState.engine.buffer.fullString()
+        let bytes = try? FileCodec.encode(text, metadata: documentState.metadata)
+        return bytes.map(FileIdentity.sha256(of:)) == sha256
+    }
+
+    private func setFileMissing(_ isMissing: Bool) {
+        guard isFileMissing != isMissing else {
+            return
+        }
+        isFileMissing = isMissing
+        let banner = editorScrollView.fileDeletedBannerView
+        let showBanner = { banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil }
+        // Without a text view, another workspace has the memory of this one, and there is no text to keep in place.
+        if scrollView.documentView == nil {
+            showBanner()
+        } else {
+            keepingTextInPlace(showBanner)
+        }
+        updateWindowDirtyAppearance()
+    }
+
+    private func hideBanners() {
+        setConflictBannerState(.hidden)
+        setFileMissing(false)
+    }
+
     public func handleWatcherEvent(_ event: WorktreeWatcherEvent) {
         switch event {
         case .worktreeUpdated:
             return
         case .documentMissing:
+            // `WorkspaceCoordinator` looks for the file. It knows which places belong to the workspace.
             return
         case .watcherError(let message):
             onReloadError?(GalleyEditorIOError.watcherError(message))
@@ -786,7 +883,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         currentFileURL = currentFileURL ?? snapshot.url
         bufferSyncState = cleanState
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        hideBanners()
         updateWindowDirtyAppearance()
         onSyncStateChange?(cleanState)
     }
@@ -1298,7 +1395,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let window = scrollView.window else {
             return
         }
-        let isDirty = bufferSyncState?.isDirty ?? false
+        let isDirty = isDirty ?? false
         window.isDocumentEdited = isDirty
 
         guard let fileName = currentFileURL?.lastPathComponent, !fileName.isEmpty else {

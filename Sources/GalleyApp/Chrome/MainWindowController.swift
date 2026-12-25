@@ -625,7 +625,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     public var isDocumentDirty: Bool {
         if activeFileURL != nil {
-            return editorController.bufferSyncState?.isDirty ?? false
+            return editorController.isDirty ?? false
         }
         return scratchDirty
     }
@@ -1753,6 +1753,35 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
+    /// Unlike after Save As, the user didn't ask for this, so the focus stays where it is.
+    private func fileWasMoved(in session: WorkspaceSession) {
+        panelCoordinator.invalidateSearchIndex(for: session.id)
+        guard session === activeWorkspace else {
+            return
+        }
+        activeFileURL = session.activeFileURL
+        activeRelativePath = session.activeRelativePath
+        fallbackDocumentTitle = session.fallbackDocumentTitle
+        worktreeSnapshot = session.worktreeSnapshot
+        syncSidebarIfVisible()
+        syncChromeModels(refreshDirtyWindow: true)
+    }
+
+    /// The button on the bar about a deleted file. A folder stays open without its file.
+    private func closeDeletedFile() {
+        guard let session = activeWorkspace, session.workspaceRootURL != nil else {
+            closeWorkspace(nil)
+            return
+        }
+        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+            guard let self, session === activeWorkspace, let stack = session.warmStack else {
+                return
+            }
+            workspaceCoordinator.showNoFile(in: session, stack: stack)
+            applyLoadedFileStateFromSession(session)
+        }
+    }
+
     private func applyLoadedFileStateFromSession(_ session: WorkspaceSession) {
         activeFileURL = session.activeFileURL
         activeRelativePath = session.activeRelativePath
@@ -1829,6 +1858,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
         workspaceCoordinator.onMissingWorkspaceRead = { [weak self] session, contents in
             self?.missingWorkspaceWasRead(session, contents)
+        }
+        workspaceCoordinator.onFileMoved = { [weak self] session in
+            self?.fileWasMoved(in: session)
         }
         missingView.onTryAgain = { [weak self] in
             self?.lookForMissingWorkspace()
@@ -1946,6 +1978,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onSaveError = nil
         editorController.onSaveRequested = nil
         editorController.onReloadError = nil
+        editorController.onCloseRequested = nil
         editorController.textView.onFollowLink = nil
         editorController.onDidScroll = nil
     }
@@ -1981,6 +2014,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 return
             }
             self.onError?(error)
+        }
+
+        editor.onCloseRequested = { [weak self] in
+            self?.closeDeletedFile()
         }
 
         editor.textView.onFollowLink = { [weak self] target in

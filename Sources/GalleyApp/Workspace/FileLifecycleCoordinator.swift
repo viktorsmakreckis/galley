@@ -220,7 +220,8 @@ final class FileLifecycleCoordinator {
         }
         let question = UnsavedChangesQuestion(
             fileName: session.activeFileURL?.lastPathComponent,
-            documentsAfterThis: documentsAfterThis
+            documentsAfterThis: documentsAfterThis,
+            isFileMissing: document.editorController.isFileMissing
         )
         controller.askAboutUnsavedChanges(controller, question) { choice in
             switch choice {
