@@ -116,10 +116,14 @@ final class DocumentSearchPerfTests: XCTestCase {
             _ = HiddenMatchClassifier(.init(engine))
             return BenchTrialOutcome(workItems: 1, checksum: 0)
         }
+        let afterAnEdit = BenchRunner.run(name: "HiddenMatches after an edit, background", warmup: 1, trials: 5) {
+            _ = HiddenMatchClassifier(.init(engine), reusing: classifier)
+            return BenchTrialOutcome(workItems: 1, checksum: 0)
+        }
         let perKey = BenchRunner.run(name: "HiddenMatches per key, main thread", warmup: 1, trials: 5) {
             BenchTrialOutcome(workItems: matches.count, checksum: UInt64(classifier.hiddenCount(in: matches)))
         }
-        for summary in [source, once, perKey] {
+        for summary in [source, once, afterAnEdit, perKey] {
             print(summary.formattedSummary)
             XCTAssertEqual(summary.errorCount, 0)
         }

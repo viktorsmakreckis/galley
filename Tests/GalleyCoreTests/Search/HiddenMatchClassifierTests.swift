@@ -58,6 +58,57 @@ final class HiddenMatchClassifierTests: XCTestCase {
         XCTAssertEqual(edited.matchesInText(all), Array(all.prefix(3)))
     }
 
+    func testAfterAnEditOnlyChangedParagraphsAreParsed() throws {
+        let engine = DualGrammarEngine("é [a](cat)\n\n> [b](cat)\n> [c](cat)\n\n| [d](cat) | e |\n| --- | --- |\n\nno link\n")
+        func edit(_ location: Int, _ length: Int = 0, _ replacement: String) {
+            engine.applyEdit(utf16Range: UTF16Range(nsRange: NSRange(location: location, length: length))!, replacement: replacement)
+        }
+        let first = try XCTUnwrap(HiddenMatchClassifier(.init(engine)))
+        XCTAssertEqual(first.parsedCount, 3)
+        var earlier = first
+        // Everything moves, one paragraph gets another text, and a quote loses its second mark.
+        for (location, length, replacement, parsed, hidden) in [
+            (0, 0, "é cat\n\n", 0, 4), (10, 1, "z", 1, 4), (30, 2, "", 1, 4), (9, 0, "[f](cat \"cat\") ", 1, 6)
+        ] {
+            edit(location, length, replacement)
+            let next = try XCTUnwrap(HiddenMatchClassifier(.init(engine), reusing: earlier))
+            let matches = try DocumentSearchEngine.search("cat", in: engine.buffer).get()
+            XCTAssertEqual(next.parsedCount, parsed, "after \(replacement) at \(location)")
+            XCTAssertEqual(next.hiddenCount(in: matches), hidden, "after \(replacement) at \(location)")
+            earlier = next
+        }
+    }
+
+    func testReusingAnswersLikeStartingAnew() throws {
+        let pieces = [
+            "[cat](cat)", "![cat](cat \"cat\")", "](", "](cat)", "[", "`", "\n", "\n\n", "\n> ", "\n- ", "\n    ", "\n```\n", "<", "\\",
+            " cat ", "é", "😀", "\n\n| [cat](cat) | cat |\n| --- | --- |\n| cat | [cat](cat) |\n\n", "\n[cat]: cat\n"
+        ]
+        var random = SplitMix64(seed: 2)
+        var reused = 0
+        for _ in 0..<12 {
+            let engine = DualGrammarEngine((0..<40).map { _ in pieces.randomElement(using: &random)! }.joined())
+            var earlier = try XCTUnwrap(HiddenMatchClassifier(.init(engine)))
+            for _ in 0..<60 {
+                let text = String(decoding: engine.buffer.bytes(in: engine.buffer.fullRange)!, as: UTF8.self) as NSString
+                var range = NSRange(location: Int.random(in: 0...text.length, using: &random), length: 0)
+                range.length = Int.random(in: 0...min(6, text.length - range.location), using: &random)
+                range = text.rangeOfComposedCharacterSequences(for: range)
+                engine.applyEdit(utf16Range: UTF16Range(nsRange: range)!, replacement: pieces.randomElement(using: &random)!)
+                let fresh = try XCTUnwrap(HiddenMatchClassifier(.init(engine)))
+                let next = try XCTUnwrap(HiddenMatchClassifier(.init(engine), reusing: earlier))
+                for query in ["cat", "](", "[a-z]*"] {
+                    let options: DocumentSearchOptions = query == "[a-z]*" ? .regularExpression : []
+                    let matches = try DocumentSearchEngine.search(query, options: options, in: engine.buffer).get()
+                    XCTAssertEqual(next.matchesInText(matches), fresh.matchesInText(matches), "\(query) after an edit at \(range) of \(text)")
+                }
+                reused += fresh.parsedCount - next.parsedCount
+                earlier = next
+            }
+        }
+        XCTAssertGreaterThan(reused, 1_000)
+    }
+
     func testReplacingInTextLeavesEveryAddressAlone() throws {
         let text = "cat [cat](cat \"cat\") cat ![cat](cat)\n"
         let engine = DualGrammarEngine(text)
