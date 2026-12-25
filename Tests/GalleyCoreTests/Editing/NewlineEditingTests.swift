@@ -407,6 +407,8 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n  1. ¦\n  5. b", "- a¦\n  1. b")
         assertEnter("- a\n\n  - ¦\n  2. b", "- a\n¦\n  2. b")
         assertEnter("- a\n  - ¦\n  - b\n\n  ```\n  ```\n  5. c", "- a¦\n  - b\n\n  ```\n  ```\n  5. c")
+        // Right behind the marker, the next letter would make it text.
+        assertEnter("- a\n  -\n  - ¦\n  - c", "- a\n  - ¦\n  - c")
     }
 
     func testAnItemThatStartsWithCodeEndsLikeAnyOther() {

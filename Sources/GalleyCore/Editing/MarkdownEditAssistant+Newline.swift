@@ -148,13 +148,15 @@ extension MarkdownEditAssistant {
         if first.markerRange != item.markerRange, itemBelow(inside: first.contentColumn) != nil {
             // In `- - `, the first item stays and keeps the ones below.
             let end = line.start + prefix.containers[prefix.containers.count - 2].end
-            return removeItem(from: first, replacing: end..<line.end)
+            return removeItem(from: first, replacing: end..<line.end, with: [])
         }
         guard let parent = innermostItem(around: line, column: first.column, quoteDepth: item.quoteDepth) else {
             return nil
         }
         if itemBelow(inside: parent.contentColumn) != nil, let above = source.line(before: line) {
-            return removeItem(from: first, replacing: above.end..<line.end)
+            // Right behind a marker, the next letter would make it text.
+            let isBareMarker = MarkdownLinePrefix(above.units).textStart > above.units.count
+            return removeItem(from: first, replacing: above.end..<line.end, with: isBareMarker ? [.space] : [])
         }
         var splices = splices(of: .shift(.outdent), from: first)
         guard !splices.isEmpty else {
@@ -170,8 +172,8 @@ extension MarkdownEditAssistant {
         return plan(splices, selection: caret..<caret)
     }
 
-    private func removeItem(from first: MarkdownListItem, replacing range: Range<Int>) -> MarkdownEditPlan? {
-        plan(.delete(range), followedBy: splices(of: .remove, from: first))
+    private func removeItem(from first: MarkdownListItem, replacing range: Range<Int>, with text: [UInt16]) -> MarkdownEditPlan? {
+        plan(TextSplice(range, text), followedBy: splices(of: .remove, from: first))
     }
 
     private func splices(of change: ListWalk.Change, from item: MarkdownListItem) -> [TextSplice] {
