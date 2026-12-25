@@ -264,11 +264,12 @@ final class SyntaxTests: XCTestCase {
     }
 
     /// Fails when an update of the vendored grammar loses a part of patches/tree-sitter-markdown-41ff24a.patch.
-    func testVendoredGrammarKeepsBothTablePatches() throws {
+    func testVendoredGrammarKeepsTheTablePatches() throws {
         let rowCases = [
             ("scanner.c: a row of empty cells is not a delimiter row", "|  |  |  |"),
             ("grammar.js: a cell may be empty", "||Ann|May|"),
             ("grammar.js: a cell may be empty at the end", "|Build|||"),
+            ("scanner.c: a row of dashes in a table is a row", "|---|:-:|---|"),
         ]
         for (patch, row) in rowCases {
             let engine = DualGrammarEngine("|A|B|C|\n|---|---|---|\n|1|2|3|\n\(row)\n|4|5|6|\n\nAfter\n", stabilize: false)
@@ -290,6 +291,42 @@ final class SyntaxTests: XCTestCase {
             }
             XCTAssertEqual(rows, ["|1|2|3|", row, "|4|5|6|"], patch)
             XCTAssertEqual(paragraphs, ["After\n"], patch)
+        }
+    }
+
+    /// The same tables and headings as in cmark-gfm.
+    func testWhereATableStartsAndEnds() {
+        let table = "| a | b |\n| --- | --- |\n"
+        let cases: [(markdown: String, blocks: [String])] = [
+            // A line with only `|` has no cell.
+            (table + "| x | y |\n|\n| z | w |\n", ["pipe_table", "paragraph"]),
+            (table + "|  \n", ["pipe_table", "paragraph"]),
+            (table + "||\n| z | w |\n", ["pipe_table"]),
+            // One column.
+            ("| A\n| --- |\n| x |\n", ["pipe_table"]),
+            ("A\n--- |\nx\n", ["pipe_table"]),
+            ("text\n| A\n| --- |\n", ["paragraph", "pipe_table"]),
+            ("| A\n---\nx\n", ["setext_heading", "paragraph"]),
+            ("|\n| --- |\n| x |\n", ["paragraph"]),
+        ]
+        for (markdown, blocks) in cases {
+            for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                let text = first + markdown.dropLast().replacingOccurrences(of: "\n", with: "\n" + rest) + "\n"
+                let engine = DualGrammarEngine(text, stabilize: false)
+                XCTAssertFalse(engine.blockSExpression().contains("ERROR"), text)
+                var found: [String] = []
+                engine.withBlockTree { tree in
+                    SyntaxNode.forEachDescendant(of: tree.rootNode(), in: nil) { node in
+                        let type = String(cString: ts_node_type(node))
+                        guard ["pipe_table", "paragraph", "setext_heading"].contains(type) else {
+                            return true
+                        }
+                        found.append(type)
+                        return false
+                    }
+                }
+                XCTAssertEqual(found, blocks, text)
+            }
         }
     }
 
