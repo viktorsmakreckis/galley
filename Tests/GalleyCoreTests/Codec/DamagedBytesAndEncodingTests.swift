@@ -20,7 +20,7 @@ final class DamagedBytesAndEncodingTests: XCTestCase {
 
     func testAWordChangedNextToADamagedByteIsAOneLineDiff() throws {
         for byte in UInt8(0x80)...0xFF {
-            let file = Data("# Rīga\n\nJūra ".utf8) + [byte] + Data("\n\nplain prose\n".utf8)
+            let file = Data("# Rīga\n\nJūra ".utf8) + Data([byte]) + Data("\n\nplain prose\n".utf8)
             let document = FileCodec.decode(file)
             XCTAssertEqual(document.metadata.encoding, .utf8)
             XCTAssertTrue(document.metadata.hasDamagedBytes)
@@ -29,7 +29,7 @@ final class DamagedBytesAndEncodingTests: XCTestCase {
 
             let edited = document.text.replacingOccurrences(of: "plain", with: "other")
             let saved = try FileCodec.encode(edited, metadata: document.metadata)
-            let expected = Data("# Rīga\n\nJūra ".utf8) + [byte] + Data("\n\nother prose\n".utf8)
+            let expected = Data("# Rīga\n\nJūra ".utf8) + Data([byte]) + Data("\n\nother prose\n".utf8)
             XCTAssertEqual(saved, expected)
             XCTAssertEqual(zip(lines(saved), lines(file)).filter { $0 != $1 }.count, 1)
         }
@@ -43,7 +43,7 @@ final class DamagedBytesAndEncodingTests: XCTestCase {
                     let lines = ["# Rīga", "Jūra", "BAD", word, "ērgļi"].enumerated()
                     let text = lines.map { $1 + endings[$0 % endings.count] }.joined()
                     let parts = text.components(separatedBy: "BAD")
-                    return Data(mark) + Data(parts[0].utf8) + [0xFF, 0xC3] + Data(parts[1].utf8)
+                    return Data(mark) + Data(parts[0].utf8) + Data([0xFF, 0xC3]) + Data(parts[1].utf8)
                 }
                 let document = FileCodec.decode(file("plain"))
                 XCTAssertEqual(document.metadata.encoding, .utf8)
@@ -66,7 +66,7 @@ final class DamagedBytesAndEncodingTests: XCTestCase {
         let letters = "ā ē ī ū 😀 "
         for sequence in sequences {
             for end in ["", "a", "\r", "\r\n", "ā"] {
-                let file = Data(letters.utf8) + sequence + Data(end.utf8)
+                let file = Data(letters.utf8) + Data(sequence) + Data(end.utf8)
                 let document = FileCodec.decode(file)
                 let shown = end.isEmpty || end == "a" || end == "ā" ? end : "\n"
                 XCTAssertEqual(document.text, letters + sequence.map(standIn).joined() + shown, "\(sequence) \(end)")
