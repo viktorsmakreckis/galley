@@ -228,8 +228,6 @@ class FileLifecycleTestCase: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
     }
 
-    let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
-
     func letTheWatchersStart(_ desk: Desk) async throws {
         desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         for session in desk.controller.workspaces {
@@ -240,6 +238,8 @@ class FileLifecycleTestCase: XCTestCase {
         }
         try await giveWrongFollowUpsTime()
     }
+
+    let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
 
     func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
         func found(under view: NSView) -> [View] {

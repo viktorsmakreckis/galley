@@ -65,7 +65,9 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         try FileManager.default.copyItem(at: desk.url("session.json"), to: next.url("session.json"))
         configure(next)
         try next.controller.restoreSession()
-        try await letTheWatchersStart(next)
+        if watches {
+            try await letTheWatchersStart(next)
+        }
         return (next, left)
     }
 
