@@ -120,4 +120,31 @@ final class WatchedPlacesTests: FileLifecycleTestCase {
         try await waitForText("# Changed\n", on: desk, "the change")
         XCTAssertNil(session.worktreeSnapshot, "the folder was read too fast to tell")
     }
+
+    func testAFolderThatCouldNotBeWatchedIsWatchedWhenItIsOpenedAgain() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n"], watches: true)
+        let session = try desk.controller.openWorkspace(at: desk.root)
+        try await letTheWatchersStart(desk)
+
+        // What is left when macOS refuses to watch.
+        let coordinator = desk.controller.workspaceCoordinator
+        session.watcherBox.stop()
+        let generation = try XCTUnwrap(session.watcherBox.beginGeneration(for: CanonicalFilePath(url: desk.root)))
+        let id = session.id
+        let reader = try WorktreeFSEventsWatcher(
+            rootURL: desk.root, documentIO: coordinator.documentIO, deliveryQueue: .main
+        ) { event in
+            MainActor.assumeIsolated { coordinator.handleWatcherEvent(event, forWorkspaceId: id) }
+        }
+        try reader.start(watchesChanges: false)
+        XCTAssertTrue(session.watcherBox.installIfCurrent(reader, generation: generation))
+
+        try desk.controller.openWorkspace(at: desk.root)
+        try await letTheWatchersStart(desk)
+        try write("", to: "notes/b.md", on: desk)
+        try await waitUntil("the new file never came") { session.worktreeSnapshot?.relativePaths == ["a.md", "b.md"] }
+        try write("theirs\n", to: "notes/a.md", on: desk)
+        try await waitForText("theirs\n", on: desk, "the open file")
+        XCTAssertFalse(reader.isRunning)
+    }
 }

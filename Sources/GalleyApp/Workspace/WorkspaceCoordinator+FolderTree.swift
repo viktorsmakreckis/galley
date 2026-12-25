@@ -61,10 +61,14 @@ extension WorkspaceCoordinator {
         }
         session.treeIsBeingRead()
         if let watcher = session.watcherBox.watcher(of: CanonicalFilePath(url: rootURL)) {
-            watcher.readTreeAgain()
-        } else {
-            startWatching(rootURL, readsTree: true, in: session.watcherBox, for: session.id)
+            guard autoWatchFiles, !watcher.watchesChanges else {
+                watcher.readTreeAgain()
+                return
+            }
+            // macOS refused to watch the folder before, and is asked again.
+            session.watcherBox.stop()
         }
+        startWatching(rootURL, readsTree: true, in: session.watcherBox, for: session.id)
     }
 
     func take(_ tree: WorktreeSnapshot, in session: WorkspaceSession) {
