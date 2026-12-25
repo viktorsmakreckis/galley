@@ -1,0 +1,452 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+/// The sentences of docs/v1.2/SPEC.md section 3 that no other test proves as a whole. `scripts/verify-oracles.sh` lists
+/// what proves the rest.
+@MainActor
+final class V12OraclesTests: FileLifecycleTestCase {
+    private func makeFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-v12-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder.resolvingSymlinksInPath()
+    }
+
+    // MARK: - 1. Reading
+
+    func testOracle1TheReaderKeepsTheirLineInTheFirstSpec() async throws {
+        try await readADocument("v1_SPEC.md")
+    }
+
+    func testOracle1TheReaderKeepsTheirLineInTheSecondSpec() async throws {
+        try await readADocument("v1.1_SPEC.md")
+    }
+
+    func testOracle1TheReaderKeepsTheirLineInTheReadme() async throws {
+        try await readADocument("README.md")
+    }
+
+    /// One reader does all of it in a row, because each step can leave something behind that only the next one shows.
+    private func readADocument(_ name: String) async throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            for share in [0.3, 0.6] {
+                let file = try makeFolder().appendingPathComponent(name)
+                try FileManager.default.copyItem(at: OraclePage.fixtures.appendingPathComponent(name), to: file)
+                var page = try OraclePage(file, mode, "\(name), \(mode), at \(share)")
+                defer { page.reader.close() }
+                try await read(&page, to: share, of: file)
+            }
+        }
+    }
+
+    private func read(_ page: inout OraclePage, to share: Double, of file: URL) async throws {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        page.assertShowsEveryLine("opened")
+        page.turnWheel(toShare: share)
+        let line = try XCTUnwrap(page.putALineAtTheTop(), page.name)
+
+        for width in [CGFloat(1_000), 1_440, 860, 1_280] {
+            page.setWidth(width)
+            page.assertStays(line, "\(width) wide")
+        }
+        for turn in ["the other view mode", "back in the first view mode"] {
+            page.reader.controller.toggleViewMode(nil)
+            page.reader.finishEvent()
+            page.assertStays(line, turn)
+        }
+
+        // The bar covers the first lines.
+        let lower = try XCTUnwrap(page.line(below: 120), page.name)
+        page.reader.editor.find.open(showingReplace: true)
+        page.reader.finishEvent()
+        page.assertStays(lower, "Find is open")
+        page.reader.editor.find.close()
+        page.reader.finishEvent()
+        page.assertStays(line, "Find is closed")
+
+        let added = (1...20).map { "Line \($0) from another app.\n" }.joined()
+        try (added + text).write(to: file, atomically: true, encoding: .utf8)
+        _ = try await page.reader.editor.reloadFromDisk()
+        page.reader.finishEvent()
+        page.assertStays(line.moved(by: 20), "reloaded with 20 more lines above")
+
+        try page.relaunch { try text.write(to: file, atomically: true, encoding: .utf8) }
+        page.assertStays(line, "relaunched, and the 20 lines are gone")
+
+        let symbols = page.reader.controller.symbols
+        let symbol = symbols[symbols.count / 2]
+        page.reader.editor.reducesMotion = { true }
+        page.reader.controller.jumpToSymbol(symbol)
+        page.reader.finishEvent()
+        page.assertShowsEveryLine("jumped to \(symbol.title)")
+        let heading = page.reader.lines.first { $0.number == symbol.line.oneBased }
+        XCTAssertEqual(heading?.top ?? -1, 24, accuracy: 1, "\(page.name): the heading after a jump")
+    }
+
+    // MARK: - 2. Even space
+
+    /// `LineMetricsAndSpacingTests` proves the same for the caret, the selection and the cards.
+    func testOracle2FindHighlightsStandEvenlyAroundTheText() throws {
+        // `HHH` has neither descenders nor overshoot, so its ink reaches from the baseline to the capital height.
+        let kinds = [
+            "Body HHH text", "# Title HHH here", "## Title HHH here", "### Title HHH here", "Some **bold HHH** here",
+            "Some *slanted HHH* here", "Some `code HHH` here", "```swift\nlet HHH = 1\n```", "- item HHH here",
+            "12. item HHH here", "- [ ] task HHH here", "> quote HHH here", "Some [link HHH](https://a.b) here",
+            "| Name HHH | Kind |\n| --- | --- |\n| a | b |", "| Name | Kind |\n| --- | --- |\n| a | cell HHH |",
+            "| Name | Kind |\n| --- | --- |\n| a | \(String(repeating: "word ", count: 60))HHH |",
+            "---\ntitle: HHH\n---"
+        ]
+        for mode in EditorChromeMode.allCases {
+            for text in kinds {
+                let editor = openEditor(text + "\n\nLast line\n")
+                defer { editor.window.close() }
+                editor.controller.setChromeMode(mode)
+                editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+                let match = UTF16Range(nsRange: editor.range("HHH"))!
+                let shots = [MatchHighlights.none, MatchHighlights(ranges: [match], currentIndex: nil)].map {
+                    editor.controller.layoutManagerDelegate.matchHighlights = $0
+                    editor.textView.redrawVisibleText()
+                    return Shot(of: editor.controller.scrollView, scale: 4)
+                }
+                let what = "\(mode): \(text.prefix(40))"
+                let box = try XCTUnwrap(shots[0].box(differingFrom: shots[1]), "\(what) has no highlight")
+                let ground = shots[0].color(box.minX, box.minY + 2)
+                let ink = try XCTUnwrap(shots[0].inkOfCapitals(in: box, on: ground), what)
+                let space = shots[0].space(around: ink, in: box)
+                XCTAssertEqual(space.above, space.below, accuracy: 0.5, what)
+                XCTAssertGreaterThan(space.above, 1, what)
+            }
+        }
+    }
+
+    // MARK: - 3. Visible selection
+
+    /// All visible text here is made of letters, and all marks that hide are made of something else.
+    private let pagesWithEveryKindOfText = [
+        "# Large *heading*\n\n## Second `code` heading\n\n### Third\n\nBody with **bold**, *slanted*, ~~old~~ and `code`,"
+            + " and a [link](#1) in it.\n\n> A quote with **bold** and `code`\n\nEnd\n",
+        "- item\n\t- child with `code`\n- [ ] open task\n- [x] done task\n\n1. first\n2. second\n\n"
+            + "```\nlet boat = harbour\n\tindented\n```\n\n> ```\n> quoted code\n> ```\n\nEnd\n",
+        "---\ntitle: front matter\n---\n\n| Name | Kind of `code` |\n| --- | --- |\n| plain | **bold** and `code` |\n"
+            + "| [link](#1) | \(String(repeating: "wrapped words ", count: 14))|\n\nEnd\n"
+    ]
+
+    func testOracle3EveryLetterInASelectionLooksSelected() {
+        for (number, text) in pagesWithEveryKindOfText.enumerated() {
+            for mode in EditorChromeMode.allCases {
+                for look in [NSAppearance.Name.aqua, .darkAqua] {
+                    let editor = openEditor(text)
+                    defer { editor.window.close() }
+                    editor.window.appearance = NSAppearance(named: look)
+                    editor.controller.setChromeMode(mode)
+                    editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+                    let plain = editor.groundsOfLetters()
+                    let nowhere = editor.letters.subtracting(plain.keys).sorted()
+                    XCTAssertEqual(nowhere, [], "page \(number), \(mode): letters that are nowhere")
+                    for hasFocus in [true, false] {
+                        editor.window.isKey = hasFocus
+                        editor.select(NSRange(location: 0, length: editor.text.utf16.count))
+                        let selected = editor.groundsOfLetters()
+                        let header = hasFocus ? 0..<0 : editor.tableHeader
+                        let pale = editor.letters.sorted().filter { letter in
+                            guard let old = plain[letter], let new = selected[letter] else {
+                                return true
+                            }
+                            return Shot.contrast(old, new) < (header.contains(letter) ? 1.2 : 1.3)
+                        }
+                        let words = pale.map { (editor.text as NSString).substring(with: NSRange(location: $0, length: 1)) }
+                        XCTAssertEqual(words, [], "page \(number), \(mode), \(look.rawValue), focus \(hasFocus)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testOracle3CopyGivesTheMarkdownBetweenTheTwoEnds() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        var dice = OraclePRNG(seed: 3)
+        let documents = try OraclePage.documents.map {
+            try String(contentsOf: OraclePage.fixtures.appendingPathComponent($0), encoding: .utf8)
+        }
+        for text in documents + pagesWithEveryKindOfText {
+            let desk = try makeDesk(["notes/a.md": text])
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.editor.textView.pasteboard = pasteboard
+            desk.controller.window!.makeFirstResponder(desk.editor.textView)
+            let length = text.utf16.count
+            for _ in 0..<40 {
+                let start = dice.nextInt(upperBound: length - 1)
+                let end = min(length, start + 1 + dice.nextInt(upperBound: 300))
+                let range = (text as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
+                desk.editor.setSelection(range)
+                XCTAssertEqual(desk.editor.textView.selectedRange(), range)
+                desk.editor.textView.copy(nil)
+                XCTAssertEqual(pasteboard.string(forType: .string), (text as NSString).substring(with: range), "\(range)")
+            }
+        }
+    }
+
+    // MARK: - 4. No lost text
+
+    /// `GALLEY_TEXT_SESSIONS=0..<40` runs other sessions, and `GALLEY_TEXT_STEPS` makes them longer.
+    func testOracle4NoLetterIsLostInRandomSessions() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let bounds = (environment["GALLEY_TEXT_SESSIONS"] ?? "0..<3").components(separatedBy: "..<").compactMap(Int.init)
+        let steps = Int(environment["GALLEY_TEXT_STEPS"] ?? "") ?? 200
+        for seed in bounds[0]..<bounds[1] {
+            let session = try NoLostTextSession(seed: seed)
+            let start = ContinuousClock.now
+            do {
+                try await session.run(steps: steps)
+            } catch {
+                XCTFail("\(error)")
+            }
+            print("[NoLostText] session \(seed): \(ContinuousClock.now - start) \(session.summary)")
+        }
+    }
+
+    /// Four processes in a row type and save, and each ends with `kill -9`. The next one starts on what is left.
+    func testOracle4NoLetterIsLostWhenTheProcessIsKilled() async throws {
+        if let value = ProcessInfo.processInfo.environment[KilledGalley.variable] {
+            return try await KilledGalley.typeUntilKilled(value)
+        }
+        let places = KilledGalley.Places(folder: try makeFolder())
+        try Data("# Log\n".utf8).write(to: places.file)
+        var dice = OraclePRNG(seed: 12)
+        var owed: Set<Unicode.Scalar> = []
+        var versions: Set<String> = ["# Log\n"]
+        for life in 1...4 {
+            let time = Duration.milliseconds(1_500 + dice.nextInt(upperBound: 900))
+            let (journal, end) = try await KilledGalley.live(
+                life, for: time, in: places, test: "GalleyAppTests.V12OraclesTests/testOracle4NoLetterIsLostWhenTheProcessIsKilled"
+            )
+            owed.formUnion(journal.owed(at: end))
+            versions.formUnion(journal.versions)
+
+            let onDisk = try String(contentsOf: places.file, encoding: .utf8)
+            XCTAssertTrue(versions.contains(onDisk), "life \(life): the file is no whole version: \(onDisk.suffix(80))")
+            let names = try FileManager.default.contentsOfDirectory(atPath: places.recovery.path)
+            var left = onDisk
+            for name in names where name.hasSuffix(".json") {
+                let data = try Data(contentsOf: places.recovery.appendingPathComponent(name))
+                left += try JSONDecoder().decode(RecoveryCopy.self, from: data).text
+            }
+            let lost = owed.subtracting(left.unicodeScalars)
+            XCTAssertEqual(lost, [], "life \(life): in no file and in no copy")
+        }
+
+        let desk = try KilledGalley.makeDesk(places)
+        addTeardownBlock { @MainActor in desk.close() }
+        let index = try XCTUnwrap(desk.controller.workspaces.firstIndex { $0.activeFileURL != nil })
+        _ = try desk.controller.selectWorkspace(atZeroBasedIndex: index)
+        let pages = desk.controller.workspaces.compactMap(\.text).joined()
+        let file = try String(contentsOf: places.file, encoding: .utf8)
+        let lost = owed.subtracting(pages.unicodeScalars).subtracting(file.unicodeScalars)
+        XCTAssertEqual(lost, [], "on no page and not in the file after the last start")
+        // A save can be newer than the last copy. Then nothing may replace the file before the user was asked.
+        if !owed.subtracting(pages.unicodeScalars).isEmpty {
+            XCTAssertFalse(desk.editor.conflictBannerView.isHidden, "the file is newer than the page, and nobody says so")
+        }
+        XCTAssertGreaterThan(owed.count, 40)
+    }
+
+    // MARK: - 5. Lossless files
+
+    func testOracle5OneWordIsAOneLineDiffInALinkedFileWithMixedEndings() async throws {
+        let mixed = "\u{FEFF}# Mixed\r\nalpha windows\r\nbravo unix\ncharlie windows  \r\n\ndelta unix\necho \u{1F468}\u{200D}\u{1F33E} last"
+        let desk = try makeDesk(["repository/real.md": mixed])
+        let repository = desk.url("repository")
+        let real = desk.url("repository/real.md")
+        let link = desk.url("notes/link.md")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../repository/real.md")
+        func git(_ arguments: String...) throws -> String {
+            try OracleProcessRunner.runGit(arguments, in: repository).stdout
+        }
+        _ = try git("init", "-q")
+        _ = try git("add", ".")
+        _ = try git("-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "one")
+
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: link)
+        var expected = mixed
+        for (old, new) in [("alpha", "azure"), ("bravo", "black"), ("charlie", "cyan"), ("delta", "dun"), ("echo", "ecru")] {
+            desk.editor.setSelection((desk.text as NSString).range(of: old))
+            desk.typeKeys(new)
+            desk.press("s")
+            try await waitForSaves(desk)
+            expected = expected.replacingOccurrences(of: old, with: new)
+            XCTAssertEqual(try Data(contentsOf: real), Data(expected.utf8), "\(old) to \(new)")
+            XCTAssertEqual(try git("diff", "--numstat"), "1\t1\treal.md\n", "\(old) to \(new)")
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "../repository/real.md")
+            _ = try git("-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qam", new)
+        }
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    // MARK: - 7. Never stuck
+
+    /// Repeats a round in which the machine itself stood still.
+    private func assertNeverStuck(_ what: String, _ round: () async throws -> MainThreadWatch) async throws {
+        for attempt in 1...5 {
+            let (block, pause) = try await round().stop()
+            print("oracle7 \(what): \(block), machine \(pause)")
+            if pause < .milliseconds(250) || attempt == 5 {
+                return XCTAssertLessThan(block, .seconds(1), "\(what): the main thread stood still")
+            }
+        }
+    }
+
+    private func assertNotBlank(_ controller: MainWindowController, _ moment: String, line: UInt = #line) {
+        controller.window!.layoutIfNeeded()
+        let shot = Shot(of: controller.window!.contentView!, scale: 1)
+        let stage = controller.chromeRootView.editorStageView
+        let area = stage.convert(stage.bounds, to: nil)
+        let box = shot.box(CGRect(x: area.minX, y: CGFloat(shot.height) - area.maxY, width: area.width, height: area.height))
+        XCTAssertGreaterThan(shot.inkedPixels(in: box), 40, "\(moment): the window is blank", line: line)
+    }
+
+    func testOracle7AMissingFileAndAMissingFolder() async throws {
+        let files = ["notes/a.md": "# A\n\nFirst line of the folder.\n", "c.md": "# C\n\nA file alone.\n"]
+        try await assertNeverStuck("missing") {
+            let desk = try makeDesk(files)
+            try desk.controller.openStandaloneFile(at: desk.url("c.md"))
+            try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+            try desk.controller.saveSession()
+            try FileManager.default.moveItem(at: desk.root, to: desk.url("away"))
+            try FileManager.default.removeItem(at: desk.url("c.md"))
+
+            let watch = MainThreadWatch()
+            _ = try desk.controller.restoreSession()
+            for (index, name) in ["c.md", "notes"].enumerated() {
+                _ = try desk.controller.selectWorkspace(atZeroBasedIndex: index)
+                XCTAssertFalse(desk.controller.missingView.isHidden, name)
+                XCTAssertEqual(desk.controller.missingView.titleLabel.stringValue, "“\(name)” can’t be found")
+                assertNotBlank(desk.controller, name)
+                desk.controller.missingView.tryAgainButton.performClick(nil)
+                try await waitUntil("Try Again never ended") { desk.controller.activeWorkspace?.isBeingRead == false }
+            }
+            try FileManager.default.moveItem(at: desk.url("away"), to: desk.root)
+            desk.controller.missingView.tryAgainButton.performClick(nil)
+            try await waitUntil("the folder never came back") { desk.controller.missingView.isHidden }
+            XCTAssertEqual(desk.text, files["notes/a.md"])
+            assertNotBlank(desk.controller, "the folder is back")
+            return watch
+        }
+    }
+
+    func testOracle7ASaveThatNeverEnds() async throws {
+        try await assertNeverStuck("stuck save") {
+            let desk = try makeDesk(["notes/a.md": "# A\n", "notes/b.md": "# B\n"])
+            try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+            try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("one ")
+            let disk = makeSlow(desk.url("notes/a.md"))
+
+            let watch = MainThreadWatch()
+            desk.press("s")
+            try await waitUntil("the save never reached the disk") { disk.isHoldingASave }
+            desk.typeKeys("two ")
+            desk.press("s")
+            _ = try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+            XCTAssertEqual(desk.text, "# B\n")
+            assertNotBlank(desk.controller, "the other Workspace")
+            _ = try desk.controller.selectWorkspace(atZeroBasedIndex: 1)
+            XCTAssertEqual(desk.text, "one two # A\n")
+            saveCopy(desk, to: "elsewhere.md")
+            try await waitUntil("Save As waits for the stuck save") {
+                (try? desk.contents("elsewhere.md")) == "one two # A\n"
+            }
+            assertNotBlank(desk.controller, "the stuck document")
+            disk.letGo()
+            try await waitForSaves(desk)
+            return watch
+        }
+    }
+
+    /// The first two starts ended before Galley was ready, which is what such a document does.
+    func testOracle7ADocumentThatEndsGalleyOnOpen() async throws {
+        try await assertNeverStuck("safe start") {
+            let desk = try makeDesk(["notes/a.md": "# A\n\nThe text.\n"])
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            try desk.controller.saveSession()
+            try FileManager.default.copyItem(at: desk.url("session.json"), to: desk.url("app-session.json"))
+            let recovery = desk.url("recovery")
+            for start in 1...2 {
+                let dead = ProcessIdentity(pid: 999_999, startMicroseconds: Int64(start))
+                _ = RecoveryStore(folderURL: recovery, process: dead).noteStart()
+            }
+
+            let watch = MainThreadWatch()
+            let controller = try XCTUnwrap(launch(["--recovery-dir", recovery.path], on: desk).windowController)
+            XCTAssertTrue(controller.workspaces.first?.isPendingRestore == true, "the document was opened again")
+            let bar = (controller.editorController.scrollView as! GalleyEditorScrollView).recoveryBannerView
+            XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor)
+            assertNotBlank(controller, "the safe start")
+            try XCTUnwrap(bar.buttons.first).performClick(nil)
+            try await waitUntil("the button opened nothing") {
+                controller.editorController.textView.galleyTextStorage.string == "# A\n\nThe text.\n"
+            }
+            assertNotBlank(controller, "opened again")
+            return watch
+        }
+    }
+}
+
+private extension Shot {
+    /// Without the line under a link, which has no gaps as the letters have.
+    func inkOfCapitals(in box: Box, on ground: Color) -> Box? {
+        var letters = box
+        while let ink = ink(in: letters, on: ground, by: 100) {
+            let isALine = (ink.minX...ink.maxX).allSatisfy { Self.differ(color($0, ink.maxY), ground, by: 100) }
+            guard isALine else {
+                return ink
+            }
+            letters.maxY = ink.maxY - 1
+        }
+        return nil
+    }
+}
+
+// MARK: - Letters
+
+private extension EditorHarness {
+    var letters: Set<Int> {
+        let units = Array(text.utf16)
+        // A checkbox stands in the place of this one.
+        let checkbox = (text as NSString).range(of: "[x]")
+        return Set(units.indices.filter {
+            !NSLocationInRange($0, checkbox) && ((65...90).contains(units[$0]) || (97...122).contains(units[$0]))
+        })
+    }
+
+    var tableHeader: Range<Int> {
+        let separator = (text as NSString).range(of: "\n| --- ")
+        guard separator.location != NSNotFound else {
+            return 0..<0
+        }
+        return (text as NSString).lineRange(for: NSRange(location: separator.location, length: 0)).lowerBound..<separator.location
+    }
+
+    /// The color behind each letter that is on the page, which is the most common one in its box.
+    func groundsOfLetters() -> [Int: Shot.Color] {
+        let shot = Shot(of: controller.scrollView)
+        let origin = textView.textContainerOrigin
+        var grounds: [Int: Shot.Color] = [:]
+        for letter in letters {
+            let storage = textView.galleyContentStorage
+            let location = storage.location(storage.documentRange.location, offsetBy: letter)!
+            let fragment = textView.galleyTextLayoutManager.textLayoutFragment(for: location) as! GalleyLayoutFragment
+            let box = fragment.isRenderedTableRow
+                ? fragment.boxes(ofText: letter..<letter + 1, at: fragment.layoutFragmentFrame.origin).first?
+                    .offsetBy(dx: origin.x, dy: origin.y)
+                : controller.selectionFrames(for: NSRange(location: letter, length: 1)).first
+            if let box, box.width > 1.5, box.height > 5 {
+                grounds[letter] = shot.commonColor(in: shot.box(box))
+            }
+        }
+        return grounds
+    }
+}

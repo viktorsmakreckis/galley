@@ -480,7 +480,7 @@ final class V11OraclesTests: XCTestCase {
         func measure(_ name: String, _ action: () throws -> Void) rethrows {
             let start = ContinuousClock.now
             try action()
-            app.refreshLayout()
+            app.finishEvent()
             let milliseconds = EditorBenchRunner.milliseconds(from: start.duration(to: .now))
             print("oracle7 64KB \(name) \(milliseconds) ms")
             XCTAssertLessThan(milliseconds, 1_000, name)
@@ -490,6 +490,14 @@ final class V11OraclesTests: XCTestCase {
         for (name, location) in [("above", 0), ("inside", start + 32_768)] {
             measure("key \(name)") { editor.textView.insertText("x", replacementRange: NSRange(location: location, length: 0)) }
         }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        editor.textView.pasteboard = pasteboard
+        app.window.makeFirstResponder(editor.textView)
+        editor.setSelection(NSRange(location: start, length: slow.utf16.count))
+        measure("copy") { editor.textView.copy(nil) }
+        XCTAssertEqual(pasteboard.string(forType: .string)?.utf16.count, slow.utf16.count)
+        measure("copy as rich text") { _ = editor.textView.performCopyRenderedRichText() }
         XCTAssertEqual(editor.textView.string.utf16.count, "Before **bold**.\n\n\n\nAfter\n".utf16.count + slow.utf16.count + 2)
     }
 

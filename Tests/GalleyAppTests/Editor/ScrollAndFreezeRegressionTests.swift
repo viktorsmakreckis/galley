@@ -694,6 +694,9 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             memory.restart()
             var session = EditingSession(seed: seed, isLong: isLong)
             session.run(reporting: memory.note)
+            XCTAssertEqual(session.slowSteps, [], "steps over a second")
+            // A run of many sessions takes minutes, and the watchdog stops a run that says nothing.
+            FileHandle.standardError.write(Data("[Session] \(seed)\(isLong ? " long" : "") ended\n".utf8))
         }
     }
 }
