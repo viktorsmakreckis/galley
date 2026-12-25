@@ -675,6 +675,23 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         XCTAssertEqual(failures, [])
     }
 
+    func testShiftComesBackFromTheVeryEndAndStartOfTheText() {
+        let editor = openEditor("One line\nand more\n\nThe last line")
+        for (words, out, back) in [("last", Selector.shiftDown, Selector.shiftUp), ("line", .shiftUp, .shiftDown)] {
+            let caret = editor.range(words).location
+            editor.select(NSRange(location: caret, length: 0))
+            editor.press(out)
+            let toEdge = words == "last" ? NSRange(location: caret, length: 9) : NSRange(location: 0, length: caret)
+            XCTAssertEqual(editor.textView.selectedRange(), toEdge)
+            editor.press(back)
+            XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: caret, length: 0))
+            // Nothing to go back to now, so it goes on.
+            editor.press(back)
+            XCTAssertGreaterThan(editor.textView.selectedRange().length, 0)
+            XCTAssertNotEqual(editor.textView.selectedRange(), toEdge)
+        }
+    }
+
     func testAnEscapedPipeIsSelectedWhole() {
         let text = "Top\n\n| Name | Note |\n| --- | --- |\n| one | left \\| right |\n| two | plain |\n"
         let editor = openEditor(text)

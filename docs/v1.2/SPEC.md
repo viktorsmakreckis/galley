@@ -166,7 +166,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- `\|` counts as one character, so its backslash is never left behind.
 	- A double-click takes the word under the pointer. A triple-click takes the row.
 	- `Cmd+C` still copies the exact Markdown between the two ends. `Cmd+Shift+C` copies a real table.
-- **Up and Down keep the column** in tables and across blank lines in prose. TextKit 2 loses it in both today. The remembered column resets on any other key, click or edit. With Shift, the prototype is still off by one line where a line wraps. Fix that before release.
+- **Up and Down keep the column** in tables and across blank lines in prose. TextKit 2 loses it in both today. The remembered column resets on any other key, click or edit. With Shift, the prototype is still off by one line where a line wraps. Fix that before release. A step that ends at the very start or end of the text is taken back by one step the other way.
 	- Both keys step over the folded `|---|---|` row. Left and Right still open it.
 - **One new type.** `GalleySelectionNavigation`, a subclass of `NSTextSelectionNavigation`, turns a pointer position or an x position into the right character. NSTextView then handles drags, double-clicks and Shift+clicks by itself. The early return in `GalleyTextView.mouseDown` goes away.
 
