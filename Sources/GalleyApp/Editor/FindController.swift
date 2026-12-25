@@ -346,14 +346,14 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         let range = matches[index].range.nsRange
-        moveSelection(to: range)
+        moveSelection(to: range, openingTableRow: true)
         editor.jump(to: range, placing: .center)
     }
 
-    private func moveSelection(to range: NSRange) {
+    private func moveSelection(to range: NSRange, openingTableRow: Bool = false) {
         isMovingSelection = true
         textView.clearSelectionAnchor()
-        editor.setSelection(range)
+        editor.setSelection(range, openingTableRow: openingTableRow)
         isMovingSelection = false
     }
 

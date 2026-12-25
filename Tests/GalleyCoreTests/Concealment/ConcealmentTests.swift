@@ -1108,8 +1108,17 @@ final class ConcealmentTests: XCTestCase {
         )
         XCTAssertEqual(
             multiRowPlan.pipeTables[0].rows.map(\.isActive),
-            [false, true, true, true, false]
+            [false, false, false, false, false]
         )
+        for (open, row) in [(multiRowSelection.lowerBound, 1), (multiRowSelection.upperBound, 3)] {
+            let plan = ConcealmentPlan.build(
+                engine: gridEngine,
+                selection: multiRowSelection,
+                openTableRow: .at(open),
+                chromeMode: .technicalIDE
+            )
+            XCTAssertEqual(plan.pipeTables[0].rows.map(\.isActive), (0..<5).map { $0 == row })
+        }
 
         let indentedTable = gridBaseline.pipeTables[1]
         XCTAssertEqual(indentedTable.columnAlignments, [.none, .none])
