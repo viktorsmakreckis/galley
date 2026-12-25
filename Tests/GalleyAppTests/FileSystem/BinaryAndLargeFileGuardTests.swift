@@ -438,7 +438,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
             try await waitFor([.newer], on: desk, "no sign")
             XCTAssertEqual(desk.text, "one\n")
             let bar = newerBar(desk)
-            XCTAssertEqual(bar.label.stringValue, "Another app changed this file, and the page shows the version from before.")
+            XCTAssertEqual(bar.label.stringValue, "This file has changed, and the page shows the version from before.")
             XCTAssertEqual(bar.accessibilityLabel(), bar.label.stringValue)
             XCTAssertEqual(bar.buttons.map(\.title), ["Reload from Disk"])
 
@@ -683,6 +683,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(bars(desk), [])
         desk.press("1")
         try await waitFor([.newer], on: desk, "saved in the other one")
+        XCTAssertFalse(newerBar(desk).label.stringValue.contains("Another app"))
         try XCTUnwrap(newerBar(desk).buttons.first).performClick(nil)
         try await waitFor([], on: desk)
         XCTAssertTrue(desk.text.hasPrefix("mine "))
