@@ -192,14 +192,17 @@ public struct RecoveryStore: Sendable {
                 ended.append(entry)
             }
         }
-        noteStart(afterEarlyEnds: earlyEnds)
-        ended.forEach { unlink($0.path) }
-        return earlyEnds
+        let isNoted = noteStart(afterEarlyEnds: earlyEnds)
+        let removed = ended.filter { unlink($0.path) == 0 }
+        // Markers that nobody can change would count again at every start.
+        return isNoted || !removed.isEmpty ? earlyEnds : 0
     }
 
-    public func noteStart(afterEarlyEnds earlyEnds: Int) {
+    /// The answer is whether that could be written down.
+    @discardableResult
+    public func noteStart(afterEarlyEnds earlyEnds: Int) -> Bool {
         try? makeFolder()
-        FileManager.default.createFile(
+        return FileManager.default.createFile(
             atPath: folderURL.appendingPathComponent("start-\(earlyEnds).\(process.text)").path,
             contents: nil,
             attributes: [.posixPermissions: 0o600]

@@ -204,6 +204,18 @@ final class RecoveryStoreTests: XCTestCase {
         XCTAssertEqual(try names(), ["start-0.\(parent.text)"])
     }
 
+    func testAMarkerThatCannotBeChangedIsNoCrash() throws {
+        _ = store(of: ended(1)).noteStart()
+        _ = store(of: ended(2)).noteStart()
+        let before = try names()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertEqual(store().noteStart(), 0, "or it would count at every start")
+        XCTAssertEqual(try names(), before)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        XCTAssertEqual(store().noteStart(), 2)
+    }
+
     func testStartsLeaveTheCopiesAlone() throws {
         let copy = makeCopy("typed")
         try store(of: ended()).write(copy)
