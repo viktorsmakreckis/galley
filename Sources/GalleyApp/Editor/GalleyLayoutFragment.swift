@@ -290,13 +290,29 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     /// stand in the middle of the line, and with that of the caret, the selection and the card. The layout stays as
     /// it is. Everything that is drawn on the baseline has to move by the same.
     var textRise: CGFloat {
+        textLineFragments.first.map(textRise(of:)) ?? 0
+    }
+
+    /// Not the same in every line. In a wrapped heading, a line of only inline code has smaller letters.
+    private func textRise(of line: NSTextLineFragment) -> CGFloat {
         guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
-              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat,
-              let line = textLineFragments.first
+              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat
         else {
             return 0
         }
         return room - (line.typographicBounds.height - line.glyphOrigin.y)
+    }
+
+    private func drawLines(at origin: CGPoint, in context: CGContext) {
+        let rise = textRise
+        guard textLineFragments.contains(where: { abs(textRise(of: $0) - rise) > 0.01 }) else {
+            super.draw(at: CGPoint(x: origin.x, y: origin.y - rise), in: context)
+            return
+        }
+        for line in drawnLines(at: origin, in: context) {
+            let place = line.typographicBounds.origin
+            line.draw(at: CGPoint(x: origin.x + place.x, y: origin.y + place.y - textRise(of: line)), in: context)
+        }
     }
 
     static let leastRawRowPadding: CGFloat = 4
@@ -501,7 +517,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
 
             if row.isActive {
-                super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
+                drawLines(at: renderingOrigin, in: context)
             }
             if let marker = decoration.hangingMarker {
                 drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -524,7 +540,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             drawBlockquoteBars(depth: decoration.blockquoteDepth, at: renderingOrigin, in: context)
         }
 
-        super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
+        drawLines(at: renderingOrigin, in: context)
 
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -644,7 +660,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         let baseline = CGPoint(
             x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
-            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise(of: line)
         )
         drawCTLine(ctLine, at: baseline, in: context)
 
@@ -678,9 +694,20 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
               range.overlaps(
                 marker.prefixRange.lowerBound.rawValue + offsetShift..<marker.prefixRange.upperBound.rawValue + offsetShift
               ),
-              let (line, font, baseline) = layOutHangingMarker(marker, at: origin)
+              let (line, font, baseline, shown) = layOutHangingMarker(marker, at: origin)
         else {
             return []
+        }
+        // What was cut off is found on the ellipsis.
+        let firstShown: Int = shown.lowerBound > 0 ? 1 : 0
+        func x(_ index: Int) -> CGFloat {
+            baseline.x + CTLineGetOffsetForStringIndex(line, index, nil)
+        }
+        func start(_ index: Int) -> Int {
+            index < shown.lowerBound ? 0 : firstShown + min(index, shown.upperBound) - shown.lowerBound
+        }
+        func end(_ index: Int) -> Int {
+            index > shown.upperBound ? firstShown + shown.count + 1 : firstShown + max(index, shown.lowerBound) - shown.lowerBound
         }
         let length = marker.displayText.utf16.count
         var visible = 0..<length
@@ -691,8 +718,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
         return [
             MatchHighlightStyle.box(
-                minX: baseline.x + CTLineGetOffsetForStringIndex(line, visible.lowerBound, nil),
-                maxX: baseline.x + CTLineGetOffsetForStringIndex(line, visible.upperBound, nil),
+                minX: x(start(visible.lowerBound)),
+                maxX: x(end(visible.upperBound)),
                 baseline: baseline.y,
                 font: font
             )
@@ -749,11 +776,13 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         layoutManager.enumerateTextSegments(in: textRange, type: .highlight, options: [.rangeNotRequired]) {
             _, segment, baseline, _ in
             if segment.width >= 0.5 || lower == upper {
+                let y = segment.midY - layoutFragmentFrame.minY
+                let line = textLineFragments.last { $0.typographicBounds.minY <= y }
                 boxes.append(
                     MatchHighlightStyle.box(
                         minX: segment.minX + toDrawing.dx,
                         maxX: segment.maxX + toDrawing.dx,
-                        baseline: segment.minY + baseline - textRise + toDrawing.dy,
+                        baseline: segment.minY + baseline - (line.map(textRise(of:)) ?? textRise) + toDrawing.dy,
                         font: font
                     )
                 )
@@ -1216,11 +1245,12 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         drawCTLine(layout.line, at: layout.baseline, in: context)
     }
 
+    /// `shown` is the part of a long text that stands there, next to an ellipsis for what was cut off.
     private func layOutHangingMarker(
         _ marker: HangingMarginMarker,
         color: NSColor? = nil,
         at origin: CGPoint
-    ) -> (line: CTLine, font: NSFont, baseline: CGPoint)? {
+    ) -> (line: CTLine, font: NSFont, baseline: CGPoint, shown: Range<Int>)? {
         guard !marker.displayText.isEmpty else {
             return nil
         }
@@ -1238,30 +1268,32 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             preferredFont = theme.gutterMarkerFont
         }
 
+        func layOut(_ text: String, in font: NSFont) -> (line: CTLine, width: CGFloat) {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink])
+            )
+            return (line, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+        }
         var markerFont = preferredFont
-        var attrText = NSAttributedString(
-            string: text,
-            attributes: [
-                .font: markerFont,
-                .foregroundColor: ink
-            ]
-        )
-        var ctLine = CTLineCreateWithAttributedString(attrText)
-        var markerWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+        var (ctLine, markerWidth) = layOut(text, in: markerFont)
+        var shown: Range<Int> = 0..<text.utf16.count
 
         let availableWidth = max(16, theme.leftGutterWidth - theme.gutterMarkerGap - 4)
         if markerWidth > availableWidth, markerWidth > 0 {
             let scaledSize = max(8.5, floor(markerFont.pointSize * (availableWidth / markerWidth) * 2) / 2)
             markerFont = NSFont.monospacedSystemFont(ofSize: scaledSize, weight: .regular)
-            attrText = NSAttributedString(
-                string: text,
-                attributes: [
-                    .font: markerFont,
-                    .foregroundColor: ink
-                ]
-            )
-            ctLine = CTLineCreateWithAttributedString(attrText)
-            markerWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+            (ctLine, markerWidth) = layOut(text, in: markerFont)
+            if markerWidth > availableWidth {
+                let ellipsis = "…"
+                shown = Self.shownPart(
+                    of: text, in: markerFont, caret: caretIn(marker), width: availableWidth,
+                    ellipsisWidth: layOut(ellipsis, in: markerFont).width
+                )
+                let part: String = (text as NSString).substring(with: NSRange(shown))
+                let front: String = shown.lowerBound > 0 ? ellipsis : ""
+                let back: String = shown.upperBound < text.utf16.count ? ellipsis : ""
+                (ctLine, markerWidth) = layOut(front + part + back, in: markerFont)
+            }
         }
 
         if case .pipeTable(let row) = decoration.blockSurface, !row.isActive, row.kind == .delimiter {
@@ -1269,7 +1301,43 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
         let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
         let drawX = columnOriginX - theme.gutterMarkerGap - markerWidth
-        return (ctLine, markerFont, CGPoint(x: drawX, y: baselineY))
+        return (ctLine, markerFont, CGPoint(x: drawX, y: baselineY), shown)
+    }
+
+    /// Where the caret is in the text of the marker, while it is in that line.
+    private func caretIn(_ marker: HangingMarginMarker) -> Int? {
+        guard decoration.isActiveLine, let layoutDelegate,
+              let caret = MainActor.assumeIsolated({ layoutDelegate.caretInActiveLine })
+        else {
+            return nil
+        }
+        return max(0, caret - offsetShift - marker.markerRange.lowerBound.rawValue)
+    }
+
+    /// The beginning of a text that is too long, or the part up to the caret, so that you see what you type.
+    private static func shownPart(
+        of text: String, in font: NSFont, caret: Int?, width: CGFloat, ellipsisWidth: CGFloat
+    ) -> Range<Int> {
+        let typesetter: CTTypesetter = CTTypesetterCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: font])
+        )
+        let length: Int = text.utf16.count
+        let endAtRest: Int = CTTypesetterSuggestClusterBreak(typesetter, 0, Double(width - ellipsisWidth))
+        guard let caret, caret > endAtRest else {
+            return 0..<endAtRest
+        }
+        let end: Int = min(caret, length)
+        let room: CGFloat = width - (end < length ? 2 : 1) * ellipsisWidth
+        var start: Int = end
+        while start > 0 {
+            let previous: Int = (text as NSString).rangeOfComposedCharacterSequence(at: start - 1).location
+            let part: CTLine = CTTypesetterCreateLine(typesetter, CFRange(location: previous, length: end - previous))
+            guard CTLineGetTypographicBounds(part, nil, nil, nil) <= Double(room) else {
+                break
+            }
+            start = previous
+        }
+        return start..<end
     }
 
     /// Where the letters of the first line stand on the page.
@@ -1345,6 +1413,7 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
     internal var onDidDrawFragment: (() -> Void)?
     var matchHighlights = MatchHighlights.none
     var tableSelection: TableSelection?
+    var caretInActiveLine: Int? { documentState.caretInActiveLine }
 
     public init(documentState: EditorDocumentState) {
         self.documentState = documentState

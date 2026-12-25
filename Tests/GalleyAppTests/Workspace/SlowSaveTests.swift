@@ -116,6 +116,60 @@ final class SlowSaveTests: FileLifecycleTestCase {
         }
     }
 
+    /// Cmd+S on a slow disk, then a saved word is converted again and kept as it was.
+    func testKeysTypedAfterACompositionAcrossASaveAreUnsaved() async throws {
+        let nowhere = NSRange(location: NSNotFound, length: 0)
+        let desk = try makeDesk(["a.md": "公園 end\n"])
+        _ = try desk.controller.openStandaloneFile(at: desk.url("a.md"))
+        let textView = desk.editor.textView
+        desk.editor.setSelection(NSRange(location: 6, length: 0))
+        desk.typeKeys("x")
+        desk.editor.setSelection(NSRange(location: 2, length: 0))
+        let disk = try await startSlowSave(desk, of: "a.md")
+        textView.setMarkedText("公園", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 2))
+        desk.finishEvent()
+        disk.letGo()
+        try await waitForSaves(desk)
+        textView.insertText("公園", replacementRange: nowhere)
+        desk.finishEvent()
+
+        desk.typeKeys("abc")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("a.md"), "公園abc endx\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        desk.typeKeys("LOST")
+        XCTAssertEqual(desk.text, "公園abcLOST endx\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertEqual(desk.quit(), .terminateCancel)
+        XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "a.md")])
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("a.md"), "公園abcLOST endx\n")
+    }
+
+    func testASuggestionThatShowsDuringASaveIsNoText() async throws {
+        let desk = try makeDesk(["a.md": "\n"])
+        _ = try desk.controller.openStandaloneFile(at: desk.url("a.md"))
+        desk.typeKeys("The we")
+        let disk = try await startSlowSave(desk, of: "a.md")
+        desk.editor.textView.predict("ather")
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("a.md"), "The we\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        // A key of the test would take the suggestion, because AppKit doesn't know it for one of its own.
+        desk.editor.textView.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+        desk.finishEvent()
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        desk.editor.textView.predict("ther")
+        _ = try await desk.editor.saveDocument()
+        XCTAssertEqual(try desk.contents("a.md"), "The wea\n")
+        XCTAssertEqual(desk.text, "The wea\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
     func testKeysTypedDuringSaveAsStayUnsaved() async throws {
         for isNote in [true, false] {
             let desk = try makeDesk(notes)

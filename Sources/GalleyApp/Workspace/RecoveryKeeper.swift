@@ -223,7 +223,7 @@ final class RecoveryKeeper {
         // A conflict knows the version on the disk only, and the text isn't based on that.
         let state = editor.bufferSyncState
         let baseSHA256 = state?.hasConflict == true ? nil : state?.knownDiskSHA256
-        let buffer = editor.documentState.engine.buffer
+        let buffer = editor.textToKeep
         let metadata = editor.documentState.metadata
         let filePath = session.activeFileURL?.path(percentEncoded: false)
         let workspace = session.kind.rootPath.map { RecoveryCopy.Workspace(id: session.id, rootPath: $0) }

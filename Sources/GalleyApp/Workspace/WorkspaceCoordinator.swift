@@ -311,7 +311,7 @@ public final class WorkspaceSession {
     var text: String? {
         switch residency {
         case .warm(let stack):
-            return stack.editorController.textView.galleyTextStorage.string
+            return stack.editorController.textToKeep.fullString()
         case .dehydrated(let state):
             return state.gapBuffer.fullString()
         case .pendingRestore:
@@ -1452,6 +1452,7 @@ public final class WorkspaceCoordinator {
         stack.undoController.flushOpenGroup()
 
         let editor = stack.editorController
+        editor.textView.removePrediction()
         let engine = editor.documentState.engine
         let place = editor.place
         let verticalScrollOffset = editor.verticalScrollOffset

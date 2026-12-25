@@ -357,7 +357,7 @@ final class FileLifecycleCoordinator {
     ) {
         guard let controller,
               let session = controller.workspaceCoordinator.workspace(holding: document),
-              !document.editorController.textView.hasMarkedText()
+              !document.editorController.textView.isComposing
         else {
             finish(nil)
             return
@@ -390,7 +390,7 @@ final class FileLifecycleCoordinator {
         then finish: @escaping (_ hasStarted: Bool) -> Void = { _ in }
     ) {
         let editor = document.editorController
-        guard earlierRequest != nil || !editor.textView.hasMarkedText() else {
+        guard earlierRequest != nil || !editor.textView.isComposing else {
             finish(false)
             return
         }

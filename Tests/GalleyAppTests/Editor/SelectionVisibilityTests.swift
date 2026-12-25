@@ -128,6 +128,30 @@ final class SelectionVisibilityTests: XCTestCase {
         }
     }
 
+    func testFencesStayReadableInASelection() {
+        let looksOfFences = [(cards[0].text, "```swift", "```\n\nLast"), (cards[2].text, "---\ntitle", "---\n\nLast")]
+        for look in looks.prefix(2) {
+            for (text, first, last) in looksOfFences {
+                let editor = openEditor(text + "\n\nLast\n")
+                editor.window.appearance = NSAppearance(named: look.name)
+                editor.select(NSRange(location: 0, length: editor.range("Last").location))
+                let shot = Shot(of: editor.controller.scrollView)
+                for fence in [first, last] {
+                    let mark = shot.box(editor.frame(at: editor.range(fence).location + 1))
+                    // Behind the closing fence nothing else is drawn on the card.
+                    let ground = shot.color(shot.width / 2, (mark.minY + mark.maxY) / 2)
+                    var best = 1.0
+                    for y in mark.minY...mark.maxY {
+                        for x in mark.minX...mark.maxX {
+                            best = max(best, Shot.contrast(shot.color(x, y), ground))
+                        }
+                    }
+                    XCTAssertGreaterThan(best, look.isDark ? 2 : 1.8, "\(fence) \(look.name.rawValue)")
+                }
+            }
+        }
+    }
+
     /// See-through fills that overlap are darker where they do, and a gap between them is lighter.
     func testNoLineShowsBetweenTheLinesOfACard() throws {
         for place in cards.prefix(3) {

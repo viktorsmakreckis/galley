@@ -306,6 +306,20 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(yank(in: openEditor("plain")), standIn + "end")
     }
 
+    /// There is nothing to cut behind the caret, so what was cut before stays what it is.
+    func testKillingNothingButASuggestion() {
+        kill(in: openEditor(damaged: "a ¿end"))
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+        let editor = openEditor(damaged: "¿ text")
+        editor.textView.setSelectedRange(NSRange(location: editor.text.utf16.count, length: 0))
+        let text = editor.text
+        editor.textView.predict("ure")
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        XCTAssertEqual(editor.text, text)
+        XCTAssertEqual(yank(in: editor), standIn + "end")
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+    }
+
     /// AppKit joins them, and Ctrl+Y brings all of it back.
     func testKillingSeveralTimesInARow() {
         let editor = openEditor(damaged: "a ¿end\nnext")

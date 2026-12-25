@@ -140,6 +140,8 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- `LineBox(font:multiple:)` in `EditorTheme` says how tall a line is and how much room is above and below the letters. All three are whole points.
 	- Paragraph styles set only `minimumLineHeight`. Remove `lineHeightMultiple`. The two disagree today, which puts lines and card borders between pixels.
 	- TextKit puts the letters too low. `GalleyLayoutFragment.textRise` says by how much, and drawing lifts them by that amount. Everything drawn next to letters uses the same number. That is line numbers, bullets, checkboxes, hanging marks, the language badge and Find highlights. Remove their own corrections, or they correct twice.
+	- Each line of a wrapped heading has its own `textRise`, because a line of only inline code has smaller letters.
+	- In Monospace Writer, a first line of code that is too long for the margin ends in `…`. While the caret is in it, the margin shows the part in front of the caret.
 - **Not `lineSpacing`.** Issue #46 suggests it. It fixes the caret, but a code block keeps its extra space above, and text below can move when marks appear.
 - **Table rows keep their height.** Today the text below a table moves by up to 39 pt when the caret enters or leaves a row. A raw row takes the height of the finished row, unless its Markdown needs an extra line.
 
@@ -157,7 +159,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 
 **Cause.** There are two. AppKit draws the selection under the paragraphs, and Galley's cards are opaque. Finished table rows are one collapsed line for TextKit, and Galley draws their words somewhere else.
 
-- **See-through cards.** The fills of code blocks, frontmatter, raw table rows and inline code become the most transparent color that looks the same on the page (`pageTint(light:dark:)`). AppKit keeps drawing the selection, its color and its gray when the window has no focus. End each card on a whole pixel, because see-through fills that overlap show a seam. Use `revealedDelimiterColor` for the pipes of raw rows, or they vanish in a dark selection.
+- **See-through cards.** The fills of code blocks, frontmatter, raw table rows and inline code become the most transparent color that looks the same on the page (`pageTint(light:dark:)`). AppKit keeps drawing the selection, its color and its gray when the window has no focus. End each card on a whole pixel, because see-through fills that overlap show a seam. Use `revealedDelimiterColor` for the pipes of raw rows, or they vanish in a dark selection. In Dark, code fences and the `---` of frontmatter are as bright, for the same reason.
 - **Finished table rows** draw their own selection after the fill and before the text. The color fills the height of the row and runs over the grid line between cells.
 - **Only a caret turns a table row into Markdown.** A selection leaves each row as it is, during the drag and after it. A row that already shows its Markdown stays that way. Find still opens a row when it steps to a match in it.
 	- With the mouse, the row opens when the button goes up, and only if nothing is selected. No caret is drawn while the button is down. Otherwise the words move away as a drag begins.
@@ -212,7 +214,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- The base for line endings (1.8) and the recovery copy (1.6) always belong to the text on screen.
 - **The safe button leads.** The conflict bar makes **View Diff** the filled button, not **Reload from Disk**. The diff sheet fills none.
 - **Typing during a reload is kept (#42).** `reloadFromDisk()` remembers `editRevision`, reads the file without registering it, and compares. If you typed in between, the text stays and the bar shows again with the version just read. Galley does not block typing, because a network share that hangs would lock the editor.
-- **Typing is undone in steps.** A step ends after a pause of 1 second, after a line break, between typing and deleting, and when a letter follows `.`, `!` or `?` and a space. Moving the caret, a paste, a command and a save end it too. After Undo or Redo the caret goes to the change, and the change is on screen.
+- **Typing is undone in steps.** A step ends after a pause of 1 second, after a line break, between typing and deleting, and when a letter follows `.`, `!` or `?` and a space. Moving the caret, a paste (also with `Ctrl+Y`), a command and a save end it too. A suggestion from macOS that nobody took leaves no step and never counts as text, also not for a save, a reload or the recovery copy. After Undo or Redo the caret goes to the change, and the change is on screen. Undo of a Return that replaced a selection selects it again.
 
 **Must not change.** Opening another file starts with an empty undo history. Each command stays one step. A composition (dead key, Japanese input) stays one step.
 

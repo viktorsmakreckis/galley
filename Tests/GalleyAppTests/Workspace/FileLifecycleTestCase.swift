@@ -120,9 +120,13 @@ class FileLifecycleTestCase: XCTestCase {
                         )!
                     )
                 }
-                // Between two real events, AppKit ends the undo group.
-                RunLoop.current.run(until: Date())
+                finishEvent()
             }
+        }
+
+        /// Between two real events, AppKit ends the undo group.
+        func finishEvent() {
+            RunLoop.current.run(until: Date())
         }
 
         func compose(_ text: String) {

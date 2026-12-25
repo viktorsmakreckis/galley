@@ -241,7 +241,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.fencedCodeBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1C2029)
         self.fencedCodeBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
         self.fencedCodeTextColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xDCE4EE)
-        self.fencedCodeDelimiterColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x6E7681)
+        // In Dark as bright as other marks, or they vanish in a selection.
+        self.fencedCodeDelimiterColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x8B949E)
         self.fencedCodeLanguageBadgeColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x7D8590)
         self.listBulletColor = ChromePalette.adaptiveColor(light: 0x57606A, dark: 0x8B949E)
         self.listMarkerColor = ChromePalette.adaptiveColor(light: 0x57606A, dark: 0x8B949E)
@@ -271,7 +272,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableDelimiterColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
         self.frontmatterBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1A1E26)
         self.frontmatterBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2C323E)
-        self.frontmatterFenceColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
+        self.frontmatterFenceColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x8B949E)
         self.frontmatterKeyColor = ChromePalette.adaptiveColor(light: 0x0550AE, dark: 0x79C0FF)
         self.frontmatterTextColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0xA5B1C2)
         self.selectionBackgroundColor = ChromePalette.adaptiveColor(light: 0xB6D7FF, dark: 0x264F78)
