@@ -220,12 +220,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private var isUpdatingSelectionProgrammatically = false
     private var isKeepingTextInPlace = false
+    /// The page can stand anywhere for a moment.
+    private var isLookingForTarget = false
     /// The place that was last given back, and where its line came to stand, which can be lower near the end.
     /// Gone for good once the reader scrolls or edits.
     private var restored: (position: ReadingPosition, y: CGFloat)?
 
     /// Where the last heading starts. The room below the text depends on it.
-    var lastHeading: Int? {
+    private(set) var lastHeading: Int? {
         didSet {
             guard lastHeading != oldValue else {
                 return
@@ -234,6 +236,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             textView.needsLayout = true
         }
     }
+    /// An edit can turn the last heading into text. Its line then keeps the room until it is off the page, or the page
+    /// would move.
+    private var formerHeading: Int?
     /// Called after the page has moved.
     var onDidScroll: (() -> Void)?
     private enum Movable {
@@ -1359,6 +1364,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         syncPhase = .replacingDocument
         textView.forgetPrediction()
+        formerHeading = nil
         documentState.replaceDocument(text: text, metadata: metadata, stabilize: stabilize)
         // Before AppKit lays out the line of the caret, or the line would hide its marks.
         _ = documentState.updateSelection(UTF16Range(nsRange: selection))
@@ -2109,6 +2115,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         func reachable() -> CGFloat? {
             target().map(nearestReachable)
         }
+        isLookingForTarget = true
+        defer { isLookingForTarget = false }
         guard var next = reachable() else {
             return
         }
@@ -2146,6 +2154,30 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     // MARK: - Room below the text
 
+    func outlineDidChange(lastHeading heading: Int?) {
+        if let heading, let formerHeading, heading >= formerHeading {
+            self.formerHeading = nil
+        }
+        lastHeading = heading
+    }
+
+    private func forgetFormerHeadingOffPage() {
+        let text = textView.galleyTextStorage.string as NSString
+        guard let formerHeading, formerHeading <= text.length, !isKeepingTextInPlace, !isLookingForTarget,
+              let line = makeTextRange(for: NSRange(location: formerHeading, length: 0))?.location
+        else {
+            return
+        }
+        let rest = NSRange(location: formerHeading, length: text.length - formerHeading)
+        let hasText = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: rest).length > 0
+        // A bar can cover the line. In a long document it has no layout then.
+        let isBelowPage = laidOutY(ofLineAt: line, formerHeading).map { $0 >= scrollView.contentView.frame.maxY }
+            ?? (textView.galleyTextLayoutManager.textViewportLayoutController.viewportRange?.location.compare(line) == .orderedAscending)
+        if !hasText || isBelowPage {
+            self.formerHeading = nil
+        }
+    }
+
     /// Further away the room stays as it is. Nobody can see it, and to measure it would lay out text for nothing.
     private func isNearEnd(ofHeight height: CGFloat) -> Bool {
         scrollView.contentView.bounds.maxY + scrollView.bounds.height >= height
@@ -2153,6 +2185,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Also takes room away. In the middle of a jump, the place of the last heading can be a guess that is far too low.
     private func updateRoomBelowText() {
+        forgetFormerHeadingOffPage()
         let top = scrollView.contentView.bounds.minY
         textView.setRoomBelowText(room(below: textView.heightWithoutRoom))
         if scrollView.contentView.bounds.minY != top {
@@ -2175,7 +2208,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// Lets the last heading reach the top of the page. None when the text fits the page. A bar covers a part of the page
     /// and changes nothing here, so that the text can stay where it is when the bar comes and goes.
     private func roomForLastHeading(below heightOfText: CGFloat) -> CGFloat {
-        guard let lastHeading, let heading = makeTextRange(for: NSRange(location: lastHeading, length: 0)) else {
+        guard let line = [lastHeading, formerHeading].compactMap { $0 }.max(),
+              let heading = makeTextRange(for: NSRange(location: line, length: 0))
+        else {
             return 0
         }
         let page = scrollView.bounds.height
@@ -2717,9 +2752,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         find.textDidChange(in: oldNSRange, delta: delta)
         shiftPendingDirtyRanges(past: oldNSRange, delta: delta, newTotalLength: textStorage.length)
-        if let lastHeading, lastHeading >= NSMaxRange(oldNSRange) {
-            self.lastHeading = lastHeading + delta
+        func shifted(_ heading: Int?) -> Int? {
+            heading.map { $0 >= NSMaxRange(oldNSRange) ? $0 + delta : min($0, oldNSRange.location) }
         }
+        formerHeading = shifted(formerHeading ?? lastHeading)
+        lastHeading = shifted(lastHeading)
 
         let backing = textStorage.string as NSString
         let safeLoc = min(max(0, editedRange.location), backing.length)

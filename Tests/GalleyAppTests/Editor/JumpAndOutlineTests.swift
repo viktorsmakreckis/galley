@@ -520,6 +520,53 @@ final class JumpAndOutlineTests: XCTestCase {
         }
     }
 
+    func testALastHeadingThatTurnsIntoTextLeavesThePageAlone() throws {
+        for text in try [Self.harbours(20), Self.harbours(60), String(contentsOf: manyLines(), encoding: .utf8)] {
+            let reader = try openAtTheEnd(.technicalIDE, write(text, as: "\(UUID().uuidString).md"))
+            let heading = reader.symbols.last!
+            let place = "\(text.utf8.count) bytes"
+            reader.editor.setSelection(NSRange(location: heading.contentUTF16Range.lowerBound.rawValue, length: 0))
+            reader.textView.deleteBackward(nil)
+            reader.finishEvent()
+            reader.finishOutline()
+            XCTAssertNotEqual(reader.symbols.last?.title, heading.title, place)
+            // The line itself is up to 10 pt lower than a heading.
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, "\(place), no heading any more")
+            reader.type("x")
+            reader.finishOutline()
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, "\(place), after a letter")
+
+            // The room goes once the line is off the page.
+            let first = try XCTUnwrap(reader.height(of: heading))
+            reader.turnWheel(by: -100)
+            XCTAssertEqual(try XCTUnwrap(reader.height(of: heading), place), first + 100, accuracy: 1, place)
+            reader.turnWheel(by: 500)
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, place)
+            reader.turnWheel(by: -2_000)
+            reader.turnWheel(by: 4_000)
+            reader.turnWheel(by: 4_000)
+            // The heading before has room of its own when its section is shorter than the page.
+            let end = [reader.height(of: reader.symbols.last!), reader.spaceBelowText].compactMap { $0 }
+            XCTAssertTrue(end.contains { abs($0 - 24) <= 1 }, "\(place), \(end)")
+        }
+    }
+
+    /// Without the last section there is no text where the page stands.
+    func testDeletingTheLastSectionShowsTheEndOfTheText() throws {
+        for (count, above) in [(20, 0), (60, 0), (20, 40), (60, 40)] {
+            let reader = try openAtTheEnd(.technicalIDE, write(Self.harbours(count), as: "\(count)-\(above).md"))
+            let start = reader.symbols.last!.utf16Range.lowerBound.rawValue - above
+            reader.editor.setSelection(NSRange(location: start, length: reader.textView.galleyTextStorage.length - start))
+            reader.textView.deleteBackward(nil)
+            reader.finishEvent()
+            reader.finishOutline()
+            let lines = reader.lines
+            XCTAssertLessThanOrEqual(try XCTUnwrap(lines.first).top, 0, "\(count), the page is empty at its top")
+            XCTAssertGreaterThan(lines.count, 10, "\(count)")
+            XCTAssertGreaterThan(reader.page.maxY, reader.textView.heightWithoutRoom - 1, "\(count), the end is on the page")
+        }
+    }
+
     // MARK: - The marked row
 
     func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {
