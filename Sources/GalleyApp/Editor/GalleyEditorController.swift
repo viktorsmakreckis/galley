@@ -2939,8 +2939,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard !dirtyRanges.isEmpty else {
             return
         }
+        // Select All changes every line. In a long document only the text near the page is laid out again.
+        let nearby = documentState.currentPlan.viewportUTF16Range.nsRange
+        let rangesToLayOut = dirtyRanges.compactMap { dirty in
+            let near = textView.staysLaidOut || dirty.length <= nearby.length ? dirty : NSIntersectionRange(dirty, nearby)
+            return near.length > 0 ? near : nil
+        }
 
-        let preWrapCounts: [Int?] = dirtyRanges.map { dirty in
+        let preWrapCounts: [Int?] = rangesToLayOut.map { dirty in
             totalLineFragmentCountIfLaidOut(in: dirty)
         }
 
@@ -2960,7 +2966,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             syncPhase = previousPhase
 
             var wrapCountUnchanged = true
-            for (index, dirty) in dirtyRanges.enumerated() {
+            for (index, dirty) in rangesToLayOut.enumerated() {
                 if let textRange = makeTextRange(for: dirty) {
                     textView.galleyTextLayoutManager.ensureLayout(for: textRange)
                 }
