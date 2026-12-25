@@ -520,17 +520,17 @@ final class OraclesTests: XCTestCase {
         editor.setSelection(outsideSel)
         app.refreshLayout()
 
-        let baselineScrollY = editor.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(baselineScrollY, 10_000.0)
+        XCTAssertGreaterThan(editor.scrollView.contentView.bounds.minY, 10_000.0)
+        let lineBelow = lineUTF16.upperBound.rawValue
+        let baselineHeight = try editor.heightOnScreen(ofLineAt: lineBelow)
 
-        var maxScrollJump: CGFloat = 0
+        var maxJump: CGFloat = 0
         for step in 0..<10 {
             let revealStep = (step % 2 == 0)
             editor.setSelection(revealStep ? insideSel : outsideSel)
             app.refreshLayout()
 
-            let currentScrollY = editor.scrollView.contentView.bounds.origin.y
-            maxScrollJump = max(maxScrollJump, abs(currentScrollY - baselineScrollY))
+            maxJump = max(maxJump, abs(try editor.heightOnScreen(ofLineAt: lineBelow) - baselineHeight))
 
             let revealedCount = editor.documentState.currentPlan.revealedDelimiterSpans.count
             if revealStep {
@@ -540,7 +540,7 @@ final class OraclesTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(maxScrollJump, 0.0, accuracy: 0.001, "Expected 0.00 pt vertical scroll jump on same-wrap toggles")
+        XCTAssertEqual(maxJump, 0.0, accuracy: 0.001, "Expected the text below to move by 0.00 pt on same-wrap toggles")
         app.assertTextKit2Clean(context: "Oracle3 hostile_50k.md")
     }
 

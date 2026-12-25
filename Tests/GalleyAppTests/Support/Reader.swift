@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
@@ -198,5 +199,15 @@ final class Reader {
         let offset = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
         let line = UTF16CodeUnitOffset(exact: offset).flatMap { editor.documentState.engine.bridge.lineIndex(for: $0) }
         return line!.rawValue + 1
+    }
+}
+
+extension GalleyEditorController {
+    /// Where a line stands below the top edge of the page. The scroll position alone does not show when text moves.
+    func heightOnScreen(ofLineAt offset: Int) throws -> CGFloat {
+        let storage = textView.galleyContentStorage
+        let location = try XCTUnwrap(storage.location(storage.documentRange.location, offsetBy: offset))
+        let fragment = try XCTUnwrap(textView.galleyTextLayoutManager.textLayoutFragment(for: location))
+        return fragment.layoutFragmentFrame.minY - scrollView.contentView.bounds.minY
     }
 }

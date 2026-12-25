@@ -483,7 +483,8 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             return [
                 .font: theme.frontmatterFont,
                 .foregroundColor: isFence ? theme.frontmatterFenceColor : theme.frontmatterTextColor,
-                .paragraphStyle: theme.frontmatterParagraphStyle
+                .paragraphStyle: theme.frontmatterParagraphStyle,
+                .lineRoom: theme.frontmatterLine.room
             ]
 
         case .fencedCode(let isDelimiter):
@@ -493,7 +494,8 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 .paragraphStyle: theme.fencedCodeParagraphStyle(
                     blockquoteDepth: context.blockquoteDepth,
                     isDelimiter: isDelimiter
-                )
+                ),
+                .lineRoom: theme.codeLine.room
             ]
 
         case .pipeTable(let isHeader, let isDelimiter):
@@ -508,24 +510,24 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             return [
                 .font: theme.tableFont(traits: [], isHeader: isHeader),
                 .foregroundColor: foregroundColor,
-                .paragraphStyle: theme.tableParagraphStyle(blockquoteDepth: context.blockquoteDepth)
+                .paragraphStyle: theme.tableParagraphStyle(blockquoteDepth: context.blockquoteDepth),
+                .lineRoom: theme.tableLine.room
             ]
 
         case .thematicBreak:
             return [
                 .font: theme.bodyFont,
                 .foregroundColor: theme.revealedDelimiterColor,
-                .paragraphStyle: theme.thematicBreakParagraphStyle(blockquoteDepth: context.blockquoteDepth)
+                .paragraphStyle: theme.thematicBreakParagraphStyle(blockquoteDepth: context.blockquoteDepth),
+                .lineRoom: theme.bodyLine.room
             ]
 
         case .heading(let level):
-            let paragraphStyle = context.blockquoteDepth > 0
-                ? theme.blockquoteParagraphStyle(depth: context.blockquoteDepth)
-                : theme.headingParagraphStyle(level: level)
             return [
                 .font: theme.headingFont(level: level, traits: []),
                 .foregroundColor: theme.headingColor,
-                .paragraphStyle: paragraphStyle
+                .paragraphStyle: theme.headingParagraphStyle(level: level, blockquoteDepth: context.blockquoteDepth),
+                .lineRoom: theme.headingLine(level: level).room
             ]
 
         case .body:
@@ -549,7 +551,8 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 return [
                     .font: context.blockquoteDepth > 0 ? theme.blockquoteFont : theme.bodyFont,
                     .foregroundColor: context.blockquoteDepth > 0 ? theme.blockquoteTextColor : theme.proseColor,
-                    .paragraphStyle: paragraphStyle
+                    .paragraphStyle: paragraphStyle,
+                    .lineRoom: theme.bodyLine.room
                 ]
             }
 
@@ -557,11 +560,12 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 return [
                     .font: theme.blockquoteFont,
                     .foregroundColor: theme.blockquoteTextColor,
-                    .paragraphStyle: theme.blockquoteParagraphStyle(depth: context.blockquoteDepth)
+                    .paragraphStyle: theme.blockquoteParagraphStyle(depth: context.blockquoteDepth),
+                    .lineRoom: theme.bodyLine.room
                 ]
             }
 
-            return theme.defaultTypingAttributes()
+            return theme.defaultTypingAttributes().merging([.lineRoom: theme.bodyLine.room]) { $1 }
         }
     }
 
