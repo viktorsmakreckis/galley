@@ -785,6 +785,8 @@ final class FileSystemTests: XCTestCase {
         try watcher.start()
         defer { watcher.stop() }
         try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(watcher.waitForTree()?.relativePaths, ["a.md"])
+        recorder.reset()
 
         let up = dir.appendingPathComponent("up")
         let away = dir.appendingPathComponent("away")

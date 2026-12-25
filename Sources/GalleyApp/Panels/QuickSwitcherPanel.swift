@@ -578,6 +578,7 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
 
     public enum SearchSource {
         case none
+        case unreadFolder
         case workspace(workspaceId: WorkspaceID, snapshot: WorktreeSnapshot)
         case directIndex(
             index: FuzzyIndex,
@@ -620,7 +621,7 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
 
     private let backdropView: PanelBackdropView
     private let contentView: QuickSwitcherContentView
-    private var searchSource: SearchSource = .none
+    private(set) var searchSource: SearchSource = .none
     public private(set) var lastQueryTimestamp: TimeInterval = Date().timeIntervalSinceReferenceDate
     private var isProgrammaticQueryUpdate = false
     private var lastFooterMatchSummary: String = ""
@@ -731,7 +732,7 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
         let searchStart = ContinuousClock.now
         let snapshot: QuickSwitcherQuerySnapshot
         switch searchSource {
-        case .none:
+        case .none, .unreadFolder:
             snapshot = QuickSwitcherQuerySnapshot(
                 query: query,
                 rows: [],
@@ -780,9 +781,13 @@ public final class QuickSwitcherPanel: NSObject, NSTableViewDataSource, NSTableV
             contentView.scrollView.isHidden = isEmpty
         }
         if isEmpty {
-            contentView.emptyLabel.stringValue = snapshot.totalIndexedPaths == 0
-                ? "No files in workspace"
-                : "No matching files"
+            if case .unreadFolder = searchSource {
+                contentView.emptyLabel.stringValue = "Reading the folder…"
+            } else {
+                contentView.emptyLabel.stringValue = snapshot.totalIndexedPaths == 0
+                    ? "No files in workspace"
+                    : "No matching files"
+            }
         }
 
         let table = contentView.tableView

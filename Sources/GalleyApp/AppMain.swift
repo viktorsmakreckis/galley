@@ -553,6 +553,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             fflush(stdout)
         }
 
+        if configuration.isProbe || configuration.screenshotPath != nil {
+            controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        }
+
         var probeFailed = false
         if configuration.liveProbe {
             probeFailed = !runEditorLiveProbe(on: controller.editorController, window: window)

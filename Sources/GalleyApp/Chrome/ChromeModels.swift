@@ -93,6 +93,17 @@ public enum StartupTarget: Sendable, Equatable {
         return .standaloneFile(fileURL: targetURL)
     }
 
+    /// `README.md` in the top folder, in the spelling the disk has. It can be read before the tree is known.
+    static func readReadme(in rootURL: URL) -> DocumentSnapshot? {
+        for spelling in ["README.md", "Readme.md", "readme.md"] {
+            let url = rootURL.appendingPathComponent(spelling, isDirectory: false)
+            if let name = try? url.resourceValues(forKeys: [.nameKey]).name {
+                return try? GalleyEditorController.read(rootURL.appendingPathComponent(name, isDirectory: false))
+            }
+        }
+        return nil
+    }
+
     public static func selectInitialFile(in snapshot: WorktreeSnapshot) -> URL? {
         guard !snapshot.relativePaths.isEmpty else {
             return nil

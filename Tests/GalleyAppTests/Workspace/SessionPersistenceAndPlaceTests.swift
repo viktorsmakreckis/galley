@@ -132,6 +132,7 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
             try $0.openWorkspace(at: folder, initialFileURL: folder.appendingPathComponent("spec.md"))
         }
         addTeardownBlock { @MainActor in reader.close() }
+        reader.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         return (reader, folder)
     }
 
@@ -217,6 +218,7 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
         let (reader, folder) = try openFolder(with: ["spec.md": "# Spec\n", "locked.md": "secret\n", "other.md": "# Other\n"])
         var errors = 0
         reader.controller.onError = { _ in errors += 1 }
+        reader.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertEqual(highlighted(in: reader), ["spec.md"])
         let locked = folder.appendingPathComponent("locked.md").path
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked)
@@ -281,6 +283,7 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
     func testAPathAtTheStartComesOnTopOfTheWorkspaces() throws {
         let desk = try makeDesk(files)
         let first = try launch(["--open", desk.url("notes").path], on: desk)
+        first.windowController?.workspaceCoordinator.waitForPendingWatcherStartups()
         try first.windowController?.openStandaloneFile(at: desk.url("c.md"))
         first.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
 

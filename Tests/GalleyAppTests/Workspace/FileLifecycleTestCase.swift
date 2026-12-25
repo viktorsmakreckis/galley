@@ -137,6 +137,7 @@ class FileLifecycleTestCase: XCTestCase {
             whileAsking = nil
             controller.askAboutUnsavedChanges = { _, _, completion in completion(.cancel) }
             controller.askWhereToSave = { _, _, completion in completion(nil) }
+            controller.askAboutLink = { _, _, completion in completion(false) }
             coordinator.detach()
             controller.shutdownWorkspaces()
             controller.close()
@@ -245,6 +246,14 @@ class FileLifecycleTestCase: XCTestCase {
     }
 
     let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
+
+    /// Opens the Quick Switcher, and returns what it says when it has no files.
+    func emptyQuickSwitcher(_ desk: Desk) -> String? {
+        desk.controller.openQuickSwitcher(nil)
+        let panel = desk.controller.panelCoordinator.quickSwitcherPanel
+        let words = views(NSTextField.self, in: panel.window).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        return words.first { ["Reading the folder…", "No files in workspace"].contains($0) }
+    }
 
     func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
         func found(under view: NSView) -> [View] {

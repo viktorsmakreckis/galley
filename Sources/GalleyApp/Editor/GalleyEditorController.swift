@@ -816,7 +816,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     public func handleWatcherEvent(_ event: WorktreeWatcherEvent) {
         switch event {
-        case .worktreeUpdated:
+        case .worktreeUpdated, .treeUnreadable:
             return
         case .documentMissing:
             // `WorkspaceCoordinator` looks for the file. It knows which places belong to the workspace.

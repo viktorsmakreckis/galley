@@ -19,6 +19,8 @@ public struct WorktreeFileIdentity: Sendable, Hashable, Equatable {
 public enum WorktreeNodeKind: Sendable, Equatable, Hashable {
     case file
     case directory(children: [WorktreeNode])
+    /// A folder that is listed at another place in the tree, usually because this is a link to it.
+    case directorySymlink(targetRelativePath: String)
 }
 
 public struct WorktreeNode: Sendable, Equatable, Hashable {
@@ -46,10 +48,10 @@ public struct WorktreeNode: Sendable, Equatable, Hashable {
         return []
     }
 
-    /// Sorts directories before files, then case-insensitively with a UTF-8 tie-breaker.
+    /// Sorts directories and links to them before files, then case-insensitively with a UTF-8 tie-breaker.
     public static func sidebarSortComparator(_ lhs: WorktreeNode, _ rhs: WorktreeNode) -> Bool {
-        if lhs.isDirectory != rhs.isDirectory {
-            return lhs.isDirectory
+        if (lhs.kind == .file) != (rhs.kind == .file) {
+            return rhs.kind == .file
         }
         let nameOrder = compareCaseInsensitiveThenUTF8(lhs.name, rhs.name)
         if nameOrder != 0 {

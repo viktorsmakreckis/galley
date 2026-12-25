@@ -911,6 +911,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             if let stack = session.warmStack {
                 try self.workspaceCoordinator.openFile(fileURL, in: session, stack: stack)
                 self.applyLoadedFileStateFromSession(session)
+                self.focusEditor()
             } else {
                 try self.workspaceCoordinator.openFile(
                     fileURL,
@@ -1781,6 +1782,36 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
+    /// The folder was locked, or it went away before its tree was read.
+    private func treeWasUnreadable(_ error: WorktreeError, in session: WorkspaceSession) {
+        defer { readEndedWithoutTree(in: session) }
+        let item = UnavailableItem(error)
+        if let item, session.worktreeSnapshot == nil, workspaceCoordinator.canBecomeMissing(session) {
+            let isActive = session === activeWorkspace
+            if isActive {
+                unbindActiveEditor()
+                mountedWorkspaceId = nil
+            }
+            workspaceCoordinator.becomeMissing(session, item)
+            if isActive {
+                mountWorkspace(session, stack: nil)
+            }
+            return
+        }
+        // The bar about the open file says that a folder is gone.
+        if case .rootNotFound = error {
+            return
+        }
+        onError?(item ?? error)
+    }
+
+    private func readEndedWithoutTree(in session: WorkspaceSession) {
+        if session === activeWorkspace {
+            syncSidebarIfVisible()
+            panelCoordinator.folderReadEnded()
+        }
+    }
+
     /// Unlike after Save As, the user didn't ask for this, so the focus stays where it is.
     private func fileWasMoved(in session: WorkspaceSession) {
         panelCoordinator.invalidateSearchIndex(for: session.id)
@@ -1807,6 +1838,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             }
             workspaceCoordinator.showNoFile(in: session, stack: stack)
             applyLoadedFileStateFromSession(session)
+            focusEditor()
         }
     }
 
@@ -1826,7 +1858,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncVisibleOutlineViewsIfNeeded(force: true)
         syncChromeModels(refreshDirtyWindow: true)
         lineNumberGutterView.needsDisplay = true
-        focusEditor()
     }
 
     private func syncCursorAndStatusFromActiveSession() {
@@ -1843,6 +1874,14 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private func syncSidebarIfVisible() {
         guard layoutState.visibility.showsSidebar else {
             return
+        }
+        switch activeWorkspace?.folderTree {
+        case .reading:
+            worktreeSidebarView.missingTree = .reading
+        case .unreadable(let item):
+            worktreeSidebarView.missingTree = .unreadable(item.title)
+        case .unknown, .read, nil:
+            worktreeSidebarView.missingTree = .noFolder
         }
         if worktreeSidebarView.snapshot != worktreeSnapshot
             || worktreeSidebarView.activeRelativePath != activeRelativePath
@@ -1887,6 +1926,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         workspaceCoordinator.onMissingWorkspaceRead = { [weak self] session, contents in
             self?.missingWorkspaceWasRead(session, contents)
         }
+        workspaceCoordinator.onFolderMissing = { [weak self] session in
+            self?.readEndedWithoutTree(in: session)
+        }
         workspaceCoordinator.onFileMoved = { [weak self] session in
             self?.fileWasMoved(in: session)
         }
@@ -1908,9 +1950,16 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 {
                     self.worktreeSnapshot = session.worktreeSnapshot
                     self.gitBranch = session.gitBranch
+                    if self.activeFileURL == nil, session.missing == nil, session.activeFileURL != nil {
+                        self.applyLoadedFileStateFromSession(session)
+                    }
                     self.syncSidebarIfVisible()
                     self.syncStatusStrip()
+                    self.panelCoordinator.folderReadEnded()
                 }
+            }
+            if case .treeUnreadable(let error) = event, let session = self.workspaceCoordinator.workspace(for: workspaceId) {
+                self.treeWasUnreadable(error, in: session)
             }
         }
 
