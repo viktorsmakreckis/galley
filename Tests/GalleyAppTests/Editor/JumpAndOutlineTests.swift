@@ -481,12 +481,12 @@ final class JumpAndOutlineTests: XCTestCase {
     // MARK: - The marked row
 
     func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {
-        // In the last one AppKit stops a little above the end, so the caret is not on the page.
         for file in try [Self.repositoryFile("README.md"), Self.repositoryFile("docs/v1.2/SPEC.md"), longSpecification()] {
             for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
                 let reader = try open(file, mode)
                 reader.textView.moveToEndOfDocument(nil)
                 reader.finishEvent()
+                XCTAssertEqual(reader.lines.last?.number, reader.lineCount, "\(file.lastPathComponent), \(mode)")
                 XCTAssertEqual(
                     reader.controller.activeSymbolIndex,
                     reader.symbols.count - 1,

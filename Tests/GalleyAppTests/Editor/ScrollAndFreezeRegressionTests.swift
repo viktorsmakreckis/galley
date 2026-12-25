@@ -198,6 +198,8 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         var turn = WheelTurn()
         var times: [Double] = []
         var before = reader.lines
+        // Reads the whole text, which once took two thirds of the time of these tests.
+        let lineCount = reader.lineCount
         let mostSteps = 100 + 2 * Int(reader.textView.frame.height) / abs(points)
         while turn.steps < mostSteps {
             let width = reader.textView.frame.width
@@ -217,7 +219,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
                 continue
             }
             let gapAbove = first.number > 1 && first.top > 1
-            let gapBelow = last.number < reader.lineCount && last.bottom < reader.pageHeight - 1
+            let gapBelow = last.number < lineCount && last.bottom < reader.pageHeight - 1
             if gapAbove || gapBelow {
                 turn.faults.append("\(place): part of the page is empty")
             }
@@ -226,7 +228,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             }
             let oldTops = Dictionary(uniqueKeysWithValues: before.map { ($0.number, $0.top) })
             let moves = after.compactMap { line in oldTops[line.number].map { $0 - line.top } }
-            let isAtAnEnd = points > 0 ? last.number == reader.lineCount : first.number == 1
+            let isAtAnEnd = points > 0 ? last.number == lineCount : first.number == 1
             let least: CGFloat = isAtAnEnd ? min(asked, 0) : asked
             let most: CGFloat = isAtAnEnd ? max(asked, 0) : asked
             if moves.isEmpty {

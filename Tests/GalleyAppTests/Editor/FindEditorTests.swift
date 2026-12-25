@@ -22,6 +22,12 @@ extension EditorHarness {
     }
 
     func openFind(_ query: String, replacement: String? = nil, _ options: DocumentSearchOptions = []) {
+        startFind(query, replacement: replacement, options)
+        waitForSearch()
+    }
+
+    /// For `async` tests, with `searchEnds` behind it.
+    func startFind(_ query: String, replacement: String? = nil, _ options: DocumentSearchOptions = []) {
         find.open(showingReplace: replacement != nil)
         if options.contains(.caseSensitive) { bar.caseButton.performClick(nil) }
         if options.contains(.wholeWord) { bar.wholeWordButton.performClick(nil) }
@@ -32,9 +38,9 @@ extension EditorHarness {
             window.makeFirstResponder(bar.replacementField)
             typeInField(replacement)
         }
-        waitForSearch()
     }
 
+    /// Not in an `async` test. That one holds the main actor, where the search ends, and this waits until the deadline.
     func waitForSearch() {
         let deadline = Date(timeIntervalSinceNow: 20)
         repeat {
@@ -725,6 +731,31 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a text that goes away keeps nothing either")
     }
 
+    func testAnotherFileKeepsNothingOfTheOneBeforeAndAReloadKeepsItsLinks() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("a.md")
+        let second = folder.appendingPathComponent("b.md")
+        let text = (1...50).map { "Line \($0) has [a cat](cat).\n\n" }.joined()
+        try Data(text.utf8).write(to: first)
+        try Data(text.utf8).write(to: second)
+        let editor = openEditor("")
+        try editor.controller.loadFile(at: first)
+        editor.startFind("cat")
+        try await editor.searchEnds()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50)
+        try editor.controller.loadFile(at: second)
+        try await editor.searchEnds()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "another file")
+
+        try Data(("[a](cat)\n\n" + text).utf8).write(to: second)
+        _ = try await editor.controller.reloadFromDisk()
+        try await editor.searchEnds()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 1, "the same file with one more link")
+        editor.controller.stopWatching()
+    }
+
     func testReplaceAllAsksBeforeItChangesHiddenMatches() {
         let editor = askAboutLinks()
         XCTAssertEqual(editor.text, linked)
@@ -997,7 +1028,8 @@ final class FindEditorTests: XCTestCase {
         try Data(EditorHarness.slowText.utf8).write(to: url)
         let editor = openEditor("")
         try editor.controller.loadFile(at: url)
-        editor.openFind("cat")
+        editor.startFind("cat")
+        try await editor.searchEnds()
         XCTAssertEqual(editor.count, "1 of 2")
         let longer = "cat " + EditorHarness.slowText
         try Data(longer.utf8).write(to: url)

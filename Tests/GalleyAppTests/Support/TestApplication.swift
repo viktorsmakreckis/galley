@@ -14,7 +14,12 @@ enum TestApplication {
     static func start() {
         // While the display sleeps, the animation of an opening window never ends, and each one keeps a thread busy.
         // After some fifty windows nothing else would run in the background.
-        UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
+        // Without a choice of the user, scroll bars turn from overlays into permanent ones as soon as macOS finds a
+        // mouse. On a CI machine that comes shortly after a test process starts, and wraps the text anew.
+        UserDefaults.standard.register(defaults: [
+            "NSAutomaticWindowAnimationsEnabled": false,
+            "AppleShowScrollBars": "Always"
+        ])
         _ = NSApplication.shared
         _ = leftoverWindowCheck
     }

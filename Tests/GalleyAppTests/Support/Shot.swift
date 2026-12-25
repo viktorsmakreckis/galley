@@ -11,8 +11,10 @@ struct Shot {
     let bitmap: NSBitmapImageRep
     /// Asking the bitmap for these again would keep it alive until the test ends, and each takes 8 MB.
     private let pixels: UnsafeMutablePointer<UInt8>
-    var width: Int { bitmap.pixelsWide }
-    var height: Int { bitmap.pixelsHigh }
+    private let bytesPerRow: Int
+    private let bytesPerPixel: Int
+    let width: Int
+    let height: Int
     var whole: Box { (0, width - 1, 0, height - 1) }
 
     /// `area` is in the coordinates of the view. Without it, the picture shows all of the view.
@@ -61,13 +63,39 @@ struct Shot {
             draw(bitmap)
             return bitmap.bitmapData!
         }
+        (width, height) = (bitmap.pixelsWide, bitmap.pixelsHigh)
+        (bytesPerRow, bytesPerPixel) = (bitmap.bytesPerRow, bitmap.bitsPerPixel / 8)
     }
 
     // MARK: Colors
 
     func color(_ x: Int, _ y: Int) -> Color {
-        let pixel = pixels + y * bitmap.bytesPerRow + x * bitmap.bitsPerPixel / 8
+        let pixel = pixels + y * bytesPerRow + x * bytesPerPixel
         return Color(Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+    }
+
+    /// Goes over the pixels of a box, row by row, and hands over neighbors of the same color as one. A picture of text
+    /// has millions of pixels and few of these runs.
+    func forEachRun(in box: Box, _ body: (_ color: Color, _ length: Int) -> Void) {
+        for y in box.minY...max(box.minY, box.maxY) {
+            var start = box.minX
+            let end = max(box.minX, box.maxX)
+            while start <= end {
+                let next = endOfRun(from: start, to: end, y)
+                body(color(start, y), next - start)
+                start = next
+            }
+        }
+    }
+
+    /// The first pixel behind `x` that has not the same bytes.
+    private func endOfRun(from x: Int, to end: Int, _ y: Int) -> Int {
+        let row = pixels + y * bytesPerRow
+        var next = x + 1
+        while next <= end, memcmp(row + x * bytesPerPixel, row + next * bytesPerPixel, bytesPerPixel) == 0 {
+            next += 1
+        }
+        return next
     }
 
     static func differ(_ a: Color, _ b: Color, by limit: Int = 24) -> Bool {
@@ -100,28 +128,39 @@ struct Shot {
 
     /// The smallest box around everything in `area` that stands out from `ground`.
     func ink(in area: Box, on ground: Color, by limit: Int = 60) -> Box? {
-        bounds(in: area) { Self.differ(color($0, $1), ground, by: limit) }
-    }
-
-    func box(differingFrom other: Shot) -> Box? {
-        bounds(in: whole) { Self.differ(color($0, $1), other.color($0, $1)) }
-    }
-
-    private func bounds(in area: Box, where isPart: (Int, Int) -> Bool) -> Box? {
         var box: Box?
         for y in area.minY...max(area.minY, area.maxY) {
-            for x in area.minX...max(area.minX, area.maxX) where isPart(x, y) {
-                let old = box ?? (x, x, y, y)
-                box = (min(old.minX, x), max(old.maxX, x), min(old.minY, y), max(old.maxY, y))
+            var x = area.minX
+            forEachRun(in: (area.minX, area.maxX, y, y)) { color, length in
+                if Self.differ(color, ground, by: limit) {
+                    add((x, x + length - 1, y, y), to: &box)
+                }
+                x += length
             }
         }
         return box
     }
 
+    func box(differingFrom other: Shot) -> Box? {
+        var box: Box?
+        for y in rows(differingFrom: other) {
+            let isPart = { Self.differ(color($0, y), other.color($0, y)) }
+            if let first = (0..<width).first(where: isPart), let last = (0..<width).last(where: isPart) {
+                add((first, last, y, y), to: &box)
+            }
+        }
+        return box
+    }
+
+    private func add(_ part: Box, to box: inout Box?) {
+        let old = box ?? part
+        box = (min(old.minX, part.minX), max(old.maxX, part.maxX), min(old.minY, part.minY), max(old.maxY, part.maxY))
+    }
+
     func rows(differingFrom other: Shot) -> [Int] {
         (0..<height).filter {
-            let start = $0 * bitmap.bytesPerRow
-            return memcmp(pixels + start, other.pixels + start, bitmap.bytesPerRow) != 0
+            let start = $0 * bytesPerRow
+            return memcmp(pixels + start, other.pixels + start, bytesPerRow) != 0
         }
     }
 

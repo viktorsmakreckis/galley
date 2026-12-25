@@ -1341,6 +1341,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         metadata: DocumentMetadata,
         stabilize: Bool
     ) {
+        find.documentWillUnload()
         exchangeText(text, metadata: metadata, stabilize: stabilize, selection: NSRange(location: 0, length: 0))
         let storage = textView.galleyTextStorage
         editorUndoManager.removeAllActions()
