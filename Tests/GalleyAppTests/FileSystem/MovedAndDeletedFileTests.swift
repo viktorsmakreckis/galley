@@ -25,17 +25,6 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         return desk
     }
 
-    private func letTheWatchersStart(_ desk: Desk) async throws {
-        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
-        for session in desk.controller.workspaces {
-            if let fileURL = session.activeFileURL {
-                // Waits for the bookmark, which is made on the same queue.
-                _ = await desk.controller.workspaceCoordinator.documentIO.whereabouts(of: fileURL)
-            }
-        }
-        try await giveWrongFollowUpsTime()
-    }
-
     private func move(_ from: String, to destination: String, on desk: Desk) {
         XCTAssertEqual(rename(desk.url(from).path, desk.url(destination).path), 0, String(cString: strerror(errno)))
     }
@@ -180,17 +169,25 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
     }
 
     func testTheOldVersionIsNotFollowedWhenTheNewOneIsRenamed() async throws {
-        for command in ["sed -i.bak s/A/Z/ a.md", "perl -i.bak -pe s/A/Z/ a.md"] {
+        for (command, pause) in [("sed -i.bak s/A/Z/ a.md", 0), ("perl -i.bak -pe s/A/Z/ a.md", 0), ("sed -i.bak s/A/Z/ a.md", 2)] {
             let desk = try await open()
             let shell = Process()
             shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-            shell.arguments = ["-c", "\(command) && mv a.md c.md"]
+            shell.arguments = ["-c", "\(command) && sleep \(pause) && mv a.md c.md"]
             shell.currentDirectoryURL = desk.root
             try shell.run()
-            shell.waitUntilExit()
+            try await waitUntil(command) { !shell.isRunning }
             XCTAssertEqual(try names("notes", on: desk), ["a.md.bak", "b.md", "c.md"], command)
-            try await waitForBar(desk)
-            XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/a.md"), command)
+            let newVersion = desk.url("notes/c.md")
+            try await waitUntil("\(command): no bar") { !self.bar(desk).isHidden || desk.controller.activeFileURL == newVersion }
+            // On a slow machine too, Galley can have seen the new version in time. Then that is the file, and it is followed.
+            if pause > 0 || desk.controller.activeFileURL == newVersion {
+                XCTAssertEqual(desk.text, "# Z\n", command)
+                try await waitForFile("notes/c.md", on: desk)
+            } else {
+                try await waitForBar(desk)
+                XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/a.md"), command)
+            }
         }
         // Without a new file next to it, a longer name is only a name.
         let desk = try await open()

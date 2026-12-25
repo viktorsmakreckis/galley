@@ -15,6 +15,10 @@ final class WorkspacePerfTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    private static var corpusURL: URL {
+        repoRootURL.appendingPathComponent(".build/test-corpus/markdown/hostile_50k.md")
+    }
+
     private func makeTempDirectory(prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -32,11 +36,7 @@ final class WorkspacePerfTests: XCTestCase {
         )
 
         TestApplication.start()
-        let corpusURL = Self.repoRootURL
-            .appendingPathComponent(".build")
-            .appendingPathComponent("test-corpus")
-            .appendingPathComponent("markdown")
-            .appendingPathComponent("hostile_50k.md")
+        let corpusURL = Self.corpusURL
         guard FileManager.default.fileExists(atPath: corpusURL.path) else {
             XCTFail("Missing \(corpusURL.path); run python3 scripts/generate-corpus.py")
             return
@@ -49,6 +49,7 @@ final class WorkspacePerfTests: XCTestCase {
             initialMode: .technicalIDE,
             autoWatchFiles: true,
             sessionStore: sessionStore,
+            recoveryStore: RecoveryStore(folderURL: sessionDir.appendingPathComponent("recovery")),
             warmCapacity: WarmWorkspaceCache.defaultWarmCapacity
         )
         controller.window?.orderBack(nil)
@@ -406,7 +407,8 @@ final class WorkspacePerfTests: XCTestCase {
         try Data("# Home\n".utf8).write(to: folder.appendingPathComponent("README.md"))
         let controller = MainWindowController(
             autoWatchFiles: true,
-            sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json"))
+            sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
+            recoveryStore: RecoveryStore(folderURL: base.appendingPathComponent("recovery"))
         )
         defer {
             controller.shutdownWorkspaces()
@@ -491,6 +493,83 @@ final class WorkspacePerfTests: XCTestCase {
         XCTAssertLessThanOrEqual(final.openFileDescriptorCount, baseline.openFileDescriptorCount)
         if isBenchmark {
             XCTAssertLessThanOrEqual(driftMiB, 15.0)
+        }
+    }
+    /// Recovery takes the text after every 20th key here, so the key after that copies the buffer the writer holds.
+    func testHostile50kTypingWithRecoveryPerformance() throws {
+        try XCTSkipUnless(
+            EditorBenchRunner.isBenchmarkModeEnabled,
+            "Set GALLEY_BENCH=1 to run Release Workspace performance benchmarks"
+        )
+        TestApplication.start()
+        for keepsCopies in [false, true] {
+            let base = try makeTempDirectory(prefix: "galley-recovery-perf")
+            let fileURL = base.appendingPathComponent("hostile_50k.md")
+            try FileManager.default.copyItem(at: Self.corpusURL, to: fileURL)
+            let recoveryURL = base.appendingPathComponent("recovery")
+            let controller = MainWindowController(
+                contentRect: MainWindowController.defaultWindowRect,
+                initialMode: .monospaceWriter,
+                autoWatchFiles: false,
+                sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
+                recoveryStore: keepsCopies ? RecoveryStore(folderURL: recoveryURL) : nil
+            )
+            defer {
+                controller.shutdownWorkspaces()
+                controller.close()
+            }
+            let window = try XCTUnwrap(controller.window)
+            window.orderBack(nil)
+            _ = try controller.openStandaloneFile(at: fileURL)
+            let editor = controller.editorController
+            let line = try XCTUnwrap(DocumentLineIndex(oneBased: 25_000))
+            let lineRange = try XCTUnwrap(editor.documentState.engine.bridge.lineUTF16Range(for: line))
+            editor.setSelection(NSRange(location: lineRange.lowerBound.rawValue + 6, length: 0))
+            editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
+
+            func time(_ work: () -> Void) -> Double {
+                let start = ContinuousClock.now
+                work()
+                return EditorBenchRunner.milliseconds(from: start.duration(to: ContinuousClock.now))
+            }
+            let recovery = controller.workspaceCoordinator.recovery
+            var samples: [String: [Double]] = [:]
+            for key in 0..<1_020 {
+                let isWarmup = key < 20
+                if key.isMultiple(of: 20) {
+                    let taking = time {
+                        recovery?.updateSoon()
+                        RunLoop.main.run(until: Date())
+                    }
+                    samples[isWarmup ? "warmup" : "taking_the_text", default: []].append(taking)
+                }
+                let typing = time {
+                    editor.textView.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+                    editor.layoutVisibleViewport()
+                    window.displayIfNeeded()
+                    CATransaction.flush()
+                }
+                let name = key.isMultiple(of: 20) ? "key_after_that" : "other_keys"
+                samples[isWarmup ? "warmup" : name, default: []].append(typing)
+            }
+            recovery?.writer.waitUntilDone()
+            let copies = (try? FileManager.default.contentsOfDirectory(atPath: recoveryURL.path)) ?? []
+            XCTAssertEqual(copies.count, keepsCopies ? 1 : 0)
+
+            for name in ["taking_the_text", "key_after_that", "other_keys"] {
+                let summary = EditorBenchRunner.summarize(
+                    name: "Workspace.hostile_50k.recovery_\(keepsCopies ? "on" : "off").\(name)",
+                    warmupCount: 20,
+                    samplesMilliseconds: samples[name] ?? [],
+                    errorCount: 0,
+                    workItemCount: samples[name]?.count ?? 0,
+                    checksum: UInt64(editor.textView.galleyTextStorage.length)
+                )
+                print(summary.formattedSummary)
+                if EditorBenchRunner.enforcesLatencyGates {
+                    XCTAssertLessThanOrEqual(summary.p99Milliseconds, 16.0, name)
+                }
+            }
         }
     }
 }

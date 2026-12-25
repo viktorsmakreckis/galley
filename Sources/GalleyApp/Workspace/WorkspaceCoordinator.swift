@@ -107,6 +107,8 @@ public final class WorkspaceSession {
     public internal(set) var cursorCoordinates: CursorCoordinates
     public internal(set) var activeSymbolIndex: Int?
     public internal(set) var scratchDirty: Bool
+    /// A note from before a crash. It is unsaved without any undo step that says so.
+    var isRecoveredNote = false
     public internal(set) var untitledOriginFolder: URL?
     /// Where the reader was in the files that were open here before. A relaunch forgets all but the open one.
     fileprivate var placesByFile: [CanonicalFilePath: DocumentPlace] = [:]
@@ -260,6 +262,15 @@ public final class WorkspaceSession {
         (warmStack?.unfinishedSaves ?? 0) > 0
     }
 
+    /// Whether a new version of the file has to wait before it comes on the page. A running save to that file catches up
+    /// when it ends. So does Save As, which is about the text on screen.
+    fileprivate var isPageHeld: Bool {
+        guard let warmStack, let activeFileURL else {
+            return false
+        }
+        return warmStack.nextFile != nil || warmStack.filesBeingSaved.contains(activeFileURL)
+    }
+
     /// Whether closing the document or replacing it now could lose something.
     var hasUnfinishedWork: Bool {
         isDirty || isBeingSaved
@@ -357,12 +368,16 @@ public final class WorkspaceCoordinator {
         didSet { sessionDidChange() }
     }
     private var isSessionWriteScheduled = false
+    /// The one that was on screen when the session file was written.
+    private var workspaceToOpen: WorkspaceID?
     public private(set) var lastSwitchMetrics: WorkspaceSwitchMetrics?
     internal private(set) var lastRehydrationTimings = RehydrationPhaseTimings()
 
     public let warmCache: WarmWorkspaceCache
     public let sessionStore: SessionStore
     private let sessionWriter: SessionWriter
+    /// `nil` in a run that keeps no unsaved text, such as a probe.
+    private(set) var recovery: RecoveryKeeper?
     public let documentIO: CoordinatedDocumentIO
     public let signposts: GalleySignposts
     public let autoWatchFiles: Bool
@@ -386,6 +401,7 @@ public final class WorkspaceCoordinator {
     public init(
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
         sessionStore: SessionStore = SessionStore(),
+        recoveryStore: RecoveryStore? = nil,
         documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
         signposts: GalleySignposts = .shared,
         autoWatchFiles: Bool = true
@@ -396,6 +412,8 @@ public final class WorkspaceCoordinator {
         self.documentIO = documentIO
         self.signposts = signposts
         self.autoWatchFiles = autoWatchFiles
+        recovery = recoveryStore.map { RecoveryKeeper(store: $0, coordinator: self) }
+        warmCache.shellPool.recovery = recovery
     }
 
     deinit {
@@ -1201,6 +1219,7 @@ public final class WorkspaceCoordinator {
 
     /// Writes the session file soon, and once for all that changes in the same event.
     func sessionDidChange() {
+        recovery?.updateSoon()
         guard keepsSession, !isSessionWriteScheduled else {
             return
         }
@@ -1228,16 +1247,23 @@ public final class WorkspaceCoordinator {
         stageFrame: NSRect,
         mountAndLayout: WorkspaceMount
     ) throws -> SessionRestoreOutcome {
+        let loadResult = listSession()
+        try openWhatWasOpen(stageFrame: stageFrame, mountAndLayout: mountAndLayout)
+        return SessionRestoreOutcome(
+            source: loadResult.source,
+            restoredWorkspaceIDs: workspaces.map(\.id),
+            activeWorkspaceId: activeWorkspaceId,
+            diagnostics: loadResult.diagnostics
+        )
+    }
+
+    /// Lists the Workspaces of the session file and opens none.
+    @discardableResult
+    func listSession() -> SessionLoadResult {
         let loadResult = sessionStore.load()
         let snapshot = loadResult.snapshot
-
         guard !snapshot.workspaces.isEmpty else {
-            return SessionRestoreOutcome(
-                source: loadResult.source,
-                restoredWorkspaceIDs: [],
-                activeWorkspaceId: nil,
-                diagnostics: loadResult.diagnostics
-            )
+            return loadResult
         }
 
         shutdownWorkspacesOnly()
@@ -1263,27 +1289,16 @@ public final class WorkspaceCoordinator {
             workspaces.append(session)
         }
 
-        let desiredActiveId: WorkspaceID
-        if let savedActiveId = snapshot.activeWorkspaceId,
-           workspaces.contains(where: { $0.id == savedActiveId })
-        {
-            desiredActiveId = savedActiveId
-        } else {
-            desiredActiveId = workspaces[0].id
+        workspaceToOpen = snapshot.activeWorkspaceId.flatMap(workspace(for:))?.id ?? workspaces[0].id
+        return loadResult
+    }
+
+    /// Unsaved text from before a crash comes first, and is all loaded, so that a quit asks about it.
+    func openWhatWasOpen(stageFrame: NSRect, mountAndLayout: WorkspaceMount) throws {
+        let recovered = openRecoveredText(stageFrame: stageFrame)
+        if let id = recovered?.id ?? workspaceToOpen, workspace(for: id) != nil {
+            _ = try selectWorkspace(id: id, stageFrame: stageFrame, mountAndLayout: mountAndLayout)
         }
-
-        _ = try selectWorkspace(
-            id: desiredActiveId,
-            stageFrame: stageFrame,
-            mountAndLayout: mountAndLayout
-        )
-
-        return SessionRestoreOutcome(
-            source: loadResult.source,
-            restoredWorkspaceIDs: workspaces.map(\.id),
-            activeWorkspaceId: activeWorkspaceId,
-            diagnostics: loadResult.diagnostics
-        )
     }
 
     public func waitForPendingWatcherStartups() {
@@ -1339,7 +1354,7 @@ public final class WorkspaceCoordinator {
         activeWorkspaceId = nil
     }
 
-    private func acquireStackForNewWorkspace(
+    func acquireStackForNewWorkspace(
         chromeMode: EditorChromeMode,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack?
@@ -1594,8 +1609,8 @@ public final class WorkspaceCoordinator {
                 session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
             }
 
-        case .documentReloaded where session.editorInMemory?.isFileMissing == true:
-            // `catchUp` compares the whole text.
+        case .documentReloaded where session.editorInMemory?.isFileMissing == true || session.isPageHeld:
+            // `catchUp` compares the whole text, and runs again when a save ends.
             break
 
         case .documentReloaded(_, .conflictDetected, _) where !session.isDirty:
@@ -1629,7 +1644,7 @@ public final class WorkspaceCoordinator {
         }
     }
 
-    private func catchUp(_ session: WorkspaceSession) {
+    func catchUp(_ session: WorkspaceSession) {
         switch session.residency {
         case .warm(let stack):
             guard let fileURL = session.activeFileURL else {
@@ -1646,13 +1661,8 @@ public final class WorkspaceCoordinator {
                     catchUp(session)
                     return
                 }
-                // A running save catches up when it ends.
-                if let snapshot, stack.fileBeingSaved == nil {
-                    if stack.editorController.isFileMissing {
-                        stack.editorController.fileCameBack(with: snapshot)
-                    } else {
-                        stack.editorController.showVersionOnDisk(snapshot)
-                    }
+                if let snapshot, !session.isPageHeld {
+                    stack.editorController.showVersionOnDisk(snapshot)
                 }
             }
         case .dehydrated(var state):

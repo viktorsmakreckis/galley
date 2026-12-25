@@ -12,8 +12,15 @@ public final class WarmWorkspaceStack {
     /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
     /// file in it and quitting wait.
     var unfinishedSaves = 0
-    var lastSave: Task<Void, Never>?
-    var fileBeingSaved: URL?
+    /// The last save to each file. One that is stuck holds up no save to another place.
+    var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
+    /// The oldest comes first.
+    var filesBeingSaved: [URL] = []
+    /// What the last Save As gives the document, until that has ended.
+    var nextFile: CanonicalFilePath? {
+        didSet { editorController.nextFile = nextFile }
+    }
+    var saveAsCount = 0
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
     /// before one of these may replace it.
     var writtenVersions: [CanonicalFilePath: Data] = [:]
@@ -89,6 +96,8 @@ public final class EmptyEditorShellPool {
     }
 
     private var pooledShells: [PooledShell] = []
+    /// Hears of every edit in every editor from here.
+    weak var recovery: RecoveryKeeper?
 
     public private(set) var allocations: Int = 0
     public private(set) var recycles: Int = 0
@@ -129,6 +138,15 @@ public final class EmptyEditorShellPool {
             documentIO: documentIO,
             autoWatchOpenedFiles: false
         )
+        if let recovery {
+            editorController.onUnsavedTextChange = { [weak recovery] isSaved in
+                if isSaved {
+                    recovery?.updateSoon()
+                } else {
+                    recovery?.textDidChange()
+                }
+            }
+        }
         let gutterView = LineNumberGutterView(frame: .zero, editorController: editorController)
         allocations += 1
         return (editorController, gutterView, false)

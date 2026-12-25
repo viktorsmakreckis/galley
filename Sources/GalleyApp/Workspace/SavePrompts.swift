@@ -139,11 +139,18 @@ enum SavePrompts {
         return (panel, nameCompletion)
     }
 
-    /// Returns what closes the sheet, or `nil` when there is no room for one.
+    enum SlowSaveChoice: String {
+        case stopWaiting = "Stop Waiting"
+        case saveCopy = "Save a Copy…"
+        case quitAnyway = "Quit Anyway"
+    }
+
+    /// Returns what closes the sheet without an answer, or `nil` when there is no room for one.
     static func showSlowSaveSheet(
         in controller: MainWindowController,
         fileName: String,
-        stopWaiting: @escaping () -> Void
+        offersQuit: Bool,
+        completion: @escaping (SlowSaveChoice) -> Void
     ) -> (() -> Void)? {
         guard let window = windowReadyForSheet(of: controller) else {
             return nil
@@ -152,11 +159,16 @@ enum SavePrompts {
         alert.messageText = "“\(fileName)” is still being saved."
         alert.informativeText = "Galley waits for this before it closes anything. "
             + "If you stop waiting, everything stays open and the save goes on."
-        alert.addButton(withTitle: "Stop Waiting")
+        if offersQuit {
+            alert.informativeText += " If you quit anyway, unsaved text comes back at the next start."
+        }
+        let choices: [SlowSaveChoice] = [.stopWaiting, .saveCopy] + (offersQuit ? [.quitAnyway] : [])
+        choices.forEach { alert.addButton(withTitle: $0.rawValue) }
         alert.beginSheetModal(for: window) { response in
             alert.window.orderOut(nil)
-            if response == .alertFirstButtonReturn {
-                stopWaiting()
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            if choices.indices.contains(index) {
+                completion(choices[index])
             }
         }
         return { window.endSheet(alert.window, returnCode: .abort) }

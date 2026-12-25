@@ -60,19 +60,36 @@ final class SaveTargetTests: FileLifecycleTestCase {
 
     func testACopyThatWaitedDoesNotReplaceALaterFile() async throws {
         let desk = try makeDesk(notes)
+        let stuck = makeSlow(desk.url("q.md"))
+        makeNote("old", savedTo: "q.md", on: desk)
+        try await waitUntil { stuck.isHoldingASave }
+        saveCopy(desk, to: "q.md")
+        try Data("later".utf8).write(to: desk.url("q.md"))
+        stuck.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("q.md"), "later")
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "q.md", reason: .nameTakenMeanwhile)])
+        XCTAssertEqual(desk.openFiles, ["untitled"])
+        XCTAssertEqual(desk.text, "old")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
+    func testALaterNoteDoesNotReplaceACopyMadeWhileASaveIsStuck() async throws {
+        let desk = try makeDesk(notes)
         let stuck = makeSlow(desk.url("x.md"))
         makeNote("old", savedTo: "x.md", on: desk)
         try await waitUntil { stuck.isHoldingASave }
         saveCopy(desk, to: "q.md")
         makeNote("later", savedTo: "q.md", on: desk)
-        try await waitUntil { !desk.controller.activeWorkspace!.hasUnfinishedWork }
-        desk.press("w")
+        try await waitUntil { !desk.errors.isEmpty }
         stuck.letGo()
         try await waitForSaves(desk)
-        XCTAssertEqual(try desk.contents("q.md"), "later")
+        XCTAssertEqual(try desk.contents("q.md"), "old")
         XCTAssertEqual(try desk.contents("x.md"), "old")
-        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "q.md", reason: .nameTakenMeanwhile)])
-        XCTAssertEqual(desk.openFiles, ["x.md"])
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "q.md", reason: .openInAnotherWorkspace)])
+        XCTAssertEqual(desk.openFiles, ["q.md", "untitled"])
+        XCTAssertEqual(desk.text, "later")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
     }
 
     func testADocumentMayReplaceWhatItsOwnEarlierSavesWrote() async throws {

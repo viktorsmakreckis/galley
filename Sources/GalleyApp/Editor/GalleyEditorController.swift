@@ -119,10 +119,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     public private(set) var syncPhase: EditorSyncPhase = .idle
     public private(set) var currentFileURL: URL?
-    public private(set) var bufferSyncState: BufferSyncState?
+    public private(set) var bufferSyncState: BufferSyncState? {
+        didSet { onUnsavedTextChange?(isDirty == false) }
+    }
     public private(set) var conflictBannerState: ConflictBannerState = .hidden
     /// The file was deleted, or moved to where Galley doesn't follow it. The text on screen can be the last copy.
-    public private(set) var isFileMissing = false
+    public private(set) var isFileMissing = false {
+        didSet { onUnsavedTextChange?(isDirty == false) }
+    }
     /// `nil` for text that has no file.
     var isDirty: Bool? {
         isFileMissing ? true : bufferSyncState?.isDirty
@@ -135,6 +139,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public var onSaveRequested: (() -> Void)?
     public var onReloadError: ((Error) -> Void)?
     var onCloseRequested: (() -> Void)?
+    var onOpenThemAgain: (() -> Void)?
 
     internal struct AppearanceRefreshTimings: Sendable {
         var applyThemeMs: Double = 0
@@ -155,9 +160,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private var undoCleanTracker = UndoCleanTracker()
     /// The text NSTextView just put back or took out for Undo or Redo.
     private var restoredTyping: NSRange?
-    private(set) var editRevision: UInt64 = 0
+    private(set) var editRevision: UInt64 = 0 {
+        didSet { onUnsavedTextChange?(false) }
+    }
+    /// The recovery folder follows the text with this. Unlike the other callbacks it stays when the editor leaves the
+    /// screen. `isSaved` says that the file has the text by now.
+    var onUnsavedTextChange: ((_ isSaved: Bool) -> Void)?
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
+    private var saveCount = 0
+    /// What a Save As that is on its way gives the document.
+    var nextFile: CanonicalFilePath?
+    /// The number of the save that gave the document its file.
+    private var lastSaveAs = 0
     /// Goes up when the user asks for a reload, and when they decide against it while the disk is still answering.
     private var reloadRequest: UInt64 = 0
     /// The last reload nobody asked for, and the `editRevision` it left.
@@ -250,6 +265,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         scroll.fileDeletedBannerView.onClose = { [weak self] in
             self?.onCloseRequested?()
+        }
+        scroll.recoveryBannerView.onAction = { [weak self] action in
+            self?.handleRecoveryAction(action)
         }
         scroll.shouldAllowTextMutatingCommand = { [weak self] in
             guard let self else {
@@ -399,6 +417,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         bufferSyncState = nil
         dismissConflictDiffSheet()
         hideBanners()
+        showRecoveryNotice(nil)
         undoCleanTracker.resetToClean()
         find.reset()
 
@@ -528,7 +547,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Writes the text to `newURL` and makes that the document's file, or to the file it has. The undo
     /// history stays, and the file the document had before isn't touched. When the editor loads
-    /// something else during the write, it stays with that. While the conflict banner is up, only a save
+    /// something else during the write, it stays with that. Of two saves under new names, the one that was
+    /// asked for last decides, whichever ends first. While the conflict banner is up, only a save
     /// under another name goes through.
     ///
     /// `replaceable` is what was there when the user asked for the save, if that wasn't just now.
@@ -550,6 +570,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
         let isOwnFile = isCurrentFile(fileURL)
+        saveCount += 1
+        let number = saveCount
+        // A save that takes long can end when the document has another file.
+        func isStillOpen() -> Bool {
+            documentLoadGeneration == capturedLoadGeneration && currentFileURL == capturedFileURL
+        }
 
         let result: AtomicWriteResult
         let savedMetadata: DocumentMetadata
@@ -560,8 +586,15 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 to: fileURL,
                 replacing: replaceable ?? replaceableFile(at: fileURL)
             )
-        } catch CoordinatedDocumentIOError.atomicWriteError(.targetChanged) where isOwnFile {
+        } catch let error as CoordinatedDocumentIOError {
+            guard case .atomicWriteError(.targetChanged) = error, isOwnFile, isStillOpen() else {
+                throw error
+            }
             let newerVersion = try await documentIO.load(url: fileURL)
+            // Save As is about the text on screen, so no version of the old file takes its place.
+            guard isStillOpen(), nextFile == nil || nextFile == CanonicalFilePath(url: fileURL) else {
+                throw error
+            }
             showVersionOnDisk(newerVersion)
             try checkThatVersionIsChosen(for: fileURL)
             return AtomicWriteResult(
@@ -571,8 +604,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             )
         }
 
-        guard documentLoadGeneration == capturedLoadGeneration, currentFileURL == capturedFileURL else {
+        let isLatest = newURL == nil
+            ? isStillOpen()
+            : documentLoadGeneration == capturedLoadGeneration && number > lastSaveAs
+        guard isLatest else {
             return result
+        }
+        if newURL != nil {
+            lastSaveAs = number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
         if documentState.metadata == metadataToSave {
@@ -644,6 +683,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Shows `snapshot` unless it is known already. With unsaved edits the conflict banner comes up.
     func showVersionOnDisk(_ snapshot: DocumentSnapshot) {
+        guard !isFileMissing else {
+            fileCameBack(with: snapshot)
+            return
+        }
         let identity = snapshot.identity
         guard bufferSyncState?.knownDiskSHA256 != identity.sha256 else {
             return
@@ -686,7 +729,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             bufferSyncState = .dirty(baseInode: baseInode, baseSHA256: Data())
         }
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        if conflictBannerState.isVisible {
+            setConflictBannerState(.hidden)
+        }
         setFileMissing(true)
         onSyncStateChange?(bufferSyncState)
     }
@@ -699,13 +744,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onSyncStateChange?(bufferSyncState)
     }
 
-    func fileCameBack(with snapshot: DocumentSnapshot) {
+    private func fileCameBack(with snapshot: DocumentSnapshot) {
         fileCameBack()
         if bufferSyncState?.isDirty == true, wouldSave(snapshot.identity.sha256), let fileURL = currentFileURL {
             let cleanState: BufferSyncState = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
             documentIO.registerBuffer(url: fileURL, state: cleanState)
             bufferSyncState = cleanState
             undoCleanTracker.resetToClean()
+            showRecoveryNotice(nil)
             updateWindowDirtyAppearance()
             onSyncStateChange?(cleanState)
         }
@@ -724,7 +770,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         isFileMissing = isMissing
         let banner = editorScrollView.fileDeletedBannerView
-        let showBanner = { banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil }
+        let showBanner = {
+            banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil
+            // “Discard” has nothing to go back to now. When the file is the same one again, the question is too.
+            self.editorScrollView.recoveryBannerView.isHidden = isMissing || self.recoveryNotice == nil
+        }
         // Without a text view, another workspace has the memory of this one, and there is no text to keep in place.
         if scrollView.documentView == nil {
             showBanner()
@@ -1281,16 +1331,21 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onSyncStateChange?(state)
     }
 
+    /// Whoever calls this knows how the text stands to its file, so the bar about text from before a crash is done too.
     private func setConflictBannerState(_ newState: ConflictBannerState) {
         let wasVisible = conflictBannerState.isVisible
         conflictBannerState = newState
         let banner = editorScrollView.conflictBannerView
-        guard wasVisible != newState.isVisible else {
+        let endsRecovery = recoveryNotice == .unsavedText
+        guard wasVisible != newState.isVisible || endsRecovery else {
             banner.apply(state: newState)
             return
         }
         keepingTextInPlace {
             banner.apply(state: newState)
+            if endsRecovery {
+                showRecoveryNotice(nil)
+            }
         }
         if newState.isVisible {
             banner.layoutSubtreeIfNeeded()
@@ -1314,6 +1369,99 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             keepMyEdits()
         case .viewDiff:
             presentConflictDiffSheet()
+        }
+    }
+
+    // MARK: - Recovery
+
+    var recoveryNotice: RecoveryNotice? {
+        editorScrollView.recoveryBannerView.notice
+    }
+
+    func showRecoveryNotice(_ notice: RecoveryNotice?) {
+        guard notice != recoveryNotice else {
+            return
+        }
+        keepingTextInPlace {
+            editorScrollView.recoveryBannerView.apply(notice)
+        }
+    }
+
+    /// Shows text that was never saved. Its file isn't read here, because the disk can be what ended Galley.
+    /// `compareRecoveredText` catches up on that.
+    func loadRecovered(_ copy: RecoveryCopy, asNote isNote: Bool) {
+        loadDocument(text: copy.text, metadata: copy.metadata)
+        if let fileURL = Self.fileURL(of: copy), !isNote {
+            let state = Self.stateOfRecovered(copy)
+            _ = watcherBox.setTrackedURL(fileURL)
+            documentIO.registerBuffer(url: fileURL, state: state)
+            currentFileURL = fileURL
+            bufferSyncState = state
+            undoCleanTracker.invalidateCleanPoint()
+            updateWindowDirtyAppearance()
+            onSyncStateChange?(state)
+        }
+        showRecoveryNotice(.unsavedText)
+    }
+
+    /// Whether the text still stands to its file the way it did when it was recovered.
+    func holdsRecovered(_ copy: RecoveryCopy) -> Bool {
+        !isFileMissing && currentFileURL == Self.fileURL(of: copy) && bufferSyncState == Self.stateOfRecovered(copy)
+    }
+
+    private static func fileURL(of copy: RecoveryCopy) -> URL? {
+        copy.filePath.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL }
+    }
+
+    private static func stateOfRecovered(_ copy: RecoveryCopy) -> BufferSyncState {
+        // Without a base, whatever is on the disk is news.
+        .dirty(baseInode: 0, baseSHA256: copy.baseSHA256 ?? Data())
+    }
+
+    /// `snapshot` is what the disk has. That can be the recovered text itself, when its save got through after all.
+    func compareRecoveredText(with snapshot: DocumentSnapshot) {
+        let mine = documentState.metadata
+        let isSame = documentState.engine.buffer == UTF8GapBuffer(snapshot.text)
+            && mine.encoding == snapshot.metadata.encoding
+            && mine.hasUTF8BOM == snapshot.metadata.hasUTF8BOM
+            && mine.lineEndingProfile == snapshot.metadata.lineEndingProfile
+        guard isSame else {
+            showVersionOnDisk(snapshot)
+            return
+        }
+        let state: BufferSyncState = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
+        documentIO.registerBuffer(
+            url: snapshot.url,
+            state: state,
+            contents: DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
+        )
+        documentState.metadata = snapshot.metadata
+        bufferSyncState = state
+        undoCleanTracker.resetToClean()
+        setConflictBannerState(.hidden)
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(state)
+    }
+
+    private func handleRecoveryAction(_ action: RecoveryBannerAction) {
+        switch action {
+        case .keep:
+            showRecoveryNotice(nil)
+        case .discard where currentFileURL != nil:
+            handleBannerAction(.reloadFromDisk)
+        case .discard:
+            _ = textView.commitMarkedText()
+            perform(
+                UndoableEdit(
+                    range: NSRange(location: 0, length: textView.galleyTextStorage.length),
+                    text: "",
+                    selection: (before: textView.selectedRange(), after: NSRange()),
+                    actionName: "Discard"
+                )
+            )
+            showRecoveryNotice(nil)
+        case .openThemAgain:
+            onOpenThemAgain?()
         }
     }
 
