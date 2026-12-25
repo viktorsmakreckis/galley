@@ -70,8 +70,11 @@ public struct ConcealmentPlan: Sendable, Equatable {
         self.strippedProse = strippedProse
     }
 
+    /// Without `references`, the plan collects the definitions itself when the text on screen needs them. That reads
+    /// the whole document.
     public static func build(
         engine: DualGrammarEngine,
+        references: LinkReferenceDefinitionIndex? = nil,
         viewport: UTF8ByteRange? = nil,
         selection: UTF16Range? = nil,
         openTableRow: OpenTableRow = .atCaret,
@@ -103,6 +106,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
 
         var builder = PlanBuilder(
             engine: engine,
+            references: references,
             mapper: mapper,
             selection: selection,
             openTableRow: openTableRow,
@@ -113,6 +117,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
 
     public static func build(
         engine: DualGrammarEngine,
+        references: LinkReferenceDefinitionIndex? = nil,
         lineRange: ClosedRange<DocumentLineIndex>,
         selection: UTF16Range? = nil,
         openTableRow: OpenTableRow = .atCaret,
@@ -121,6 +126,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
         let viewport = Self.resolveViewportRange(engine: engine, lineRange: lineRange)
         return build(
             engine: engine,
+            references: references,
             viewport: viewport,
             selection: selection,
             openTableRow: openTableRow,
@@ -206,6 +212,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
 
     internal static func buildMeasured(
         engine: DualGrammarEngine,
+        references: LinkReferenceDefinitionIndex? = nil,
         lineRange: ClosedRange<DocumentLineIndex>,
         selection: UTF16Range? = nil,
         chromeMode: EditorChromeMode
@@ -221,6 +228,7 @@ public struct ConcealmentPlan: Sendable, Equatable {
         }
         var builder = PlanBuilder(
             engine: engine,
+            references: references,
             mapper: mapper,
             selection: selection,
             chromeMode: chromeMode
@@ -478,6 +486,7 @@ private struct PlanBuilder {
     private static let blockquoteDisplayTexts = [">", "> >", "> > >", "> > > >"]
 
     private let engine: DualGrammarEngine
+    private var references: LinkReferenceDefinitionIndex?
     private let mapper: ViewportUTF16Mapper
     private let selection: UTF16Range?
     private let openTableRow: OpenTableRow
@@ -501,12 +510,14 @@ private struct PlanBuilder {
 
     init(
         engine: DualGrammarEngine,
+        references: LinkReferenceDefinitionIndex?,
         mapper: ViewportUTF16Mapper,
         selection: UTF16Range?,
         openTableRow: OpenTableRow = .atCaret,
         chromeMode: EditorChromeMode
     ) {
         self.engine = engine
+        self.references = references
         self.mapper = mapper
         self.selection = selection
         self.openTableRow = openTableRow
@@ -2269,22 +2280,26 @@ private struct PlanBuilder {
             )
             return
         }
-        if symbol == inlineSymbols.inlineLink
-            || symbol == inlineSymbols.fullReferenceLink
-            || symbol == inlineSymbols.collapsedReferenceLink
-        {
+        if symbol == inlineSymbols.inlineLink {
             handleLinkNode(node, allowedRanges: allowedRanges)
+            return
+        }
+        if symbol == inlineSymbols.fullReferenceLink
+            || symbol == inlineSymbols.collapsedReferenceLink
+            || symbol == inlineSymbols.shortcutLink
+        {
+            // Without a definition it is text in brackets, such as `matrix[i][j]`.
+            if isDefined(node, allowedRanges: allowedRanges) {
+                handleLinkNode(node, allowedRanges: allowedRanges)
+            } else {
+                visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
+            }
             return
         }
         if symbol == inlineSymbols.image {
             handleImageNode(node, allowedRanges: allowedRanges)
             return
         }
-        if symbol == inlineSymbols.shortcutLink {
-            visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
-            return
-        }
-
         visitInlineChildren(of: node, allowedRanges: allowedRanges, inheritedActivationRange: nil)
     }
 
@@ -2470,6 +2485,16 @@ private struct PlanBuilder {
         )
     }
 
+    private mutating func isDefined(_ reference: TSNode, allowedRanges: [Range<Int>]) -> Bool {
+        guard let label = LinkMarkup.label(ofReference: reference) else {
+            return false
+        }
+        let index = references ?? LinkReferenceDefinitionIndex(engine: engine)
+        references = index
+        let included = allowedRanges.compactMap { LinkMarkup.byteRange($0.lowerBound, $0.upperBound) }
+        return index.definition(forLabel: LinkMarkup.text(of: label, in: engine.buffer, within: included)) != nil
+    }
+
     private mutating func handleLinkNode(_ node: TSNode, allowedRanges: [Range<Int>]) {
         var linkTextNode: TSNode?
         let childCount = ts_node_named_child_count(node)
@@ -2537,7 +2562,8 @@ private struct PlanBuilder {
         let nodeEnd = Int(ts_node_end_byte(node))
         let descStart = Int(ts_node_start_byte(desc))
         let descEnd = Int(ts_node_end_byte(desc))
-        guard descStart < descEnd, nodeStart < descStart, descEnd + 1 < nodeEnd else {
+        let isInline = descEnd + 1 < nodeEnd && mapper.byte(at: descEnd + 1) == UInt8(ascii: "(")
+        guard descStart < descEnd, nodeStart < descStart, isInline || isDefined(node, allowedRanges: allowedRanges) else {
             visitInlineChildren(of: desc, allowedRanges: allowedRanges, inheritedActivationRange: nil)
             return
         }

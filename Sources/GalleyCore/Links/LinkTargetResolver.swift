@@ -116,7 +116,7 @@ public enum LinkTargetResolver {
             || SyntaxNode.isType(node, "collapsed_reference_link")
             || SyntaxNode.isType(node, "shortcut_link")
         {
-            guard let label = child("link_label") ?? child("link_text") else {
+            guard let label = LinkMarkup.label(ofReference: node) else {
                 return nil
             }
             return references.definition(forLabel: text(of: label))?.destination

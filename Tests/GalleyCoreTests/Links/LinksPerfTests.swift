@@ -174,6 +174,27 @@ final class LinksPerfTests: XCTestCase {
         XCTAssertLessThanOrEqual(update.p99Milliseconds, Self.budgetMilliseconds)
     }
 
+    /// Runs for each key that changes the label of a definition, and never for other keys.
+    func testFindingTheUsesOfALabel() throws {
+        try requireBenchmarkMode()
+        let corpus = try makeCorpus()
+        let label = LinkMarkup.normalizedLabel(try XCTUnwrap(firstLabel(in: corpus.engine)))
+        for (name, labels) in [("one_label", Set([label])), ("no_use", Set(["zz no such label"]))] {
+            let summary = BenchRunner.run(name: "LinkReferenceUse.all.\(name)", warmup: 1, trials: 20) {
+                let uses = LinkReferenceUse.all(of: labels, in: corpus.engine)
+                return BenchTrialOutcome(workItems: 1, checksum: UInt64(uses.count), errorCount: uses.isEmpty == (name == "no_use") ? 0 : 1)
+            }
+            print(summary.formattedSummary)
+            XCTAssertEqual(summary.errorCount, 0)
+            XCTAssertLessThan(summary.p99Milliseconds, 8.33)
+        }
+    }
+
+    private func firstLabel(in engine: DualGrammarEngine) -> String? {
+        let text = engine.buffer.fullString()
+        return text.range(of: #"(?m)^\[[^\]\n]+\](?=: )"#, options: .regularExpression).map { String(text[$0]) }
+    }
+
     func testFullIndexBuild() throws {
         try requireBenchmarkMode()
         let corpus = try makeCorpus()

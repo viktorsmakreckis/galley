@@ -31,6 +31,7 @@ final class HiddenMatchClassifierTests: XCTestCase {
 
     func testEverythingElseIsText() throws {
         try check("[cat][cat], [cat][] and [cat]\n\n[cat]: https://cat.example \"cat\"\n", hidden: 0, inText: 7)
+        try check("matrix[cat][cat] and [cat][dog]\n\n[dog]: cat\n", hidden: 0, inText: 4)
         try check("<https://cat.example> https://cat.example/cat\n", hidden: 0, inText: 3)
         try check("`[a](cat)`\n\n```\n[a](cat)\n```\n\n    [a](cat)\n", hidden: 0, inText: 3)
         try check("---\nurl: \"[a](cat)\"\n---\n\n<div>\n[a](cat)\n</div>\n", hidden: 0, inText: 2)

@@ -104,8 +104,10 @@ final class ConcealmentPerfTests: XCTestCase {
         let endLine = try XCTUnwrap(DocumentLineIndex(exact: 25_049))
         let lineRange = startLine...endLine
 
+        let references = LinkReferenceDefinitionIndex(engine: engine)
         let prewarm = ConcealmentPlan.build(
             engine: engine,
+            references: references,
             lineRange: lineRange,
             selection: nil,
             chromeMode: .technicalIDE
@@ -120,6 +122,7 @@ final class ConcealmentPerfTests: XCTestCase {
         try runModeBenchmark(
             name: "ConcealmentPlan.hostile_50k.100_lines.technicalIDE",
             engine: engine,
+            references: references,
             lineRange: lineRange,
             carets: carets,
             chromeMode: .technicalIDE
@@ -128,6 +131,7 @@ final class ConcealmentPerfTests: XCTestCase {
         try runModeBenchmark(
             name: "ConcealmentPlan.hostile_50k.100_lines.monospaceWriter",
             engine: engine,
+            references: references,
             lineRange: lineRange,
             carets: carets,
             chromeMode: .monospaceWriter
@@ -137,6 +141,7 @@ final class ConcealmentPerfTests: XCTestCase {
     private func runModeBenchmark(
         name: String,
         engine: DualGrammarEngine,
+        references: LinkReferenceDefinitionIndex,
         lineRange: ClosedRange<DocumentLineIndex>,
         carets: [UTF16Range],
         chromeMode: EditorChromeMode
@@ -175,6 +180,7 @@ final class ConcealmentPerfTests: XCTestCase {
                 let start = ContinuousClock.now
                 let plan = ConcealmentPlan.build(
                     engine: engine,
+                    references: references,
                     lineRange: lineRange,
                     selection: selection,
                     chromeMode: chromeMode
@@ -255,6 +261,7 @@ final class ConcealmentPerfTests: XCTestCase {
         for selection in carets {
             let measured = ConcealmentPlan.buildMeasured(
                 engine: engine,
+                references: references,
                 lineRange: lineRange,
                 selection: selection,
                 chromeMode: chromeMode
