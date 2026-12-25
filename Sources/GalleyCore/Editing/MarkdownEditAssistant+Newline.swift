@@ -15,6 +15,9 @@ extension MarkdownEditAssistant {
     ///
     /// Pass the `openStyles` of the last toggle, as for `toggle`.
     public func insertNewline(selection: UTF16Range, openStyles: OpenStyles = OpenStyles()) -> MarkdownEditPlan? {
+        if let assistant = finishingItems(at: selection) {
+            return assistant.insertNewline(selection: selection, openStyles: openStyles)
+        }
         let selection = source.snapped(selection)
         let line = source.line(at: selection.lowerBound)
         let caret = selection.lowerBound - line.start

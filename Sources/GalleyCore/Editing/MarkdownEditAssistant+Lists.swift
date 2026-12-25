@@ -11,6 +11,9 @@ extension MarkdownEditAssistant {
     /// - Without a list item, several selected lines of code move by one step of their own indentation. Other text
     ///   stays as it is.
     public func shiftListItems(_ direction: ListShiftDirection, selection: UTF16Range) -> ListShiftResult {
+        if let assistant = finishingItems(at: selection) {
+            return assistant.shiftListItems(direction, selection: selection)
+        }
         let selection = source.snapped(selection)
         let lines = source.lines(in: selection)
         var visited: Set<Int> = []
@@ -229,18 +232,13 @@ extension MarkdownEditAssistant {
         }
     }
 
-    /// Leading whitespace after `quoteDepth` quote markers, or `nil` when the line is not quoted that deep.
+    /// See `LineIndent.init(of:prefix:quoteDepth:)`.
     func textIndent(of line: SourceLine, quoteDepth: Int) -> LineIndent? {
         textIndent(of: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
     }
 
     func textIndent(of line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int) -> LineIndent? {
-        let containers = prefix.containers
-        guard containers.count >= quoteDepth, containers.prefix(quoteDepth).allSatisfy(\.marker.isQuote) else {
-            return nil
-        }
-        let start = quoteDepth == 0 ? 0 : containers[quoteDepth - 1].end
-        return LineIndent(start..<MarkdownLinePrefix.skipBlanks(in: line.units, from: start), in: line)
+        LineIndent(of: line, prefix: prefix, quoteDepth: quoteDepth)
     }
 }
 

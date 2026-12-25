@@ -291,13 +291,28 @@ final class NewlineEditingTests: XCTestCase {
 
     func testReturnTwiceInAParentGivesTheTextBack() {
         for text in ["- a¦\n  - b\n", "1. a¦\n   1. b\n   2. c\n", "> - a¦\n>   - [ ] b\n", "- a¦\n\n  5. b\n  6. c\n"] {
-            let start = MarkedText(text)
-            var end = start
-            for _ in 0..<2 {
-                end = end.assistant().insertNewline(selection: end.selection).map(end.applying) ?? end
-            }
-            XCTAssertEqual(end.text, start.text, "\(end)")
+            assertReturnTwiceChangesNothing(text)
         }
+    }
+
+    /// Until it has text, the new item is text as well. Then `p` is outside of `b`, and `2. c` goes on with `lazy`.
+    func testASecondReturnTakesBackTheNumbersBelowAWrappedLine() {
+        assertReturnTwiceChangesNothing("- a¦\n  1. b\n\n     p\nlazy\n  2. c\n  3. d\n")
+        assertReturnTwiceChangesNothing("1. a¦\n   1. b\n   2. ```\n      c\n      ```\n   3. d\n")
+        assertReturnTwiceChangesNothing("> - a¦\r\n>   1. b\r\n>\r\n>      p\r\n> lazy\r\n>   2. c")
+        assertReturnTwiceChangesNothing("1. a¦\n   1. \n   2. b\n2. c")
+        // Return above an empty item, or next to one in the same text.
+        assertEnter("- a¦\n  1. \n  2. b\n\n     p\nlazy\n  3. c", "- a\n  1. ¦\n  2. \n  3. b\n\n     p\nlazy\n  4. c")
+        assertEnter("- a\n  1. \n  2. b¦\n  3. ```\n     c\n     ```\n  4. d", "- a\n  1. \n  2. b\n  3. ¦\n  4. ```\n     c\n     ```\n  5. d")
+    }
+
+    private func assertReturnTwiceChangesNothing(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let start = MarkedText(text)
+        var end = start
+        for _ in 0..<2 {
+            end = end.assistant().insertNewline(selection: end.selection).map(end.applying) ?? end
+        }
+        XCTAssertEqual(end.text, start.text, "\(end)", file: file, line: line)
     }
 
     func testNumbersBelowANewItemCountOn() {

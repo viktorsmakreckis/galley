@@ -1056,11 +1056,7 @@ private struct ReturnedOutline {
             movesContent = after.numberWidth(on: line) > before.numberWidth(on: item.line)
         }
         var problems: [String] = []
-        // Right below text, the empty item makes text of the numbers below it. When a code fence starts on one of those
-        // lines, its end opens a block until the next letter, and what is in there keeps its number.
-        let unfinished = try document.typing("", in: end, linesAdded: added, from: item.line).outline()
-        let keepsCode = before.places.allSatisfy { unfinished.places[$0.key]?.isCode == $0.value.isCode }
-        if hasChildren, keepsCode, !before.places[item.name]!.isCode, after.numberWidths == before.numberWidths {
+        if hasChildren, !before.places[item.name]!.isCode, after.numberWidths == before.numberWidths {
             let again = document.pressingReturn(end)
             problems = again.text == document.text ? [] : ["a second Return gives\n" + again.marked]
         }

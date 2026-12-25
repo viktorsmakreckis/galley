@@ -150,6 +150,16 @@ struct LineIndent {
         width = MarkdownListItem.columnWidth(of: units, from: origin)
     }
 
+    /// Leading whitespace after `quoteDepth` quote markers, or `nil` when the line is not quoted that deep.
+    init?(of line: SourceLine, prefix: MarkdownLinePrefix, quoteDepth: Int) {
+        let containers = prefix.containers
+        guard containers.count >= quoteDepth, containers.prefix(quoteDepth).allSatisfy(\.marker.isQuote) else {
+            return nil
+        }
+        let start = quoteDepth == 0 ? 0 : containers[quoteDepth - 1].end
+        self.init(start..<MarkdownLinePrefix.skipBlanks(in: line.units, from: start), in: line)
+    }
+
     /// `offset` counts from the start of the line.
     func width(upTo offset: Int) -> Int {
         MarkdownListItem.columnWidth(of: units.prefix(max(0, offset - range.lowerBound)), from: origin)
