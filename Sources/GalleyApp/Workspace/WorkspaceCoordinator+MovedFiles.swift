@@ -94,11 +94,17 @@ extension WorkspaceCoordinator {
             return
         }
         Task { @MainActor in
-            if let change = try? await documentIO.evaluateExternalChange(at: fileURL) {
-                handleWatcherEvent(
-                    .documentReloaded(url: fileURL, outcome: change.outcome, state: change.state),
-                    forWorkspaceId: session.id
-                )
+            do {
+                if let change = try await documentIO.evaluateExternalChange(at: fileURL) {
+                    handleWatcherEvent(
+                        .documentReloaded(url: fileURL, outcome: change.outcome, state: change.state),
+                        forWorkspaceId: session.id
+                    )
+                }
+            } catch CoordinatedDocumentIOError.fileNotFound {
+                lookForFile(at: fileURL)
+            } catch {
+                // The next change is another chance.
             }
         }
     }

@@ -121,6 +121,25 @@ final class WatchedPlacesTests: FileLifecycleTestCase {
         XCTAssertNil(session.worktreeSnapshot, "the folder was read too fast to tell")
     }
 
+    func testAFileThatMovesOnBeforeItIsWatchedAgain() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n"], watches: true)
+        try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        let coordinator = desk.controller.workspaceCoordinator
+        let onFileMoved = coordinator.onFileMoved
+        coordinator.onFileMoved = { session in
+            onFileMoved?(session)
+            if session.activeFileURL?.lastPathComponent == "b.md" {
+                // As if the one of the new place took its time.
+                coordinator.stopAllWatchers()
+                XCTAssertEqual(rename(desk.url("notes/b.md").path, desk.url("notes/c.md").path), 0)
+            }
+        }
+        XCTAssertEqual(rename(desk.url("notes/a.md").path, desk.url("notes/b.md").path), 0)
+        try await waitUntil("it stays on \(desk.openFiles)") { desk.openFiles == ["c.md"] }
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
     func testAFolderThatCouldNotBeWatchedIsWatchedWhenItIsOpenedAgain() async throws {
         let desk = try makeDesk(["notes/a.md": "# A\n"], watches: true)
         let session = try desk.controller.openWorkspace(at: desk.root)
