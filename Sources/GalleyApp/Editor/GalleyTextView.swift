@@ -24,6 +24,7 @@ public final class GalleyTextView: NSTextView {
     internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
     internal var onDidLayOut: (() -> Void)?
     internal var onScrollToEnd: (() -> Void)?
+    internal var onMoveToEnd: (() -> Void)?
     internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
@@ -1055,6 +1056,16 @@ public final class GalleyTextView: NSTextView {
 
     public override func moveDownAndModifySelection(_ sender: Any?) {
         moveVertically(extending: true) { super.moveDownAndModifySelection(sender) }
+    }
+
+    public override func moveToEndOfDocument(_ sender: Any?) {
+        super.moveToEndOfDocument(sender)
+        onMoveToEnd?()
+    }
+
+    public override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) {
+        super.moveToEndOfDocumentAndModifySelection(sender)
+        onMoveToEnd?()
     }
 
     private func moveVertically(extending: Bool = false, _ move: () -> Void) {
