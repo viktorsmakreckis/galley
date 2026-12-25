@@ -382,6 +382,17 @@ final class ClipboardTests: XCTestCase {
         }
     }
 
+    func testAnEmptyCellInFrontOfThemChangesNothing() throws {
+        for (row, selected) in [("| x || extra |", "|| extra"), ("| x || extra |", "| extra"), ("| x |  | extra |", "|  | extra")] {
+            let markdown = "| Flag | Use |\n|---|---|\n\(row)\n"
+            let engine = DualGrammarEngine(markdown)
+            let payload = ClipboardFormatter.formatRenderedRichText(in: engine, utf8Range: try byteRange(of: selected, in: markdown))
+            XCTAssertEqual(payload?.plainText, "extra", "\(selected) in \(row)")
+        }
+        let whole = try renderAll("| Flag | Use |\n|---|---|\n| | | extra |\n").plainText
+        XCTAssertFalse(whole.contains("extra"), whole)
+    }
+
     func testSelectionInsideAnHTMLBlockCopiesOnlyTheSelectedText() throws {
         let markdown = "<!-- internal --><div class=\"wide\">first second</div>\n"
         let engine = DualGrammarEngine(markdown)

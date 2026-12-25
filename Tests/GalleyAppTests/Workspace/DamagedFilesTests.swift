@@ -392,6 +392,26 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         }
     }
 
+    /// The user leaves the question open, saves in another place, and then answers it.
+    func testAnAnswerForAnEarlierSaveAsTakesTheDocumentNowhere() async throws {
+        let desk = try await open(windowsFile)
+        desk.type("😀")
+        var answers: [(Bool) -> Void] = []
+        desk.controller.askToConvert = { _, _, completion in answers.append(completion) }
+        saveCopy(desk, to: "notes/first.md")
+        try await waitUntil { answers.count == 1 }
+        saveCopy(desk, to: "notes/last.md")
+        try await waitUntil { answers.count == 2 }
+        answers[1](true)
+        try await waitUntil { desk.openFiles == ["last.md"] }
+        answers[0](true)
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.openFiles, ["last.md"])
+        XCTAssertEqual(try onDisk(desk, "notes/last.md"), convertedFile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: desk.url("notes/first.md").path))
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
     func testSaveAsConvertsOnlyTheNewFile() async throws {
         let desk = try await open(windowsFile)
         desk.type("😀")

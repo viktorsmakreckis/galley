@@ -90,6 +90,15 @@ private extension EditorHarness {
     }
 }
 
+private extension GalleyTextView {
+    /// An open menu waits for the mouse. This one selects what the menu is about, and AppKit gets no menu to open.
+    @objc dynamic func menuThatStaysClosed(for event: NSEvent) -> NSMenu? {
+        // The two methods are exchanged, so this calls the real one.
+        _ = menuThatStaysClosed(for: event)
+        return nil
+    }
+}
+
 private extension Selector {
     static let up = #selector(NSResponder.moveUp(_:))
     static let down = #selector(NSResponder.moveDown(_:))
@@ -333,6 +342,39 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         // This word stands in one of the two rows, but in front of the selection.
         editor.askForMenu(at: editor.middle(of: "alpha"))
         XCTAssertEqual(editor.selected, "alpha")
+    }
+
+    func testTheMenuFromTheKeyboardIsAboutTheSelection() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("macOS 14 has no key for the menu")
+        }
+        let real = try XCTUnwrap(class_getInstanceMethod(GalleyTextView.self, #selector(NSView.menu(for:))))
+        let closed = try XCTUnwrap(class_getInstanceMethod(GalleyTextView.self, #selector(GalleyTextView.menuThatStaysClosed(for:))))
+        method_exchangeImplementations(real, closed)
+        defer { method_exchangeImplementations(real, closed) }
+        let editor = openEditor(table)
+        defer { editor.window.close() }
+        for isVoiceOver in [false, true] {
+            for words in ["bravo", "charlie", "too | plain", "last words |\n\nSome", "before"] {
+                editor.select(NSRange(location: 0, length: 0))
+                editor.textView.setSelectedRange(editor.range(words))
+                editor.finishEvent()
+                editor.layout()
+                if isVoiceOver {
+                    XCTAssertTrue(editor.textView.accessibilityPerformShowMenu())
+                } else {
+                    editor.textView.showContextMenuForSelection(nil)
+                }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                editor.finishEvent()
+                XCTAssertEqual(editor.selected, words)
+                // A command of the menu can select something else again.
+                editor.textView.insertText("new", replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertEqual(editor.text, table.replacingOccurrences(of: words, with: "new"), "VoiceOver: \(isVoiceOver)")
+                XCTAssertEqual(editor.caret, editor.range("new").location + 3)
+                editor.undo()
+            }
+        }
     }
 
     /// Paste must not replace a word that the pointer is not on.
