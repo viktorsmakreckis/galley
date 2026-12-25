@@ -572,6 +572,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
     public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
     public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
+    public var askAboutLargeFile: LargeFilePrompt = UnopenedFilePrompts.showLargeFileSheet
+    public var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -638,6 +640,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     internal let chromeRootView: ChromeRootView
+    var largeFilesInQuestion: Set<String> = []
     private(set) lazy var fileLifecycle = FileLifecycleCoordinator(controller: self)
 
     /// The empty editor on screen when nothing is open, and under the page about a missing Workspace.
@@ -777,17 +780,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         switch target {
         case .workspace(let directoryURL, let initialFileURL):
-            try openWorkspace(
-                at: directoryURL,
-                initialFileURL: initialFileURL,
-                chromeMode: targetMode
-            )
+            try askingAboutLargeFile { [weak self] allowsLargeFile in
+                _ = try self?.openWorkspace(
+                    at: directoryURL,
+                    initialFileURL: initialFileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    chromeMode: targetMode
+                )
+            }
 
         case .standaloneFile(let fileURL):
-            try openStandaloneFile(
-                at: fileURL,
-                chromeMode: targetMode
-            )
+            try askingAboutLargeFile { [weak self] allowsLargeFile in
+                _ = try self?.openStandaloneFile(
+                    at: fileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    chromeMode: targetMode
+                )
+            }
 
         case .scratchDocument:
             openScratchDocument(
@@ -802,6 +811,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func openWorkspace(
         at directoryURL: URL,
         initialFileURL: URL? = nil,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .technicalIDE
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
@@ -811,6 +821,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             let outcome = try workspaceCoordinator.openDirectoryWorkspace(
                 at: directoryURL,
                 initialFileURL: initialFileURL,
+                allowsLargeFile: allowsLargeFile,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
                 reusableEmptyStack: placeholder
@@ -834,6 +845,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     @discardableResult
     public func openStandaloneFile(
         at fileURL: URL,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .monospaceWriter
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
@@ -842,6 +854,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         do {
             let outcome = try workspaceCoordinator.openStandaloneFileWorkspace(
                 at: fileURL,
+                allowsLargeFile: allowsLargeFile,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
                 reusableEmptyStack: placeholder
@@ -857,8 +870,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    /// `onOpened` runs before this returns, unless the open document has unsaved edits. Then it runs
-    /// after the user answers, and not at all when they cancel.
+    /// `onOpened` runs before this returns, unless the file is very large or the open document has unsaved edits. Then
+    /// it runs after the user answers, and not at all when they cancel.
     public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
         if let rootURL = activeWorkspace?.workspaceRootURL,
            let relativePath = relativePath(for: fileURL, under: rootURL)
@@ -872,8 +885,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             )
             return
         }
-        _ = try openStandaloneFile(at: fileURL, chromeMode: nil)
-        onOpened()
+        try askingAboutLargeFile { [weak self] allowsLargeFile in
+            _ = try self?.openStandaloneFile(at: fileURL, allowsLargeFile: allowsLargeFile, chromeMode: nil)
+            onOpened()
+        }
     }
 
     public func openFile(atRelativePath relativePath: String) throws {
@@ -907,17 +922,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         guard let session = activeWorkspace else {
             return
         }
-        let loadNow = { [weak self] in
+        let loadNow = { [weak self] (allowsLargeFile: Bool) in
             guard let self, session === self.activeWorkspace else {
                 return
             }
             if let stack = session.warmStack {
-                try self.workspaceCoordinator.openFile(fileURL, in: session, stack: stack)
+                try self.workspaceCoordinator.openFile(
+                    fileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    in: session,
+                    stack: stack
+                )
                 self.applyLoadedFileStateFromSession(session)
                 self.focusEditor()
             } else {
                 try self.workspaceCoordinator.openFile(
                     fileURL,
+                    allowsLargeFile: allowsLargeFile,
                     inPlaceOfMissingFileIn: session,
                     stageFrame: self.currentStageFrame
                 ) { self.mountWorkspace($0, stack: $1) }
@@ -936,20 +957,27 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
             return
         }
-        var failure: (any Error)?
-        var isWaiting = false
-        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
-            do {
-                try loadNow()
-            } catch where isWaiting {
-                self?.onError?(error)
-            } catch {
-                failure = error
+        try askingAboutLargeFile { [weak self] allowsLargeFile in
+            guard let self, session === activeWorkspace else {
+                return
             }
-        }
-        isWaiting = true
-        if let failure {
-            throw failure
+            // First, so that nobody is asked about unsaved edits for a file that doesn't open.
+            try TextFileCheck.check(fileURL, allowsLargeFile: allowsLargeFile)
+            var failure: (any Error)?
+            var isWaiting = false
+            fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+                do {
+                    try loadNow(allowsLargeFile)
+                } catch where isWaiting {
+                    self?.onError?(error)
+                } catch {
+                    failure = error
+                }
+            }
+            isWaiting = true
+            if let failure {
+                throw failure
+            }
         }
     }
 
@@ -1343,6 +1371,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         askAboutUnsavedChanges = { _, _, answer in answer(.discard) }
         askWhereToSave = { _, _, answer in answer(nil) }
         askAboutLink = { _, _, answer in answer(false) }
+        askAboutLargeFile = { _, _, answer in answer(true) }
     }
 
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
@@ -1763,13 +1792,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         CATransaction.commit()
     }
 
-    /// The button on the page. Selecting the Workspace again does the same.
+    /// The button on the page. Selecting the Workspace again does the same, but opens no very large file.
     private func lookForMissingWorkspace() {
-        guard let session = activeWorkspace, session.missing != nil else {
+        guard let session = activeWorkspace, let missing = session.missing else {
             return
         }
         missingView.startWaiting()
-        workspaceCoordinator.tryAgain(session)
+        workspaceCoordinator.tryAgain(session, allowsLargeFile: missing.item.isTooLarge)
     }
 
     private func missingWorkspaceWasRead(_ session: WorkspaceSession, _ contents: WorkspaceContents) {
@@ -2089,10 +2118,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         routeSaveRequests(of: editor)
 
         editor.onReloadError = { [weak self, weak editor] error in
-            guard let self, editor === self.editorController else {
+            guard let self, let editor, editor === self.editorController else {
                 return
             }
-            self.onError?(error)
+            self.reloadFailed(error, in: editor)
         }
 
         editor.onCloseRequested = { [weak self] in

@@ -1,10 +1,12 @@
 import AppKit
 
-enum RecoveryNotice: Equatable {
+enum BannerNotice: Equatable {
     /// The text comes from before a crash.
     case unsavedText
     /// Galley opened nothing, because it had crashed twice right after its start.
     case safeStart
+    /// Another app wrote a version of the file that Galley doesn't show by itself: a very large one, or no text.
+    case newerVersionNotShown
 
     var text: String {
         switch self {
@@ -12,35 +14,50 @@ enum RecoveryNotice: Equatable {
             return "Galley closed unexpectedly. This text was not saved."
         case .safeStart:
             return "Galley did not start properly. Your documents and unsaved text are kept."
+        case .newerVersionNotShown:
+            return "Another app changed this file, and the page shows the version from before."
         }
     }
 
-    var actions: [RecoveryBannerAction] {
+    var symbolName: String {
+        switch self {
+        case .unsavedText, .safeStart:
+            return "clock.arrow.circlepath"
+        case .newerVersionNotShown:
+            return "exclamationmark.triangle"
+        }
+    }
+
+    var actions: [BannerNoticeAction] {
         switch self {
         case .unsavedText:
             return [.keep, .discard]
         case .safeStart:
             return [.openThemAgain]
+        case .newerVersionNotShown:
+            return [.reloadFromDisk]
         }
     }
 }
 
-enum RecoveryBannerAction: String {
+enum BannerNoticeAction: String {
     case keep = "Keep"
     case discard = "Discard"
     case openThemAgain = "Open Them Again"
+    case reloadFromDisk = "Reload from Disk"
 }
 
 /// Looks like `ConflictBannerView` and has the same height, so the text stands still when that one takes its place.
 @MainActor
-final class RecoveryBannerView: NSView {
-    private(set) var notice: RecoveryNotice?
-    var onAction: ((RecoveryBannerAction) -> Void)?
+final class NoticeBannerView: NSView {
+    private(set) var notice: BannerNotice?
+    var onAction: ((BannerNoticeAction) -> Void)?
 
     let label = NSTextField(wrappingLabelWithString: "")
     private(set) var buttons: [BannerActionButton] = []
     private let cardView = FlippedBannerContainerView(frame: .zero)
     private let iconView = NSImageView(frame: .zero)
+    private let name: String
 
     private static let inset: CGFloat = 12
     private static let iconSize: CGFloat = 14
@@ -48,27 +65,27 @@ final class RecoveryBannerView: NSView {
     /// From the edge of the card.
     private static let labelX = inset + iconSize + 6
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    /// `name` is for tests and assistive apps.
+    init(name: String) {
+        self.name = name
+        super.init(frame: .zero)
         wantsLayer = true
         isHidden = true
         setAccessibilityRole(.group)
-        setAccessibilityIdentifier("galley.recoveryBanner")
+        setAccessibilityIdentifier("galley.\(name)")
 
         cardView.wantsLayer = true
         cardView.layer?.borderWidth = 1
         cardView.layer?.cornerRadius = 8
         addSubview(cardView)
 
-        iconView.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         iconView.contentTintColor = BannerPalette.titleAmber
         cardView.addSubview(iconView)
 
         label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         label.textColor = BannerPalette.titleAmber
         label.isSelectable = false
-        label.setAccessibilityIdentifier("galley.recoveryBanner.text")
+        label.setAccessibilityIdentifier("galley.\(name).text")
         cardView.addSubview(label)
 
         applyAppearanceColors()
@@ -79,9 +96,11 @@ final class RecoveryBannerView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    func apply(_ newNotice: RecoveryNotice?) {
+    func apply(_ newNotice: BannerNotice?) {
         notice = newNotice
         isHidden = newNotice == nil
+        iconView.image = newNotice.flatMap { NSImage(systemSymbolName: $0.symbolName, accessibilityDescription: nil) }?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         buttons.forEach { $0.removeFromSuperview() }
         buttons = (newNotice?.actions ?? []).enumerated().map { index, action in
             let button = BannerActionButton(
@@ -90,7 +109,7 @@ final class RecoveryBannerView: NSView {
                 target: self,
                 action: #selector(handleClick(_:))
             )
-            button.setAccessibilityIdentifier("galley.recoveryBanner.\(action)")
+            button.setAccessibilityIdentifier("galley.\(name).\(action)")
             cardView.addSubview(button)
             return button
         }
@@ -100,7 +119,7 @@ final class RecoveryBannerView: NSView {
     }
 
     @objc private func handleClick(_ sender: NSButton) {
-        if let action = RecoveryBannerAction(rawValue: sender.title) {
+        if let action = BannerNoticeAction(rawValue: sender.title) {
             onAction?(action)
         }
     }

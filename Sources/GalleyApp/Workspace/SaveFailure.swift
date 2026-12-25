@@ -125,6 +125,10 @@ struct SaveFailure: LocalizedError, Equatable {
             return .other("There is already a folder with that name")
         case CoordinatedDocumentIOError.notRegularFile:
             return .other("The item with that name isn’t a file")
+        case CoordinatedDocumentIOError.binaryFile:
+            return .other("Another app replaced the file, and it isn’t text any more")
+        case CoordinatedDocumentIOError.largeNonMarkdownFile:
+            return .other("Another app changed the file, and it is very large now")
         case CoordinatedDocumentIOError.fileNotFound:
             return .other(String(cString: strerror(ENOENT)))
         case CoordinatedDocumentIOError.coordinationFailed(_, let message):

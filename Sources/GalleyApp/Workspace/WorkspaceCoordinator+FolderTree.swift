@@ -87,16 +87,21 @@ extension WorkspaceCoordinator {
             return
         }
         session.awaitsFirstFile = false
-        guard session.activeFileURL == nil, session.holdsNoText, !session.isBeingSaved,
-              let fileURL = StartupTarget.selectInitialFile(in: tree)
-        else {
+        guard session.activeFileURL == nil, session.holdsNoText, !session.isBeingSaved else {
             return
         }
-        do {
-            try loadFile(fileURL, into: session, stack: stack)
-            sessionDidChange()
-        } catch {
-            onError?(error)
+        for fileURL in StartupTarget.initialFiles(in: tree).prefix(20) {
+            do {
+                try loadFile(fileURL, into: session, stack: stack)
+                sessionDidChange()
+                return
+            } catch CoordinatedDocumentIOError.binaryFile, CoordinatedDocumentIOError.largeNonMarkdownFile {
+                // Nobody asked for this one, so there is nothing to say about it.
+                continue
+            } catch {
+                onError?(error)
+                return
+            }
         }
     }
 

@@ -145,13 +145,12 @@ final class LinkNavigationEditorTests: XCTestCase {
 
     func testLinksThatLeadNowhereReportWhyAndKeepTheDocument() throws {
         let browser = try makeBrowser([
-            "a.md": "# A\n\n[m](gone.md#x) [f](docs) [b](b.bin) [h](#nope) [i](docs/t.md#nope) [s](nobody:thing) [e](empty.md)\n",
+            "a.md": "# A\n\n[m](gone.md#x) [f](docs) [h](#nope) [i](docs/t.md#nope) [s](nobody:thing) [e](empty.md)\n",
             "docs/t.md": "# T\n",
-            "b.bin": "PNG\0data",
             "empty.md": ""
         ])
         try browser.open("a.md")
-        for link in ["[m]", "[f]", "[b]", "[h]", "[s]"] {
+        for link in ["[m]", "[f]", "[h]", "[s]"] {
             browser.follow(link)
             XCTAssertEqual(browser.controller.activeFileURL?.lastPathComponent, "a.md", link)
         }
@@ -160,7 +159,6 @@ final class LinkNavigationEditorTests: XCTestCase {
         XCTAssertEqual(browser.errors, [
             .missingFile(path: "gone.md"),
             .folder(path: "docs"),
-            .notText(path: "b.bin"),
             .missingHeading(anchor: "nope", fileName: "a.md"),
             .cannotOpen(URL(string: "nobody:thing")!),
             .missingHeading(anchor: "nope", fileName: "t.md")
@@ -171,7 +169,7 @@ final class LinkNavigationEditorTests: XCTestCase {
         try browser.open("a.md")
         browser.follow("[e]")
         XCTAssertEqual(browser.place, "empty.md ")
-        XCTAssertEqual(browser.errors.count, 6)
+        XCTAssertEqual(browser.errors.count, 5)
     }
 
     func testOnlyURLsWithASchemeLeaveGalley() throws {
@@ -331,9 +329,12 @@ final class LinkNavigationEditorTests: XCTestCase {
         Thread.detachNewThread {
             do {
                 let url = try LinkedFile.locate(path: "pipe.md", from: document, workspaceRoot: nil)
-                XCTFail("found \(url)")
+                try TextFileCheck.check(url, allowsLargeFile: false)
+                XCTFail("opened \(url)")
+            } catch CoordinatedDocumentIOError.notRegularFile {
+                // What the sidebar and Finder say too.
             } catch {
-                XCTAssertEqual(error as? LinkFollowError, .notText(path: "pipe.md"))
+                XCTFail("\(error)")
             }
             answered.fulfill()
         }

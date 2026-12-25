@@ -304,6 +304,35 @@ final class BannerTests: XCTestCase {
         XCTAssertEqual(editor.controller.isDirty, false)
     }
 
+    func testTheBarAboutANewerVersionFitsAnyWidthAndKeepsTheFocus() throws {
+        let editor = HostedEditor(autoWatchOpenedFiles: false)
+        defer { editor.tearDown() }
+        editor.controller.loadDocument(text: "text\n")
+        let scrollView = try XCTUnwrap(editor.controller.scrollView as? GalleyEditorScrollView)
+        let bar = scrollView.newerVersionBannerView
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertEqual(bar.accessibilityChildren()?.count, 0)
+
+        bar.apply(.newerVersionNotShown)
+        for width in [320.0, 640, 1_400] {
+            editor.window.setContentSize(NSSize(width: width, height: 500))
+            scrollView.tile()
+            bar.layoutSubtreeIfNeeded()
+            XCTAssertEqual(bar.frame.width, scrollView.bounds.width)
+            XCTAssertFalse(bar.frame.intersects(scrollView.contentView.frame), "the bar covers text at \(width)")
+            let card = try XCTUnwrap(bar.label.superview)
+            for view in [bar.label] + bar.buttons as [NSView] {
+                XCTAssertTrue(card.bounds.contains(view.frame), "\(view) at \(width)")
+            }
+            XCTAssertFalse(bar.label.frame.intersects(bar.buttons[0].frame))
+        }
+        XCTAssertEqual(bar.frame.height, ConflictBannerView.preferredHeight, "the text stands still when another bar follows")
+        XCTAssertTrue(editor.window.firstResponder === editor.controller.textView)
+        XCTAssertEqual(bar.accessibilityIdentifier(), "galley.newerVersionBanner")
+        XCTAssertEqual(bar.accessibilityChildren()?.count, 2)
+        XCTAssertTrue(scrollView.accessibilityChildren()?.contains { $0 as? NSView === bar } == true)
+    }
+
     func testCleanAutoReloadPreservesTopLineAndClampsSelectionSafely() async throws {
         let dir = try FileSystemTestSupport.makeTempDirectory(prefix: "galley-banner-clean-reload")
         defer { try? FileManager.default.removeItem(at: dir) }

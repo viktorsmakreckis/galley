@@ -3,9 +3,10 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
-    /// At most one of these two and `conflictBannerView` is up.
+    /// At most one of these three and `conflictBannerView` is up.
     let fileDeletedBannerView = FileDeletedBannerView(frame: .zero)
-    let recoveryBannerView = RecoveryBannerView(frame: .zero)
+    let recoveryBannerView = NoticeBannerView(name: "recoveryBanner")
+    let newerVersionBannerView = NoticeBannerView(name: "newerVersionBanner")
     public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
@@ -20,6 +21,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         addSubview(banner)
         addSubview(fileDeletedBannerView)
         addSubview(recoveryBannerView)
+        addSubview(newerVersionBannerView)
     }
 
     @available(*, unavailable)
@@ -79,15 +81,16 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             top += height
         }
         let banner = [conflictBannerView, fileDeletedBannerView].first { !$0.isHidden }
+        let notice = [recoveryBannerView, newerVersionBannerView].first { !$0.isHidden }
         if let documentFindBar, showsDocumentFindBar {
-            let sharedMargin = banner == nil && recoveryBannerView.isHidden ? 0 : FindBarView.outerInset
+            let sharedMargin = banner == nil && notice == nil ? 0 : FindBarView.outerInset
             place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
         }
         if let banner {
             place(banner, height: ConflictBannerView.preferredHeight)
         }
-        if !recoveryBannerView.isHidden {
-            place(recoveryBannerView, height: recoveryBannerView.preferredHeight(forWidth: bounds.width))
+        if let notice {
+            place(notice, height: notice.preferredHeight(forWidth: bounds.width))
         }
         guard top > 0 else {
             return
@@ -150,7 +153,9 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     }
 
     private var visibleBars: [NSView] {
-        [documentFindBar, conflictBannerView, fileDeletedBannerView, recoveryBannerView].compactMap { $0 }.filter { !$0.isHidden }
+        [documentFindBar, conflictBannerView, fileDeletedBannerView, recoveryBannerView, newerVersionBannerView]
+            .compactMap { $0 }
+            .filter { !$0.isHidden }
     }
 
     public override func accessibilityChildren() -> [Any]? {

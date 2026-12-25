@@ -128,7 +128,9 @@ extension WorkspaceCoordinator {
         }
         // A save finds out about the version on disk by itself, and what was read before it is out of date.
         let isUpToDate = !session.isBeingSaved && session.editorInMemory?.holdsRecovered(copy) == true
-        let isNowhere = contents.missing?.item.isNowhere == true
+        let item = contents.missing?.item
+        let isNowhere = item?.isNowhere == true
+        let isNotShown = item?.isTooLarge == true || item?.reason == .notText
         if let file = contents.file {
             if session.warmStack == nil {
                 catchUp(session)
@@ -137,8 +139,10 @@ extension WorkspaceCoordinator {
             }
         } else if isUpToDate, isNowhere {
             session.editorInMemory?.fileWentMissing()
+        } else if isNotShown {
+            session.warmStack == nil ? catchUp(session) : session.editorInMemory?.lookForNewerVersion()
         }
-        if case .workspace(let item) = contents.missing {
+        if case .workspace(let item) = contents.missing, !isNotShown {
             let folder = session.workspaceRootURL ?? session.activeFileURL?.deletingLastPathComponent()
             guard isNowhere, folder.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else {
                 session.folderIsMissing(item)

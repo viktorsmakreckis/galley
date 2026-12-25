@@ -71,7 +71,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         return (next, left)
     }
 
-    private func bar(_ desk: Desk) -> RecoveryBannerView {
+    private func bar(_ desk: Desk) -> NoticeBannerView {
         (desk.editor.scrollView as! GalleyEditorScrollView).recoveryBannerView
     }
 
