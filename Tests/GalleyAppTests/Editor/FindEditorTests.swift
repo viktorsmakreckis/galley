@@ -703,6 +703,28 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.count, "8 matches, 5 hidden")
     }
 
+    /// To parse every link again at each pause takes long, and in a long document it leaves gaps in the memory.
+    func testAPauseWhileTypingParsesOnlyTheEditedParagraph() {
+        let editor = openEditor((1...50).map { "Line \($0) has [a cat](cat).\n\n" }.joined())
+        editor.openFind("cat")
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50)
+        editor.window.makeFirstResponder(editor.textView)
+        for _ in 0..<2 {
+            editor.type("a cat ")
+            editor.waitForSearch()
+            XCTAssertEqual(editor.find.classifier?.parsedCount, 1)
+        }
+        XCTAssertEqual(editor.count, "101 matches, 50 hidden", "the first letter took the place of the selected match")
+        editor.find.close()
+        editor.find.open()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a closed bar keeps nothing in memory")
+        editor.find.documentWillUnload()
+        editor.find.documentWasReplaced()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a text that goes away keeps nothing either")
+    }
+
     func testReplaceAllAsksBeforeItChangesHiddenMatches() {
         let editor = askAboutLinks()
         XCTAssertEqual(editor.text, linked)

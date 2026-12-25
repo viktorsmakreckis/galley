@@ -34,7 +34,10 @@ public final class FindController: FindBarViewDelegate {
     private var results = Results.outdated
     private var searchedRevision: UInt64 = 0
     /// Belongs to the text as it is now. An edit drops it, another query does not.
-    private var classifier: HiddenMatchClassifier?
+    private(set) var classifier: HiddenMatchClassifier?
+    /// Knows the paragraphs that the edits since then left alone. Without it, every pause while typing would parse all
+    /// links of the document again.
+    private var earlierClassifier: HiddenMatchClassifier?
     private var classifierTask: Task<Void, Never>?
     private var hiddenCount = 0
     private var followUp = FollowUp.none
@@ -125,6 +128,7 @@ public final class FindController: FindBarViewDelegate {
             textView.window?.makeFirstResponder(textView)
             bar.isHidden = true
         }
+        earlierClassifier = nil
         if goesBack {
             editor.markSectionOfPageUnlessCaretIsOnIt()
         }
@@ -174,6 +178,7 @@ public final class FindController: FindBarViewDelegate {
     /// `documentWasReplaced` says that it is back.
     func documentWillUnload() {
         invalidateResults()
+        earlierClassifier = nil
     }
 
     func documentWasReplaced() {
@@ -201,6 +206,7 @@ public final class FindController: FindBarViewDelegate {
         results = .outdated
         classifierTask?.cancel()
         classifierTask = nil
+        earlierClassifier = isOpen ? classifier ?? earlierClassifier : nil
         classifier = nil
         scrollView.documentFindBar?.question = nil
     }
@@ -293,8 +299,8 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         let source = HiddenMatchClassifier.Source(editor.documentState.engine)
-        classifierTask = Task { [weak self] in
-            let classifier = await Self.classifierInBackground(source)
+        classifierTask = Task { [weak self, earlierClassifier] in
+            let classifier = await Self.classifierInBackground(source, reusing: earlierClassifier)
             if let classifier, !Task.isCancelled {
                 self?.finishClassifying(classifier)
             }
@@ -302,9 +308,10 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private nonisolated static func classifierInBackground(
-        _ source: HiddenMatchClassifier.Source
+        _ source: HiddenMatchClassifier.Source,
+        reusing earlier: HiddenMatchClassifier?
     ) async -> HiddenMatchClassifier? {
-        HiddenMatchClassifier(source)
+        HiddenMatchClassifier(source, reusing: earlier)
     }
 
     private func finishClassifying(_ classifier: HiddenMatchClassifier) {

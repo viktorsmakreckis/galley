@@ -18,19 +18,39 @@ public struct HiddenMatchClassifier: Sendable {
         }
     }
 
+    /// The text of a paragraph or table cell and the parts of it that a quote or list around it leaves. The addresses
+    /// in it depend on nothing else.
+    private struct Paragraph: Hashable {
+        let hash: RangeHash128
+        let includedRanges: [SyntaxRange]
+    }
+
+    private struct Addresses {
+        let text: [UInt8]
+        /// Counted from the start of the paragraph.
+        let ranges: [Range<UInt32>]
+    }
+
     /// In document order, never overlapping. Each goes from the start of an address to the end of its title.
     private let hiddenRanges: [UTF16Range]
+    /// Every paragraph and table cell that can have an address, for the classifier after the next edit.
+    private let paragraphs: [Paragraph: Addresses]
+    /// How many paragraphs and table cells it had to parse. For tests.
+    let parsedCount: Int
 
     /// Parses every paragraph and table cell with an inline link or picture, so a long document takes too long
-    /// for the main thread. Returns `nil` once the enclosing `Task` is cancelled.
-    public init?(_ source: Source) {
+    /// for the main thread. What `earlier` knows is not parsed again. Returns `nil` once the enclosing `Task` is cancelled.
+    public init?(_ source: Source, reusing earlier: HiddenMatchClassifier? = nil) {
         let candidates = Self.linkCandidates(in: source.buffer)
         let parser = ManagedTSParser.forInlineText()
         var ranges: [UTF16Range] = []
+        var paragraphs: [Paragraph: Addresses] = [:]
+        paragraphs.reserveCapacity(earlier?.paragraphs.count ?? 0)
         var next = 0
+        var parsedCount = 0
         SyntaxNode.forEachDescendant(of: source.blockTree.rootNode()) { node in
-            let start = Int(ts_node_start_byte(node))
-            while next < candidates.count, candidates[next] < start {
+            let start = ts_node_start_byte(node)
+            while next < candidates.count, candidates[next] < Int(start) {
                 next += 1
             }
             guard next < candidates.count, candidates[next] < Int(ts_node_end_byte(node)), !Task.isCancelled else {
@@ -40,14 +60,23 @@ public struct HiddenMatchClassifier: Sendable {
                 return true
             }
             let descriptor = InlineNodeDescriptor.from(blockInlineNode: node)
-            let tree = parser.parseSlice(
-                buffer: source.buffer, range: descriptor.byteRange, includedRanges: descriptor.includedRanges
-            )
-            if let tree {
-                withExtendedLifetime(tree) {
-                    let root = tree.rootNodeWithOffset(bytes: descriptor.byteRange.lowerBound, point: descriptor.startPoint)
-                    ranges += Self.hiddenRanges(in: root).compactMap { source.bridge.utf16Range(for: $0, in: source.buffer) }
-                }
+            guard let hash = source.buffer.hash128(in: descriptor.byteRange) else {
+                return false
+            }
+            let paragraph = Paragraph(hash: hash, includedRanges: descriptor.relativeIncludedRanges)
+            let known = [earlier?.paragraphs[paragraph], paragraphs[paragraph]].lazy.compactMap { $0 }.first {
+                source.buffer.equalsBytes(in: descriptor.byteRange, to: $0.text)
+            }
+            parsedCount += known == nil ? 1 : 0
+            guard let addresses = known ?? Self.addresses(in: descriptor, of: source.buffer, parser) else {
+                return false
+            }
+            paragraphs[paragraph] = addresses
+            ranges += addresses.ranges.compactMap {
+                let range = UTF8ByteRange(
+                    lowerBound: UTF8ByteOffset(start + $0.lowerBound), upperBound: UTF8ByteOffset(start + $0.upperBound)
+                )
+                return range.flatMap { source.bridge.utf16Range(for: $0, in: source.buffer) }
             }
             return false
         }
@@ -55,6 +84,8 @@ public struct HiddenMatchClassifier: Sendable {
             return nil
         }
         hiddenRanges = ranges
+        self.paragraphs = paragraphs
+        self.parsedCount = parsedCount
     }
 
     /// `matches` must be in document order, as a search returns them.
@@ -104,8 +135,21 @@ public struct HiddenMatchClassifier: Sendable {
         return candidates
     }
 
-    private static func hiddenRanges(in inlineRoot: TSNode) -> [UTF8ByteRange] {
-        var ranges: [UTF8ByteRange] = []
+    /// `nil` when the text takes too long to parse. The page then shows it as plain text, with nothing hidden.
+    private static func addresses(
+        in descriptor: InlineNodeDescriptor, of buffer: UTF8GapBuffer, _ parser: ManagedTSParser
+    ) -> Addresses? {
+        let tree = parser.parseSlice(buffer: buffer, range: descriptor.byteRange, includedRanges: descriptor.includedRanges)
+        guard let tree, let text = buffer.bytes(in: descriptor.byteRange) else {
+            return nil
+        }
+        return withExtendedLifetime(tree) {
+            Addresses(text: text, ranges: hiddenRanges(in: tree.rootNode()))
+        }
+    }
+
+    private static func hiddenRanges(in inlineRoot: TSNode) -> [Range<UInt32>] {
+        var ranges: [Range<UInt32>] = []
         SyntaxNode.forEachDescendant(of: inlineRoot) { node in
             guard SyntaxNode.isType(node, "inline_link") || SyntaxNode.isType(node, "image") else {
                 return true
@@ -113,13 +157,8 @@ public struct HiddenMatchClassifier: Sendable {
             let parts = SyntaxNode.namedChildren(of: node).filter {
                 SyntaxNode.isType($0, "link_destination") || SyntaxNode.isType($0, "link_title")
             }
-            if let first = parts.first, let last = parts.last,
-               let range = UTF8ByteRange(
-                   lowerBound: SyntaxNode.byteRange(of: first).lowerBound,
-                   upperBound: SyntaxNode.byteRange(of: last).upperBound
-               )
-            {
-                ranges.append(range)
+            if let first = parts.first, let last = parts.last {
+                ranges.append(ts_node_start_byte(first)..<ts_node_end_byte(last))
             }
             return true
         }
