@@ -224,11 +224,7 @@ final class V12OraclesTests: FileLifecycleTestCase {
             let (journal, end) = try await KilledGalley.live(
                 life, for: time, in: places, test: "GalleyAppTests.V12OraclesTests/testOracle4NoLetterIsLostWhenTheProcessIsKilled"
             )
-            // The limit for typing, a second for the disk of a slow machine, and what the machine held up besides.
-            let allowance = 1_400_000_000 + 2 * journal.longestPause
-            let old = journal.letters.filter { $0.time + allowance < end }
-            XCTAssertGreaterThan(old.count, 3, "life \(life) was too short to say anything")
-            owed.formUnion(old.map(\.letter))
+            owed.formUnion(journal.owed(at: end))
             versions.formUnion(journal.versions)
 
             let onDisk = try String(contentsOf: places.file, encoding: .utf8)

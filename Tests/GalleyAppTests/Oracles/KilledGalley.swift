@@ -48,6 +48,13 @@ enum KilledGalley {
                 }
             }
         }
+
+        /// The letters that have to be on the disk at `moment`: the limit for typing, a second for the disk of a slow
+        /// machine, and what the machine held up besides.
+        func owed(at moment: UInt64) -> [Unicode.Scalar] {
+            let allowance = 1_400_000_000 + 2 * longestPause
+            return letters.filter { $0.time + allowance < moment }.map(\.letter)
+        }
     }
 
     static func makeDesk(_ places: Places) throws -> Desk {
@@ -62,7 +69,7 @@ enum KilledGalley {
 
     // MARK: - In the test
 
-    /// Starts Galley, lets it type for a while, and kills it.
+    /// Starts Galley, lets it type for a while, and kills it. A slow machine gets more time, until there is enough to lose.
     static func live(_ life: Int, for time: Duration, in places: Places, test: String) async throws -> (journal: Journal, end: UInt64) {
         let process = Process()
         process.executableURL = Bundle.main.executableURL
@@ -77,6 +84,10 @@ enum KilledGalley {
         let isTyping = await oracleWaitUntil(timeout: 60) { !Journal(places.journal(life)).letters.isEmpty }
         XCTAssertTrue(isTyping, "life \(life) never typed a letter")
         try await Task.sleep(for: time)
+        let hasTypedEnough = await oracleWaitUntil(timeout: 40) {
+            Journal(places.journal(life)).owed(at: DispatchTime.now().uptimeNanoseconds).count > 12
+        }
+        XCTAssertTrue(hasTypedEnough, "life \(life) was too short to say anything")
         XCTAssertTrue(process.isRunning, "life \(life) ended by itself")
         kill(process.processIdentifier, SIGKILL)
         let end = DispatchTime.now().uptimeNanoseconds
