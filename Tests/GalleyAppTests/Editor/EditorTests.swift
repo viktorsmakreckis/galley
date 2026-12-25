@@ -2379,6 +2379,33 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testTypingAWholeTableInAnEmptyDocumentNeverLosesARow() throws {
+        let hosted = HostedEditor(chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        for table in [
+            ["| Name | Role |", "| --- | --- |", "| Ann | Lead |", "| Bob |  |"],
+            ["Name | Role", "--- | ---", "Ann | Lead", "Bob | Dev"]
+        ] {
+            for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                controller.loadDocument(text: "")
+                var rows = 0
+                for (index, line) in table.enumerated() {
+                    for key in [index == 0 ? first : "\n" + rest] + line.map(String.init) where !key.isEmpty {
+                        controller.textView.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
+                        hosted.refreshLayout()
+                        let tables = controller.documentState.currentPlan.pipeTables.map(\.rows.count)
+                        let typed = controller.textView.galleyTextStorage.string
+                        XCTAssertLessThanOrEqual(tables.count, 1, typed)
+                        XCTAssertGreaterThanOrEqual(tables.first ?? 0, rows, typed)
+                        rows = tables.first ?? 0
+                    }
+                }
+                XCTAssertEqual(rows, 4)
+            }
+        }
+    }
+
     func testTextAfterACodeBlockInAListIsNotDrawnAsCode() throws {
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
             let hosted = HostedEditor(chromeMode: mode)

@@ -1456,6 +1456,12 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
                 break;
             }
         }
+        // Galley: blanks at the end of the text end a table row, as in `| `.
+        if (valid_symbols[PIPE_TABLE_LINE_ENDING] && valid_symbols[TOKEN_EOF] &&
+            lexer->eof(lexer)) {
+            lexer->result_symbol = TOKEN_EOF;
+            return true;
+        }
         // We are not matching. This is where the parsing logic for most
         // "normal" token is. Most importantly parsing logic for the start of
         // new blocks.

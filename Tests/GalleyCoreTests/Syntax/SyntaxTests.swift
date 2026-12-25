@@ -337,6 +337,36 @@ final class SyntaxTests: XCTestCase {
         }
     }
 
+    /// A table is often typed at the very end of a text, where no line break follows the blank.
+    func testBlanksAtTheVeryEndOfTheTextKeepTheTable() {
+        func rows(in text: String) -> [String] {
+            let engine = DualGrammarEngine(text, stabilize: false)
+            XCTAssertFalse(engine.blockSExpression().contains("ERROR"), text)
+            var rows: [String] = []
+            engine.withBlockTree { tree in
+                SyntaxNode.forEachDescendant(of: tree.rootNode(), in: nil) { node in
+                    if SyntaxNode.isType(node, "pipe_table_row") {
+                        rows.append((engine.buffer.string(in: SyntaxNode.byteRange(of: node)) ?? "").trimmingCharacters(in: .whitespaces))
+                    }
+                    return true
+                }
+            }
+            return rows
+        }
+        for (table, lasts) in [
+            ("| a | b |\n| --- | --- |\n| x | y |\n", ["| ", "|  ", "|\t", "| a ", "| a | ", "| a | b | "]),
+            ("a|b\n---|---\n| x | y |\n", ["a ", "a| ", "a | ", "a | b ", "| "])
+        ] {
+            for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                for last in lasts {
+                    let text = first + (table + last).replacingOccurrences(of: "\n", with: "\n" + rest)
+                    XCTAssertEqual(rows(in: text), ["| x | y |", last.trimmingCharacters(in: .whitespaces)], text)
+                    XCTAssertEqual(rows(in: text), rows(in: text + "\n"), text)
+                }
+            }
+        }
+    }
+
     func testSyntaxCursorTrailingBlankLineLinearFallback() throws {
         let doc = "# Heading One\n\nFirst paragraph.\n\n\n\n## Heading Two\n\nSecond paragraph.\n\n\n"
         let engine = DualGrammarEngine(doc, stabilize: false)
