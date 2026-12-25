@@ -351,12 +351,14 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(try onDisk(desk), windowsFile)
         XCTAssertTrue(desk.controller.isDocumentDirty)
         XCTAssertEqual(encoding(desk), "Windows-1252")
+        XCTAssertEqual(desk.editor.documentState.metadata.encoding, .windows1252)
         undo(desk)
         XCTAssertFalse(desk.controller.isDocumentDirty, "that is what the file holds")
 
         XCTAssertEqual(chmod(desk.root.path, 0o755), 0)
         desk.type("😀")
         try await save(desk)
+        XCTAssertEqual(desk.conversionQuestions.count, 2, "Galley never converts a file unasked")
         XCTAssertEqual(try onDisk(desk), convertedFile)
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
