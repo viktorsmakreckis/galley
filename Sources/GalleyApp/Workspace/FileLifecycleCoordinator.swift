@@ -482,13 +482,18 @@ final class FileLifecycleCoordinator {
         let earlierSave = path.flatMap { document.lastSaves[$0] }
         let save = Task { @MainActor in
             await earlierSave?.value
-            let wentWell = await self.writeNow(
-                document,
-                to: chosenURL,
-                isCopy: isCopy,
-                saveAs: saveAs,
-                replacing: replaceable
-            )
+            // Meanwhile the user may have saved the text in another place, and it goes on from there.
+            let isWanted = saveAs.map(document.isOnItsWay) ?? true
+            var wentWell = true
+            if isWanted {
+                wentWell = await self.writeNow(
+                    document,
+                    to: chosenURL,
+                    isCopy: isCopy,
+                    saveAs: saveAs,
+                    replacing: replaceable
+                )
+            }
             if let workspaceCoordinator = self.controller?.workspaceCoordinator,
                let fileURL = editor.currentFileURL
             {

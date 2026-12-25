@@ -14,14 +14,18 @@ public enum GalleyEditorIOError: Error, Sendable, Equatable {
 
 struct ReloadDuringSaveAs: LocalizedError, Equatable {
     let fileName: String
-    let newFileName: String
+    let newFile: URL
 
     var errorDescription: String? {
         "“\(fileName)” can’t be reloaded now."
     }
 
     var recoverySuggestion: String? {
-        "The text on the page is still being saved as “\(newFileName)”. The version on the disk stays in “\(fileName)”."
+        let newName = newFile.lastPathComponent
+        let place = newName == fileName
+            ? "in the folder “\(newFile.deletingLastPathComponent().lastPathComponent)”"
+            : "as “\(newName)”"
+        return "The text on the page is still being saved \(place). The version on the disk stays where it is."
     }
 }
 
@@ -585,6 +589,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let fileURL = newURL ?? currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
+        let isOwnFile = isCurrentFile(fileURL)
+        saveCount += 1
+        let number = saveCount
+        if newURL != nil, isOwnFile {
+            // The user chose to stay, so an earlier Save As that is still running takes the document nowhere.
+            lastSaveAs = number
+        }
         try checkThatVersionIsChosen(for: fileURL)
         textView.breakUndoCoalescing()
 
@@ -594,13 +605,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
-        let isOwnFile = isCurrentFile(fileURL)
-        saveCount += 1
-        let number = saveCount
-        if newURL != nil, isOwnFile {
-            // The user chose to stay, so an earlier Save As that is still running takes the document nowhere.
-            lastSaveAs = number
-        }
         // A save that takes long can end when the document has another file.
         func isStillOpen() -> Bool {
             documentLoadGeneration == capturedLoadGeneration && currentFileURL == capturedFileURL
@@ -1075,11 +1079,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard let fileURL = currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
-        guard !isLeavingFile else {
-            throw ReloadDuringSaveAs(
-                fileName: fileURL.lastPathComponent,
-                newFileName: nextFile?.url.lastPathComponent ?? ""
-            )
+        if isLeavingFile, let nextFile {
+            throw ReloadDuringSaveAs(fileName: fileURL.lastPathComponent, newFile: nextFile.url)
         }
         // Undo has to bring this text back too.
         _ = textView.commitMarkedText()

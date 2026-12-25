@@ -47,6 +47,10 @@ public final class WarmWorkspaceStack {
         return saveAsCount
     }
 
+    func isOnItsWay(_ saveAs: Int) -> Bool {
+        newPlaces.contains { $0.saveAs == saveAs }
+    }
+
     /// One that failed takes the document nowhere. One that worked decides for all that were asked for before it.
     func endSaveAs(_ saveAs: Int, wentWell: Bool) {
         newPlaces.removeAll { $0.saveAs == saveAs || wentWell && $0.saveAs < saveAs }
