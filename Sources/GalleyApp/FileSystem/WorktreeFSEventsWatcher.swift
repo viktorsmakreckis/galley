@@ -287,10 +287,14 @@ public final class WorktreeFSEventsWatcher: Sendable {
         }
         workerQueue.async { [weak self] in
             self?.updateTree(changedPaths: nil, isRequested: true, generation: generation)
-            self?.generationLock.withLock { state in
-                if state.readingGeneration == generation {
-                    state.readingGeneration = nil
-                }
+        }
+    }
+
+    /// Comes before the answer is sent. Whoever gets that can ask for the next read.
+    private func endReading(generation: UInt64) {
+        generationLock.withLock { state in
+            if state.readingGeneration == generation {
+                state.readingGeneration = nil
             }
         }
     }
@@ -416,6 +420,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path, isCancelled: isCancelled)
             }
 
+            if isRequested {
+                endReading(generation: generation)
+            }
             if !isCancelled(), isRequested || updatedSnapshot != previousSnapshot {
                 snapshotLock.withLock { $0 = updatedSnapshot }
                 emit(
@@ -426,6 +433,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
         } catch WorktreeError.rootNotFound where previousSnapshot != nil && !isRequested {
             // The documents in it are reported missing.
         } catch let error as WorktreeError {
+            if isRequested {
+                endReading(generation: generation)
+            }
             emit(.treeUnreadable(error), generation: generation)
         } catch {
             // The walk was cancelled.
