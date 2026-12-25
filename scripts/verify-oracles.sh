@@ -260,7 +260,8 @@ cat > "$V11_CLAUSES" <<'EOF'
 6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
 EOF
 
-# The sentences of docs/v1.2/SPEC.md section 3 that hold since v1.2.0, in the same form.
+# The sentences of docs/v1.2/SPEC.md section 3, in the same form. A number such as 1.13 is the section whose "Done when"
+# says it, for sentences that belong to no oracle.
 V12_CLAUSES="$RUN_TMP_DIR/v12-clauses.txt"
 cat > "$V12_CLAUSES" <<'EOF'
 1 | Open, wheel, resize, toggle, Find, reload, relaunch and jump, one after another in each of the three real documents, keep the reader's line within 1 pt | V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheFirstSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheSecondSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheReadme
@@ -278,6 +279,7 @@ cat > "$V12_CLAUSES" <<'EOF'
 4 | Text comes back after a crash, and Undo brings back what a reload dropped | CrashRecoveryAndStuckSaveTests/testAFileAndANoteComeBackAndTheFileKeepsItsBytes; CrashRecoveryAndStuckSaveTests/testRecoveredTextOutlivesAnotherCrashAndCanBeSaved; CrashRecoveryAndStuckSaveTests/testTextsForOneFileNeverReplaceEachOther; ReloadUndoAndPlaceTests/testNoTextIsLostInAnyOrderOfEditsReloadsAndSaves; ReloadUndoAndPlaceTests/testUndoBringsBackTheEditsThatAReloadDropped
 4 | Unsaved text follows a file that is renamed, and stays when it is deleted | MovedAndDeletedFileTests/testARenameKeepsEditsUndoAndCaret; MovedAndDeletedFileTests/testADeletedFileCountsAsUnsaved; MovedAndDeletedFileTests/testAppsThatSaveThroughABackup
 5 | One word changed gives a one-line diff in a linked file with mixed line endings, and the link stays a link | V12OraclesTests/testOracle5OneWordIsAOneLineDiffInALinkedFileWithMixedEndings; ReloadUndoAndPlaceTests/testSavesChangeOnlyTheEditedLinesOfAMixedFile; SymlinkSaveTests/testASaveWritesTheFileAtTheEndOfTheLinks
+5 | One word changed gives a one-line diff in a file with a damaged byte, and the byte is still there | DamagedFilesTests/testOneWordIsAOneLineDiffNextToADamagedByte; DamagedFilesTests/testReloadsAndUndoKeepTheBytesOfTheirVersion; DamagedBytesAndEncodingTests/testAWordChangedNextToADamagedByteIsAOneLineDiff
 5 | Dates, access rules and second names survive a save, and a file that can't be replaced is written in place or refused with a reason | SaveDurabilityOraclesTests/testOracle5DatesAndAccessRulesSurviveASave; SaveDurabilityOraclesTests/testOracle5BothNamesOfAFileShowTheSavedText; SaveDurabilityOraclesTests/testOracle5AFileInAFolderWithoutWritePermissionCanBeSaved; SaveDurabilityOraclesTests/testOracle5AReadOnlyFileIsRefusedWithAReason
 6 | Every child keeps its parent after Tab, Shift+Tab, Return and paste, judged by cmark-gfm | ListStructureOracleTests/testTheTableInTheSpecification; ListStructureOracleTests/testEveryItemKeepsItsPlaceInRandomLists; ListStructureOracleTests/testReturnKeepsEveryItemWithItsParent; ListStructureOracleTests/testPasteKeepsEveryItemWithItsParent
 6 | The same in 3,000 random lists | full:step:v12_random_lists
@@ -289,7 +291,14 @@ cat > "$V12_CLAUSES" <<'EOF'
 7 | A missing file and a missing folder never block the app for a second or leave a blank window | V12OraclesTests/testOracle7AMissingFileAndAMissingFolder; MissingWorkspaceTests/testASlowDiskHoldsUpNothing; MissingWorkspaceTests/testClosingGoesToTheOneUsedLastThatCanBeRead
 7 | Neither does a save that never ends | V12OraclesTests/testOracle7ASaveThatNeverEnds; SlowSaveTests/testASaveThatNeverEndsHoldsUpNoOtherDocument; CrashRecoveryAndStuckSaveTests/testQuitAnywayBringsTheTextBack
 7 | Neither does a document that ends Galley on open, because the third start opens nothing by itself | V12OraclesTests/testOracle7ADocumentThatEndsGalleyOnOpen; CrashRecoveryAndStuckSaveTests/testTheThirdStartOpensNothingAndKeepsEverything
+7 | Neither does a folder with 18 levels of links, which opens in under 0.5 seconds and lists its 20 files once | V12OraclesTests/testOracle7AFolderWith18LevelsOfLinks; WorktreeLinkTests/testEighteenLevelsOfLinksListEveryFileOnce
+7 | Neither does a folder with an unreadable one in it, and the rest of it is listed | V12OraclesTests/testOracle7AnUnreadableSubfolder; BackgroundWalkAndSymlinkTreeTests/testAnUnreadableSubfolderDoesNotBlockTheFolder; BackgroundWalkAndSymlinkTreeTests/testAnUnreadableFolderIsNamed
+7 | Neither does a program or a 20 MB log, as long as nobody chose Open for the log | V12OraclesTests/testOracle7AProgramAndA20MBLog; BinaryAndLargeFileGuardTests/testEveryWayRefusesAProgramAndKeepsTheDocument; BinaryAndLargeFileGuardTests/testEveryWayAsksBeforeAVeryLargeFileAndCancelKeepsTheDocument
 8 | All of this runs before the tag on macos-15 and macos-26, and once on a Mac with the newest macOS | manual: CI runs the whole test suite on both, but this script and the sanitizers on macos-15 only; a full run of this script is the one on the Mac
+1.13 | https opens without a question, smb, ssh and shortcuts ask, and Cancel opens nothing | LinkNavigationEditorTests/testLinksToOtherAppsAndDisguisedLinksAskBeforeTheyOpen; LinkNavigationEditorTests/testTheLinkQuestionOnScreen; LinkOpenPolicyTests/testWebAndMailOpenAtOnceAndEverythingElseAsks
+1.14 | Every row of a 300 row table, with bold, code and links after the first screen, has the same columns at every scroll position | V12OraclesTests/testSection14EveryRowOfALongTableHasTheSameColumns; TableColumnStabilityTests/testScrollingMovesNoColumn; TableColumnStabilityTests/testOpeningARowMovesNoColumn
+1.14 | matrix[i][j] shows every character | LinkDefinitionEditorTests/testBracketsHideAndShowWithTheirDefinition; LinkDefinitionEditorTests/testALinkFarFromItsDefinitionChangesToo
+1.14 | Replace All of galley in CHANGELOG.md keeps all 57 links with the default button and changes all 65 matches with the other one, in one undo step | V12OraclesTests/testSection14ReplaceAllInTheChangelog; FindEditorTests/testEachAnswerIsOneUndoStep
 EOF
 
 named_tests() {
@@ -807,7 +816,8 @@ def read_clauses(path):
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             oracle, sentence, checks = (part.strip() for part in line.split(" | "))
-            clause = {"oracle": int(oracle), "sentence": sentence}
+            clause = {"section": oracle} if "." in oracle else {"oracle": int(oracle)}
+            clause["sentence"] = sentence
             if checks.startswith("manual:"):
                 clause["status"] = "not_automated"
                 clause["reason"] = checks[len("manual:"):].strip()
@@ -953,9 +963,10 @@ def oracle_status(statuses):
     return "NOT AUTOMATED" if "not_automated" in statuses else "SKIPPED"
 
 for version, clauses in (("v1.1", v11_clauses), ("v1.2", v12_clauses)):
-    for number in sorted({c["oracle"] for c in clauses}):
-        statuses = [c["status"] for c in clauses if c["oracle"] == number]
-        print(f"{version} oracle {number}: {oracle_status(statuses)} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
+    names = [f"section {c['section']}" if "section" in c else f"oracle {c['oracle']}" for c in clauses]
+    for name in dict.fromkeys(names):
+        statuses = [c["status"] for c, other in zip(clauses, names) if other == name]
+        print(f"{version} {name}: {oracle_status(statuses)} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
     for clause in clauses:
         if clause["status"] == "FAIL":
             print(f"  FAIL {clause['sentence']}: {', '.join(k for k, v in clause['checks'].items() if v == 'FAIL')}")

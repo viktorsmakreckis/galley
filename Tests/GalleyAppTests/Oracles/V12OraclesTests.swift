@@ -393,6 +393,229 @@ final class V12OraclesTests: FileLifecycleTestCase {
             return watch
         }
     }
+
+    // MARK: - 7. Never stuck, in a stranger's folder
+
+    private func titles(in sidebar: WorktreeSidebarView) -> [String] {
+        let outline = sidebar.outlineView
+        return (0..<outline.numberOfRows).compactMap { row in
+            let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true)
+            return cell?.subviews.lazy.compactMap { ($0 as? NSTextField)?.stringValue }.first
+        }
+    }
+
+    /// Every folder links twice to the next one, so there are 262,144 ways to the last one.
+    func testOracle7AFolderWith18LevelsOfLinks() async throws {
+        var timeToOpen = Duration.zero
+        try await assertNeverStuck("18 levels of links") {
+            var files = ["notes/README.md": "# Hello\n\nThe first page.\n"]
+            for level in 0...18 {
+                files["notes/level\(level)/note\(level).md"] = "A note.\n"
+            }
+            let desk = try makeDesk(files, watches: true)
+            for level in 0..<18 {
+                for side in ["left", "right"] {
+                    let link = desk.url("notes/level\(level)/\(side)").path
+                    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "../level\(level + 1)")
+                }
+            }
+            let sidebar = desk.controller.worktreeSidebarView
+
+            let watch = MainThreadWatch()
+            let start = ContinuousClock.now
+            try desk.controller.openWorkspace(at: desk.root)
+            try await waitUntil("the files never came") { sidebar.outlineView.numberOfRows == 20 }
+            timeToOpen = ContinuousClock.now - start
+            assertNotBlank(desk.controller, "18 levels of links")
+            sidebar.outlineView.expandItem(nil, expandChildren: true)
+            let titles = titles(in: sidebar)
+            XCTAssertEqual(titles.filter { $0.hasSuffix(".md") }.count, 20, "each file once")
+            XCTAssertEqual(titles.filter { $0.contains("→") }.count, 36, "the links are closed entries")
+            XCTAssertEqual(desk.text, files["notes/README.md"])
+            XCTAssertEqual(desk.errors.count, 0)
+            return watch
+        }
+        print("oracle7 18 levels of links: open after \(timeToOpen)")
+        XCTAssertLessThan(timeToOpen, .milliseconds(500))
+    }
+
+    func testOracle7AnUnreadableSubfolder() async throws {
+        try await assertNeverStuck("unreadable subfolder") {
+            let desk = try makeDesk(
+                ["notes/a.md": "# A\n\nThe first page.\n", "notes/docs/b.md": "# B\n", "notes/locked/c.md": "# C\n"], watches: true
+            )
+            let locked = desk.url("notes/locked").path
+            XCTAssertEqual(chmod(locked, 0), 0)
+            addTeardownBlock { chmod(locked, 0o755) }
+
+            let watch = MainThreadWatch()
+            try desk.controller.openWorkspace(at: desk.root)
+            try await waitUntil("the folder never opened") { desk.text == "# A\n\nThe first page.\n" }
+            let sidebar = desk.controller.worktreeSidebarView
+            sidebar.outlineView.expandItem(nil, expandChildren: true)
+            XCTAssertTrue(Set(titles(in: sidebar)).isSuperset(of: ["a.md", "docs", "b.md"]), "\(titles(in: sidebar))")
+            XCTAssertTrue(desk.controller.missingView.isHidden)
+            XCTAssertEqual(desk.errors.count, 0)
+            assertNotBlank(desk.controller, "a folder with an unreadable one in it")
+            return watch
+        }
+    }
+
+    /// The log counts only until the question is answered, so the answer here is Cancel.
+    func testOracle7AProgramAndA20MBLog() async throws {
+        let line = Data("2026-12-25 04:03:39 server: a request came in and was answered\n".utf8)
+        var log = Data(capacity: 20_000_000 + line.count)
+        while log.count < 20_000_000 {
+            log.append(line)
+        }
+        try await assertNeverStuck("program and log") {
+            let page = "# A\n\nThe open page.\n"
+            let desk = try makeDesk(["notes/a.md": page])
+            try FileManager.default.copyItem(atPath: "/bin/ls", toPath: desk.url("notes/ls").path)
+            try log.write(to: desk.url("notes/server.log"))
+            let controller = try XCTUnwrap(launch(["--open", desk.root.path], on: desk).windowController)
+            let window = try XCTUnwrap(controller.window)
+            @MainActor func text() -> String { controller.editorController.textView.galleyTextStorage.string }
+            try await waitUntil("the folder never opened") { text() == page }
+
+            let watch = MainThreadWatch()
+            for (name, words, button) in [
+                ("ls", "“ls” can’t be opened.", "OK"), ("server.log", "Do you want to open “server.log”?", "Cancel")
+            ] {
+                let outline = controller.worktreeSidebarView.outlineView
+                let row = try XCTUnwrap(titles(in: controller.worktreeSidebarView).firstIndex(of: name))
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                XCTAssertTrue(outline.sendAction(outline.action, to: outline.target))
+                try await waitUntil("\(name): Galley says nothing") { window.attachedSheet != nil }
+                // AppKit takes 0.3 s to show an alert and as long to put it away. A person can't click in between.
+                try await giveWrongFollowUpsTime()
+                XCTAssertTrue(texts(in: window.attachedSheet).contains(words), "\(texts(in: window.attachedSheet))")
+                try click(button, in: window.attachedSheet)
+                try await waitUntil("\(name): the message stays") { window.attachedSheet == nil }
+                try await giveWrongFollowUpsTime()
+                XCTAssertEqual(text(), page, name)
+                XCTAssertEqual(controller.activeRelativePath, "a.md", name)
+                assertNotBlank(controller, name)
+            }
+            return watch
+        }
+    }
+
+    // MARK: - Section 1.14. The page never misleads you
+
+    /// Measures the lines between the columns in a picture of the page, at every turn of the wheel.
+    func testSection14EveryRowOfALongTableHasTheSameColumns() throws {
+        let rows = (1...300).map { row in
+            switch row > 60 ? row % 4 : 3 {
+            case 0: "| Berth \(row) | **Heron and Tern** | Scrape the **whole** hull before the tide |"
+            case 1: "| Berth \(row) | `mooring --line` | Coil the rope |"
+            case 2: "| Berth \(row) | [Plover](https://example.com/boats/plover/history) | Oil the winch |"
+            default: "| Berth \(row) | Gull | Paint |"
+            }
+        }
+        let text = "# Harbour\n\n| Place | Boat | Work |\n| --- | --- | --- |\n" + rows.joined(separator: "\n") + "\n\nThe end\n"
+        for mode in EditorChromeMode.allCases {
+            let file = try makeFolder().appendingPathComponent("harbour.md")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            let page = try OraclePage(file, mode, "\(mode)")
+            defer { page.reader.close() }
+            page.reader.window.appearance = NSAppearance(named: .aqua)
+            page.reader.finishEvent()
+            let first = try XCTUnwrap(page.columnLines(inRows: 3...304)[3], page.name)
+            XCTAssertEqual(first.count, 4, "\(mode): both edges of the table and two lines between its columns")
+            var seen: Set<Int> = []
+            func look(_ moment: String) {
+                let lines = page.columnLines(inRows: 3...304)
+                XCTAssertEqual(lines.filter { $0.value != first }.map(\.key).sorted(), [], "\(mode), \(moment): rows with other columns")
+                seen.formUnion(lines.keys)
+            }
+            look("opened")
+            var turns = 0
+            while page.reader.lines.last?.number != page.reader.lineCount, turns < 200 {
+                page.reader.turnWheel(by: 240)
+                turns += 1
+                look("turn \(turns)")
+            }
+            XCTAssertEqual(seen.count, 301, "\(mode): rows that were never on the page")
+            for part in [0.4, 0.8, 0] as [CGFloat] {
+                page.reader.jump(to: part)
+                look("at \(part)")
+            }
+        }
+    }
+
+    /// The text of v1.1.0, where 57 of 65 matches are in the addresses of links. The file itself grows.
+    func testSection14ReplaceAllInTheChangelog() throws {
+        let changelog = try String(contentsOf: OraclePage.fixtures.appendingPathComponent("v1.1.0_CHANGELOG.md"), encoding: .utf8)
+        func addresses(_ text: String) -> [String] {
+            text.matches(of: /\]\(([^)]*)\)/).map { String($0.1) }
+        }
+        let everything = changelog.replacingOccurrences(of: "galley", with: "harbour", options: .caseInsensitive)
+        var inText = ""
+        // Every address starts after `](` and ends at the next `)`.
+        for (index, part) in changelog.components(separatedBy: "](").enumerated() {
+            let end = index == 0 ? part.startIndex : try XCTUnwrap(part.firstIndex(of: ")"))
+            inText += (index == 0 ? "" : "](") + part[..<end]
+                + part[end...].replacingOccurrences(of: "galley", with: "harbour", options: .caseInsensitive)
+        }
+        XCTAssertEqual(addresses(changelog).filter { $0.contains("galley") }.count, 57)
+
+        for (replacesAll, expected, count) in [(false, inText, "8 replaced"), (true, everything, "65 replaced")] {
+            let editor = openEditor(changelog)
+            editor.openFind("galley", replacement: "harbour")
+            XCTAssertEqual(editor.count, "1 of 65, 57 hidden")
+            editor.bar.replaceAllButton.performClick(nil)
+            editor.finishEvent()
+            XCTAssertEqual(editor.text, changelog, "the first press only asks")
+            XCTAssertEqual(editor.bar.replaceButton.title, "Replace 8 in Text")
+            XCTAssertEqual(editor.bar.replaceAllButton.title, "Replace All 65")
+            if replacesAll {
+                editor.bar.replaceAllButton.performClick(nil)
+                editor.finishEvent()
+            } else {
+                // Return presses the default button.
+                editor.press(.enter)
+            }
+            XCTAssertEqual(editor.text, expected, count)
+            XCTAssertEqual(editor.count, count)
+            let kept = addresses(editor.text).filter { $0.contains("viktorsmakreckis/galley") }.count
+            XCTAssertEqual(kept, replacesAll ? 0 : 57, count)
+            editor.undo()
+            XCTAssertEqual(editor.text, changelog, "one Undo brings everything back")
+            XCTAssertFalse(editor.textView.undoManager!.canUndo, "one step")
+        }
+    }
+}
+
+private extension OraclePage {
+    /// Where the vertical lines of the table stand in each of these lines of the file that is on the page as a whole.
+    func columnLines(inRows rows: ClosedRange<Int>) -> [Int: [Int]] {
+        let shot = Shot(of: reader.editor.scrollView)
+        let clip = reader.editor.scrollView.contentView.frame
+        var places: [Int: [Int]] = [:]
+        for line in reader.lines where rows.contains(line.number) && line.bottom - line.top > 16 {
+            // The room above and below the words. The first and the last row have round corners on one side.
+            let heights = switch line.number {
+            case rows.lowerBound: [line.bottom - 6, line.bottom - 4]
+            case rows.upperBound: [line.top + 4, line.top + 6]
+            default: [line.top + 4, line.bottom - 4]
+            }
+            guard line.top >= 0, line.bottom <= reader.pageHeight else {
+                continue
+            }
+            let pixelRows = heights.map { Int((clip.minY + $0) * CGFloat(shot.scale)) }
+            let left = Int(clip.minX + reader.textView.textContainerOrigin.x - 8) * shot.scale
+            let right = Int(clip.maxX) * shot.scale - 1
+            let grounds = pixelRows.map { [shot.color(left, $0), shot.commonColor(in: (left, right, $0, $0))] }
+            func isLine(_ x: Int) -> Bool {
+                zip(pixelRows, grounds).allSatisfy { y, grounds in
+                    grounds.allSatisfy { Shot.differ(shot.color(x, y), $0, by: 3) }
+                }
+            }
+            places[line.number] = (left + 1...right).filter { isLine($0) && !isLine($0 - 1) }
+        }
+        return places
+    }
 }
 
 private extension Shot {
