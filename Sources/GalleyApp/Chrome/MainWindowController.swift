@@ -574,6 +574,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
     public var askAboutLargeFile: LargeFilePrompt = UnopenedFilePrompts.showLargeFileSheet
     public var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var askToConvert: ConversionPrompt = SavePrompts.showConversionSheet
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -1372,6 +1373,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         askWhereToSave = { _, _, answer in answer(nil) }
         askAboutLink = { _, _, answer in answer(false) }
         askAboutLargeFile = { _, _, answer in answer(true) }
+        askToConvert = { _, _, answer in answer(false) }
     }
 
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {

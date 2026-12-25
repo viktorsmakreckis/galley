@@ -15,6 +15,8 @@ class FileLifecycleTestCase: XCTestCase {
         var suggestions: [SaveLocationSuggestion] = []
         var linkQuestions: [LinkQuestion] = []
         var agreesToLinks = true
+        var conversionQuestions: [SaveFailure] = []
+        var agreesToConvert = false
         var errors: [any Error] = []
         var replies: [Bool] = []
         var ignoredCommands = 0
@@ -73,6 +75,11 @@ class FileLifecycleTestCase: XCTestCase {
                 guard let self else { return }
                 linkQuestions.append(question)
                 completion(agreesToLinks)
+            }
+            controller.askToConvert = { [weak self] _, failure, completion in
+                guard let self else { return completion(false) }
+                conversionQuestions.append(failure)
+                completion(agreesToConvert)
             }
         }
 

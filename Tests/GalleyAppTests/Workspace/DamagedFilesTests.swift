@@ -1,0 +1,529 @@
+import AppKit
+import XCTest
+@testable import GalleyApp
+@testable import GalleyCore
+
+/// Files with bytes that are no UTF-8, and files in Windows-1252, from opening to saving.
+@MainActor
+final class DamagedFilesTests: FileLifecycleTestCase {
+    /// `¿` is the byte FF, and `¡` the byte 81.
+    private func bytes(_ text: String) -> Data {
+        var bytes = Data()
+        for character in text {
+            switch character {
+            case "¿": bytes.append(0xFF)
+            case "¡": bytes.append(0x81)
+            default: bytes += Data(String(character).utf8)
+            }
+        }
+        return bytes
+    }
+
+    private let standIn = "\u{10FFFF}"
+    /// Enough letters of two bytes for eight damaged ones.
+    private let latvian = "# Rīga, Jūrmala, Rēzekne, Ķekava, Līvāni, Ērgļi\n\n"
+
+    private func open(_ data: Data, watches: Bool = false) async throws -> Desk {
+        let desk = try makeDesk(watches: watches)
+        try data.write(to: desk.url("notes/a.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        if watches {
+            try await letTheWatchersStart(desk)
+        }
+        return desk
+    }
+
+    private func onDisk(_ desk: Desk, _ path: String = "notes/a.md") throws -> Data {
+        try Data(contentsOf: desk.url(path))
+    }
+
+    private func save(_ desk: Desk) async throws {
+        desk.press("s")
+        try await waitForSaves(desk)
+    }
+
+    private func select(_ needle: String, _ desk: Desk) {
+        desk.editor.setSelection((desk.text as NSString).range(of: needle))
+    }
+
+    private func undo(_ desk: Desk) {
+        desk.editor.undoManager(for: desk.editor.textView)?.undo()
+    }
+
+    private func encoding(_ desk: Desk) -> String {
+        desk.controller.statusStripView.model.encodingDisplay
+    }
+
+    /// With pasteboards of its own, so that a test never touches the one of the user.
+    private func makePasteboard(_ text: String? = nil) -> NSPasteboard {
+        let pasteboard = NSPasteboard.withUniqueName()
+        addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
+        if let text {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+        return pasteboard
+    }
+
+    // MARK: - Saving
+
+    func testOneWordIsAOneLineDiffNextToADamagedByte() async throws {
+        func git(_ desk: Desk, _ arguments: String...) throws -> String {
+            try OracleProcessRunner.runGit(arguments, in: desk.root).stdout
+        }
+        let contents = [
+            latvian + "caf¿ bar\n\nold prose\n", latvian + "¡¿\r\n\nold prose\r\nx\r", "\u{FEFF}" + latvian + "¿ old prose"
+        ]
+        for content in contents {
+            let desk = try await open(bytes(content))
+            _ = try git(desk, "init", "-q")
+            _ = try git(desk, "add", ".")
+            XCTAssertTrue(encoding(desk).hasPrefix("UTF-8"))
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+
+            select("old", desk)
+            desk.typeKeys("new")
+            try await save(desk)
+            XCTAssertEqual(try onDisk(desk), bytes(content.replacingOccurrences(of: "old", with: "new")))
+            // Git takes `\r` for a part of the line.
+            XCTAssertEqual(try git(desk, "diff", "--numstat"), "1\t1\ta.md\n")
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+
+            desk.saveTo = desk.url("notes/other.md")
+            desk.press("S", [.command, .shift])
+            try await waitUntil { desk.openFiles == ["other.md"] }
+            XCTAssertEqual(try onDisk(desk, "notes/other.md"), try onDisk(desk))
+        }
+    }
+
+    func testReloadsAndUndoKeepTheBytesOfTheirVersion() async throws {
+        let damaged = bytes(latvian + "¿ one\n")
+        // Its last character is no stand-in.
+        let healthy = Data((latvian + "\(standIn) two\n").utf8)
+        let desk = try await open(damaged, watches: true)
+        for next in [healthy, damaged, healthy] {
+            try next.write(to: desk.url("notes/a.md"), options: .atomic)
+            try await waitUntil { desk.editor.documentState.metadata.hasDamagedBytes == (next == damaged) }
+        }
+        XCTAssertTrue(desk.text.hasSuffix("\(standIn) two\n"))
+        desk.type("x")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), Data("x".utf8) + healthy)
+
+        undo(desk)
+        undo(desk)
+        XCTAssertTrue(desk.text.hasSuffix("\(standIn) one\n"))
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), damaged)
+    }
+
+    // MARK: - On the page
+
+    private func drawn(_ needle: String, _ editor: EditorHarness) -> String {
+        (editor.fragment(of: needle).textElement as? NSTextParagraph)?.attributedString.string ?? ""
+    }
+
+    private func openEditor(damaged content: String) -> EditorHarness {
+        let editor = openEditor("")
+        let document = FileCodec.decode(bytes(latvian + content))
+        XCTAssertTrue(document.metadata.hasDamagedBytes)
+        editor.controller.loadDocument(text: document.text, metadata: document.metadata)
+        editor.layout()
+        return editor
+    }
+
+    func testThePageShowsAReplacementCharacter() throws {
+        let editor = openEditor(damaged: """
+            plain caf¿ bar
+
+            ```sw¿ft
+            let x = "¿"
+            ```
+
+            | ab¿c | **d¿** |
+            | --- | --- |
+            | one | two |
+
+            ## Head¿ing
+
+            end
+            """)
+        let shown = "\u{FFFD}\u{034F}"
+        XCTAssertEqual(drawn("plain", editor), "plain caf\(shown) bar\n")
+        XCTAssertEqual(drawn("let x", editor), "let x = \"\(shown)\"\n")
+        XCTAssertEqual(drawn("Head", editor), "## Head\(shown)ing\n")
+        XCTAssertFalse(editor.textView.accessibilityValue()?.contains(standIn) ?? true)
+        XCTAssertTrue(editor.textView.accessibilityValue()?.contains("caf\(shown) bar") ?? false)
+        XCTAssertEqual(editor.textView.accessibilityNumberOfCharacters(), editor.textView.accessibilityValue()?.utf16.count)
+        XCTAssertEqual(
+            DocumentSymbolExtractor.extract(from: editor.controller.documentState.engine).map(\.title),
+            ["Rīga, Jūrmala, Rēzekne, Ķekava, Līvāni, Ērgļi", "Head\u{FFFD}ing"]
+        )
+
+        guard case .pipeTable(let row) = editor.fragment(of: "ab").decoration.blockSurface else {
+            return XCTFail("no table")
+        }
+        XCTAssertEqual(row.cells.map(\.displayAttributedString.string), ["ab\(shown)c", "d\(shown)"])
+        // All of it is as long as in the text, so the places still fit.
+        XCTAssertEqual(row.cells[0].proseToSourceUTF16Offsets.last, editor.range("ab\(standIn)c").upperBound)
+        XCTAssertTrue(editor.text.contains("caf\(standIn) bar"))
+    }
+
+    func testTheCaretTakesItForOneCharacter() {
+        let editor = openEditor(damaged: "caf¿¿x")
+        let textView = editor.textView
+        let start = editor.range("caf").upperBound
+        textView.setSelectedRange(NSRange(location: start, length: 0))
+        var places: [Int] = []
+        for _ in 0..<3 {
+            textView.moveRight(nil)
+            places.append(textView.selectedRange().location - start)
+        }
+        XCTAssertEqual(places, [2, 4, 5])
+        for _ in 0..<2 {
+            textView.moveLeft(nil)
+        }
+        XCTAssertEqual(textView.selectedRange().location, start + 2)
+        textView.moveRightAndModifySelection(nil)
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: start + 2, length: 2))
+
+        let before = editor.text
+        textView.setSelectedRange(NSRange(location: start + 2, length: 0))
+        textView.deleteBackward(nil)
+        XCTAssertTrue(editor.text.hasSuffix("caf\(standIn)x"))
+        editor.controller.undoManager(for: textView)?.undo()
+        XCTAssertEqual(editor.text, before)
+
+        // No click ends up in the middle of it.
+        let frame = editor.controller.selectionFrames(for: NSRange(location: start, length: 2)).first ?? .null
+        XCTAssertGreaterThan(frame.width, 4)
+        for x in stride(from: frame.minX - 3, through: frame.maxX + 3, by: 1) {
+            let place = textView.characterIndexForInsertion(at: NSPoint(x: x, y: frame.midY)) - start
+            XCTAssertNotEqual(place, 1, "\(x)")
+        }
+    }
+
+    // MARK: - Out of the document
+
+    func testWhatLeavesTheDocumentHasAReplacementCharacter() throws {
+        let editor = openEditor(damaged: "caf¿ [x](r¿.md) [y][z] end\n\n[z]: /¿ \"t¿\"\n")
+        let textView = editor.textView
+        let line = editor.range("caf\(standIn) [x](r\(standIn).md) [y][z] end")
+        let clean = "caf\u{FFFD} [x](r\u{FFFD}.md) [y][z] end"
+
+        textView.pasteboard = makePasteboard()
+        textView.focusContextProvider = { .editor }
+        textView.setSelectedRange(line)
+        XCTAssertEqual(textView.performCopyMarkdown(), .wroteMarkdown(clean))
+        XCTAssertEqual(textView.pasteboard.string(forType: .string), clean)
+
+        guard case .wroteRichText(let payload) = textView.performCopyRenderedRichText() else {
+            return XCTFail("nothing copied")
+        }
+        let healthy = DualGrammarEngine(editor.text.replacingOccurrences(of: standIn, with: "\u{FFFD}"))
+        let healthyLine = (healthy.buffer.fullString() as NSString).range(of: clean)
+        XCTAssertEqual(
+            payload, ClipboardFormatter.formatRenderedRichText(in: healthy, utf16Range: UTF16Range(nsRange: healthyLine)!)
+        )
+        XCTAssertTrue(payload.html.contains("caf\u{FFFD}"))
+
+        // Text that is dragged out, and Services.
+        let other = makePasteboard()
+        XCTAssertTrue(textView.writeSelection(to: other, types: textView.writablePasteboardTypes))
+        XCTAssertEqual(other.string(forType: .string), clean)
+        for type in other.types ?? [] {
+            let text = String(decoding: other.data(forType: type) ?? Data(), as: UTF8.self)
+            XCTAssertFalse(text.contains(standIn), type.rawValue)
+        }
+    }
+
+    /// AppKit always cuts to the pasteboard of the user.
+    func testCutAndUndo() {
+        let editor = openEditor(damaged: "caf¿ end")
+        let saved = GalleyPasteboardSnapshot.capture()
+        defer { saved.restore() }
+        editor.textView.setSelectedRange(editor.range("caf\(standIn)"))
+        editor.textView.cut(nil)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "caf\u{FFFD}")
+        XCTAssertTrue(editor.text.hasSuffix("\n end"))
+        editor.controller.undoManager(for: editor.textView)?.undo()
+        XCTAssertTrue(editor.text.hasSuffix("caf\(standIn) end"))
+    }
+
+    /// There, the character is one like any other.
+    func testAHealthyFileCopiesTheCharacterItself() {
+        let editor = openEditor("a \(standIn) b")
+        editor.textView.pasteboard = makePasteboard()
+        editor.textView.focusContextProvider = { .editor }
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 6))
+        XCTAssertEqual(editor.textView.performCopyMarkdown(), .wroteMarkdown("a \(standIn) b"))
+        editor.textView.setSelectedRange(NSRange(location: 6, length: 0))
+        editor.textView.pasteText(asIs: true, actionName: "Paste")
+        XCTAssertEqual(editor.text, "a \(standIn) ba \(standIn) b")
+    }
+
+    // MARK: - Into the document
+
+    /// Such a character of another app must not become a byte.
+    func testWhatComesFromOutsideNeverBecomesAByte() throws {
+        let foreign = "in\u{10FF80}\(standIn)"
+        let clean = "in\u{FFFD}\u{FFFD}"
+        let ways: [(String, (EditorHarness) -> Void)] = [
+            ("paste", { $0.textView.pasteText(asIs: false, actionName: "Paste") }),
+            ("paste as is", { $0.textView.pasteText(asIs: true, actionName: "Paste") }),
+            ("drop", { XCTAssertTrue($0.textView.dropText(from: $0.textView.pasteboard)) }),
+            ("service", { XCTAssertTrue($0.textView.readSelection(from: $0.textView.pasteboard, type: .string)) })
+        ]
+        for (name, insert) in ways {
+            let editor = openEditor(damaged: "caf¿ end")
+            editor.textView.pasteboard = makePasteboard(foreign)
+            editor.textView.setSelectedRange(editor.range(" end"))
+            insert(editor)
+            XCTAssertTrue(editor.text.hasSuffix("caf\(standIn)\(clean)"), "\(name): \(editor.text.suffix(12))")
+            let saved = try FileCodec.encode(editor.text, metadata: editor.controller.documentState.metadata)
+            XCTAssertEqual(saved, bytes(latvian + "caf¿" + clean), name)
+        }
+    }
+
+    func testFindAndReplace() throws {
+        let editor = openEditor(damaged: "caf¿ b¡r end")
+        let buffer = editor.controller.documentState.engine.buffer
+        let found = try DocumentSearchEngine.search("\u{FFFD}", in: buffer).get()
+        XCTAssertEqual(found.map(\.range.nsRange), [editor.range(standIn), editor.range("\u{10FF81}")])
+        XCTAssertEqual(try DocumentSearchEngine.search("CAF\u{FFFD} b", in: buffer).get().count, 1)
+
+        editor.openFind("end", replacement: "e\u{10FF80}")
+        editor.find.findBarReplaceAll(editor.bar)
+        XCTAssertTrue(editor.text.hasSuffix("caf\(standIn) b\u{10FF81}r e\u{FFFD}"), "\(editor.text.suffix(12))")
+    }
+
+    // MARK: - Convert to UTF-8
+
+    private let windowsFile = Data([0x93, 0x63, 0x61, 0x66, 0xE9, 0x94, 0x0D, 0x0A, 0x81, 0x0A])
+    private let windowsText = "“café”\n\u{81}\n"
+    private var convertedFile: Data { Data("😀“café”\r\n\u{81}\n".utf8) }
+
+    func testOnlyTheButtonConvertsAFile() async throws {
+        let desk = try await open(windowsFile)
+        XCTAssertEqual(desk.text, windowsText)
+        XCTAssertEqual(encoding(desk), "Windows-1252")
+        desk.type("x")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), Data("x".utf8) + windowsFile)
+        XCTAssertEqual(desk.conversionQuestions, [])
+        undo(desk)
+        try await save(desk)
+
+        desk.type("😀")
+        for count in 1...2 {
+            try await save(desk)
+            XCTAssertEqual(desk.conversionQuestions.count, count, "every try asks")
+            XCTAssertEqual(try onDisk(desk), windowsFile)
+            XCTAssertEqual(desk.text, "😀" + windowsText)
+            XCTAssertEqual(encoding(desk), "Windows-1252")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+        }
+
+        desk.agreesToConvert = true
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), convertedFile)
+        XCTAssertEqual(desk.text, "😀" + windowsText)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+
+        undo(desk)
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), Data("“café”\r\n\u{81}\n".utf8), "it stays UTF-8")
+        XCTAssertEqual(desk.conversionQuestions.count, 3)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    func testAConversionThatFailsChangesNothing() async throws {
+        let desk = try await open(windowsFile)
+        desk.type("😀")
+        desk.agreesToConvert = true
+        // Such a file is written in place, and there is no place for the copy that has to come first.
+        XCTAssertEqual(chmod(desk.root.path, 0o555), 0)
+        try await save(desk)
+        XCTAssertEqual(desk.errors.count, 1)
+        XCTAssertEqual(try onDisk(desk), windowsFile)
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertEqual(encoding(desk), "Windows-1252")
+        undo(desk)
+        XCTAssertFalse(desk.controller.isDocumentDirty, "that is what the file holds")
+
+        XCTAssertEqual(chmod(desk.root.path, 0o755), 0)
+        desk.type("😀")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), convertedFile)
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testAFileThatChangesDuringTheQuestionIsNotReplaced() async throws {
+        let desk = try await open(windowsFile)
+        desk.type("😀")
+        let newer = Data("newer\n".utf8)
+        desk.controller.askToConvert = { _, _, completion in
+            try? newer.write(to: desk.url("notes/a.md"), options: .atomic)
+            completion(true)
+        }
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), newer)
+        XCTAssertEqual(desk.text, "😀" + windowsText)
+        XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        XCTAssertEqual((desk.errors as? [SaveFailure])?.map(\.reason), [.changedOnDisk])
+    }
+
+    func testAQuitGoesOnAfterTheConversion() async throws {
+        for agrees in [false, true] {
+            let desk = try await open(windowsFile)
+            desk.type("😀")
+            desk.answers = [.save]
+            desk.agreesToConvert = agrees
+            XCTAssertEqual(desk.quit(), .terminateLater)
+            try await waitUntil { desk.replies == [agrees] }
+            XCTAssertEqual(try onDisk(desk), agrees ? convertedFile : windowsFile)
+            XCTAssertEqual(desk.conversionQuestions.count, 1)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
+    }
+
+    func testSaveAsConvertsOnlyTheNewFile() async throws {
+        let desk = try await open(windowsFile)
+        desk.type("😀")
+        desk.agreesToConvert = true
+        saveCopy(desk, to: "notes/new.md")
+        try await waitUntil { desk.openFiles == ["new.md"] }
+        try await waitForSaves(desk)
+        XCTAssertEqual(try onDisk(desk, "notes/new.md"), convertedFile)
+        XCTAssertEqual(try onDisk(desk), windowsFile)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    /// The real sheets. The one about the slow save makes room for the question, and closing goes on after the answer.
+    func testTheQuestionTakesThePlaceOfTheSheetAboutASlowSave() async throws {
+        let desk = try await open(windowsFile)
+        desk.controller.askToConvert = SavePrompts.showConversionSheet
+        desk.type("x")
+        let disk = try await startSlowSave(desk, of: "notes/a.md")
+        desk.type("😀")
+        desk.press("s")
+        desk.answers = [.save]
+        desk.press("w")
+        let window = desk.controller.window!
+        try await waitUntil("no sheet about the slow save") {
+            self.texts(in: window.attachedSheet).contains { $0.contains("still being saved") }
+        }
+
+        // A copy gets another encoding, and the document keeps its own.
+        desk.saveTo = desk.url("copy.md")
+        try click("Save a Copy…", in: window.attachedSheet)
+        try await waitUntil("no question about the copy") {
+            self.texts(in: window.attachedSheet).contains("“copy.md” couldn’t be saved.")
+        }
+        try click("Convert to UTF-8", in: window.attachedSheet)
+        try await waitUntil { (try? self.onDisk(desk, "copy.md")) == Data("😀x“café”\r\n\u{81}\n".utf8) }
+        XCTAssertEqual(encoding(desk), "Windows-1252")
+        try await waitUntil("the sheet about the slow save is not back") {
+            self.texts(in: window.attachedSheet).contains { $0.contains("still being saved") }
+        }
+
+        disk.letGo()
+        try await waitUntil("no question") {
+            self.texts(in: window.attachedSheet).contains("“a.md” couldn’t be saved.")
+        }
+        XCTAssertEqual(try onDisk(desk), Data("x".utf8) + windowsFile)
+        let buttons = views(NSButton.self, in: window.attachedSheet).map(\.title).filter { !$0.isEmpty }
+        XCTAssertEqual(Set(buttons), ["Convert to UTF-8", "Cancel"])
+        try click("Convert to UTF-8", in: window.attachedSheet)
+        try await waitUntil("not closed") { !desk.openFiles.contains("a.md") }
+        XCTAssertEqual(try onDisk(desk), Data("😀x“café”\r\n\u{81}\n".utf8))
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    // MARK: - Everything at once
+
+    /// Damages a file, changes one word in it, saves, and looks at every other byte. `GALLEY_DAMAGED_FILES=0..<5000` runs
+    /// other files.
+    func testRandomDamageStaysWhereItIs() async throws {
+        let range = ProcessInfo.processInfo.environment["GALLEY_DAMAGED_FILES"] ?? "0..<60"
+        let bounds = range.components(separatedBy: "..<").compactMap(Int.init)
+        let editor = openEditor("")
+        let desk = try makeDesk()
+        let url = desk.url("notes/a.md")
+        var changed: [TextEncoding: Int] = [:]
+        for seed in bounds[0]..<bounds[1] {
+            var dice = OraclePRNG(seed: UInt64(seed))
+            let file = Self.damagedFile(&dice)
+            try file.write(to: url)
+            try editor.controller.loadFile(at: url)
+            _ = try await editor.controller.saveDocument()
+            XCTAssertEqual(try Data(contentsOf: url), file, "seed \(seed), nothing changed")
+
+            let words = (0..<8).map { "word\($0);" }.filter { word in
+                file.range(of: Data(word.utf8)) != nil && (editor.text as NSString).range(of: word).location != NSNotFound
+            }
+            guard !words.isEmpty else {
+                continue
+            }
+            let word = words[dice.nextInt(upperBound: words.count)]
+            let new = ["", "x", "two words", "ā"][dice.nextInt(upperBound: 4)]
+            editor.textView.breakUndoCoalescing()
+            editor.textView.insertText(new, replacementRange: (editor.text as NSString).range(of: word))
+            editor.textView.breakUndoCoalescing()
+            var expected = file
+            expected.replaceSubrange(file.range(of: Data(word.utf8))!, with: Data(new.utf8))
+            let encoding = editor.controller.documentState.metadata.encoding
+            do {
+                _ = try await editor.controller.saveDocument()
+                XCTAssertEqual(try Data(contentsOf: url), expected, "seed \(seed), \(word) to \(new)")
+            } catch CoordinatedDocumentIOError.codecError {
+                XCTAssertEqual(encoding, .windows1252)
+                XCTAssertEqual(new, "ā")
+                XCTAssertEqual(try Data(contentsOf: url), file, "seed \(seed), refused")
+            }
+            changed[encoding, default: 0] += 1
+
+            editor.controller.undoManager(for: editor.textView)?.undo()
+            _ = try await editor.controller.saveDocument()
+            XCTAssertEqual(try Data(contentsOf: url), file, "seed \(seed), back again")
+        }
+        print("[DamagedFiles] \(range): \(changed)")
+        XCTAssertGreaterThan(changed[.utf8] ?? 0, (bounds[1] - bounds[0]) / 3)
+        XCTAssertGreaterThan(changed[.windows1252] ?? 0, 0)
+    }
+
+    private static func damagedFile(_ dice: inout OraclePRNG) -> Data {
+        let words = ["Rīga", "ērgļi", "plain", "日本語", "😀", "**bold**", "- item", "| a | b |", "`code`", "\u{FFFD}", "e\u{301}"]
+        let endings = [["\n"], ["\r\n"], ["\r"], ["\n", "\r\n", "\r"]][dice.nextInt(upperBound: 4)]
+        // Without many letters of several bytes, it is a file in Windows-1252.
+        let usesWords = dice.nextInt(upperBound: 5) > 0 ? words : ["plain", "- item"]
+        var text = dice.nextInt(upperBound: 6) == 0 ? "\u{FEFF}" : ""
+        for number in 0..<8 {
+            for _ in 0..<dice.nextInt(upperBound: 6) {
+                text += usesWords[dice.nextInt(upperBound: usesWords.count)] + " "
+            }
+            text += "word\(number);" + (dice.nextInt(upperBound: 4) == 0 ? "" : endings[dice.nextInt(upperBound: endings.count)])
+        }
+        var file = Data(text.utf8)
+        for _ in 0...dice.nextInt(upperBound: 5) {
+            let place = dice.nextInt(upperBound: file.count)
+            switch dice.nextInt(upperBound: 4) {
+            case 0:
+                file.insert(UInt8(0x80 + dice.nextInt(upperBound: 0x80)), at: place)
+            case 1:
+                file[place] = UInt8(0x80 + dice.nextInt(upperBound: 0x80))
+            case 2:
+                // Often leaves a part of a letter behind.
+                file.remove(at: file.indices.first { $0 >= place && file[$0] >= 0x80 } ?? place)
+            default:
+                let more = (0..<3).map { _ in UInt8(1 + dice.nextInt(upperBound: 0xFF)) }
+                file.insert(contentsOf: more, at: place)
+            }
+        }
+        return file
+    }
+}

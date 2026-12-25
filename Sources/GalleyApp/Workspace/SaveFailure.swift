@@ -51,7 +51,8 @@ struct SaveFailure: LocalizedError, Equatable {
             return "A link was changed in the meantime and leads to another file now. "
                 + "Save again to write to that one."
         case .unsupportedCharacter(let character, let encoding):
-            return "The file uses the \(encoding) text encoding, which has no “\(character)”."
+            return "The file uses the \(encoding) text encoding, which has no “\(character)”. "
+                + "Convert to UTF-8 writes the whole file in UTF-8, which has every character."
         case .readOnly(.permissions):
             return "You can only read this file, so it stays as it is. Allow writing with Get Info in the Finder "
                 + "and save again, or choose Save As to use another name."
@@ -83,6 +84,20 @@ struct SaveFailure: LocalizedError, Equatable {
         }
     }
 
+    /// The character itself, or its number when there is nothing to see.
+    private static func name(of scalar: UInt32) -> String {
+        guard let scalar = Unicode.Scalar(scalar) else {
+            return "?"
+        }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .nonspacingMark, .spacingMark, .enclosingMark, .spaceSeparator, .lineSeparator,
+             .paragraphSeparator, .privateUse, .unassigned:
+            return String(format: "U+%04X", scalar.value)
+        default:
+            return String(scalar)
+        }
+    }
+
     private static func reason(for error: any Error, isTextKept: Bool) -> Reason {
         switch error {
         case let failure as SaveFailure:
@@ -90,7 +105,7 @@ struct SaveFailure: LocalizedError, Equatable {
         case GalleyEditorIOError.changedOnDisk:
             return .changedOnDisk
         case CoordinatedDocumentIOError.codecError(.unrepresentableScalar(let scalar, let encoding)):
-            return .unsupportedCharacter(Unicode.Scalar(scalar).map(String.init) ?? "?", encoding: encoding.displayName)
+            return .unsupportedCharacter(name(of: scalar), encoding: encoding.displayName)
         case CoordinatedDocumentIOError.atomicWriteError(.targetChanged):
             return .nameTakenMeanwhile
         case CoordinatedDocumentIOError.atomicWriteError(.targetMissing):

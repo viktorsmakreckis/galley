@@ -446,11 +446,15 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         desk.type("😀")
         desk.answers = [.save]
         desk.press("w")
-        try await waitUntil { !desk.errors.isEmpty }
+        try await waitUntil { !desk.conversionQuestions.isEmpty }
+        try await waitForSaves(desk)
         XCTAssertEqual(
-            (desk.errors.first as? SaveFailure)?.recoverySuggestion,
-            "The file uses the ISO Latin 1 text encoding, which has no “😀”."
+            desk.conversionQuestions.map(\.recoverySuggestion),
+            ["The file uses the Windows-1252 text encoding, which has no “😀”. "
+                + "Convert to UTF-8 writes the whole file in UTF-8, which has every character."]
         )
+        XCTAssertTrue(desk.errors.isEmpty, "one question is enough")
+        XCTAssertEqual(desk.openFiles, ["latin.md"])
         XCTAssertEqual(desk.text, "😀café")
         XCTAssertEqual(try Data(contentsOf: desk.url("notes/latin.md")), Data([0x63, 0x61, 0x66, 0xE9]))
     }
@@ -818,7 +822,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         let second = Task {
             defer { hasSecondEnded = true }
             // Fails before it needs the disk, so only the order can hold it back.
-            return try await io.save(text: "→", metadata: DocumentMetadata(encoding: .isoLatin1), to: file)
+            return try await io.save(text: "→", metadata: DocumentMetadata(encoding: .windows1252), to: file)
         }
         try await giveWrongFollowUpsTime()
         XCTAssertFalse(hasSecondEnded)
