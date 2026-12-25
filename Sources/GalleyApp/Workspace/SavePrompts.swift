@@ -184,7 +184,7 @@ enum SavePrompts {
         return [type, .text]
     }
 
-    private static func windowReadyForSheet(of controller: MainWindowController) -> NSWindow? {
+    static func windowReadyForSheet(of controller: MainWindowController) -> NSWindow? {
         guard let window = controller.window, window.attachedSheet == nil else {
             return nil
         }

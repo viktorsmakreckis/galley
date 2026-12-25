@@ -34,8 +34,10 @@ enum LinkMarkup {
     }
 
     static func text(of node: TSNode, in buffer: UTF8GapBuffer, within included: [UTF8ByteRange]) -> String {
-        let start = Int(ts_node_start_byte(node))
-        let end = Int(ts_node_end_byte(node))
+        text(from: Int(ts_node_start_byte(node)), to: Int(ts_node_end_byte(node)), in: buffer, within: included)
+    }
+
+    static func text(from start: Int, to end: Int, in buffer: UTF8GapBuffer, within included: [UTF8ByteRange]) -> String {
         var bytes: [UInt8] = []
         for range in included {
             let clipped = byteRange(max(start, range.lowerBound.rawValue), min(end, range.upperBound.rawValue))

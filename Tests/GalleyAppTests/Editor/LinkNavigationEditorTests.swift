@@ -12,6 +12,8 @@ final class LinkNavigationEditorTests: XCTestCase {
         var errors: [LinkFollowError] = []
         var openedURLs: [URL] = []
         var questions: [String?] = []
+        var linkQuestions: [String] = []
+        var agreesToLinks = false
         var answer: UnsavedChangesChoice = .cancel
         var editor: GalleyEditorController { controller.editorController }
         var text: String { editor.textView.galleyTextStorage.string }
@@ -36,6 +38,11 @@ final class LinkNavigationEditorTests: XCTestCase {
             controller.openExternalURL = { [unowned self] in
                 openedURLs.append($0)
                 return $0.scheme != "nobody"
+            }
+            controller.nameOfAppOpening = { $0.scheme == "nobody" ? nil : "Some App" }
+            controller.askAboutExternalLink = { [unowned self] _, question, appName, completion in
+                linkQuestions.append("\(question.address) in \(appName), not \(question.falseHost ?? "-")")
+                completion(agreesToLinks)
             }
             controller.askAboutUnsavedChanges = { [unowned self] _, question, completion in
                 questions.append(question.fileName)
@@ -183,6 +190,116 @@ final class LinkNavigationEditorTests: XCTestCase {
             ["https://example.com/x?y=1", "mailto:a@example.com", "mailto:b@example.com"]
         )
         XCTAssertEqual(browser.errors, [.missingFile(path: "www.example.com")])
+    }
+
+    func testLinksToOtherAppsAndDisguisedLinksAskBeforeTheyOpen() throws {
+        let browser = try makeBrowser(["a.md": """
+        [safe](https://example.com) [https://apple.com](https://evil.example) [share](smb://host/share) \
+        [run](shortcuts://run-shortcut?name=x) [term][t] [https://apple.com](b.md)
+
+        [t]: ssh://host
+        """, "b.md": "# B\n"])
+        let asking = [
+            ("[https://apple.com](https", "https://evil.example in Some App, not apple.com"),
+            ("[share]", "smb://host/share in Some App, not -"),
+            ("[run]", "shortcuts://run-shortcut?name=x in Some App, not -"),
+            ("[term]", "ssh://host in Some App, not -")
+        ]
+        try browser.open("a.md")
+        for agrees in [false, true] {
+            browser.agreesToLinks = agrees
+            browser.linkQuestions = []
+            for (link, _) in asking {
+                browser.follow(link)
+            }
+            XCTAssertEqual(browser.linkQuestions, asking.map(\.1))
+            XCTAssertEqual(browser.openedURLs.count, agrees ? asking.count : 0)
+        }
+        XCTAssertEqual(browser.openedURLs.map(\.scheme), ["https", "smb", "shortcuts", "ssh"])
+        browser.linkQuestions = []
+        browser.follow("[safe]")
+        XCTAssertEqual(browser.openedURLs.last?.absoluteString, "https://example.com")
+        browser.follow("[https://apple.com](b.md)")
+        XCTAssertEqual(browser.place, "b.md # B", "a file in Galley needs no question")
+        XCTAssertEqual(browser.linkQuestions, [])
+        XCTAssertEqual(browser.errors, [])
+    }
+
+    func testTheLinkQuestionOnScreen() async throws {
+        let browser = try makeBrowser(["a.md": "[share](smb://host/share) [apple.com](https://evil.example/login)\n"])
+        browser.controller.askAboutExternalLink = ExternalLinkPrompt.showSheet
+        let window = browser.controller.window!
+        window.orderBack(nil)
+        try browser.open("a.md")
+        func ask(_ link: String) throws -> NSWindow {
+            browser.openedURLs = []
+            browser.follow(link)
+            return try XCTUnwrap(window.attachedSheet, link)
+        }
+        func pressEscape(in sheet: NSWindow) {
+            sheet.sendEvent(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: sheet.windowNumber, context: nil, characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+            )!)
+        }
+        let share = "Open “smb://host/share” in Some App?"
+        let disguised = ["This link doesn’t go to apple.com.", "Open “https://evil.example/login” in Some App?"]
+        for (link, texts, buttonForReturn) in [("[share]", [share], "Open"), ("[apple.com]", disguised, "Cancel")] {
+            for (button, opens) in [("Cancel", false), ("Open", true)] {
+                let sheet = try ask(link)
+                XCTAssertTrue(Set(self.texts(in: sheet)).isSuperset(of: texts), "\(self.texts(in: sheet))")
+                try click(button, in: sheet)
+                try await waitUntil { window.attachedSheet == nil }
+                XCTAssertEqual(browser.openedURLs.count, opens ? 1 : 0, "\(link) \(button)")
+            }
+            let sheet = try ask(link)
+            // Return presses this one, but not in a test, where the app is never active.
+            XCTAssertEqual(sheet.defaultButtonCell?.title, buttonForReturn, link)
+            pressEscape(in: sheet)
+            try await waitUntil { window.attachedSheet == nil }
+            XCTAssertEqual(browser.openedURLs.count, 0, "\(link) Escape")
+        }
+
+        let sheet = try ask("[share]")
+        browser.follow("[apple.com]")
+        XCTAssertEqual(window.sheets, [sheet], "one question at a time")
+        try click("Cancel", in: sheet)
+        try await waitUntil { window.attachedSheet == nil }
+        XCTAssertEqual(browser.openedURLs, [])
+    }
+
+    private func texts(in sheet: NSWindow) -> [String] {
+        func texts(under view: NSView) -> [String] {
+            ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts)
+        }
+        return sheet.contentView.map(texts) ?? []
+    }
+
+    func testTheTipSaysWhereALinkLeads() throws {
+        let browser = try makeBrowser(["docs/a.md": "# A\n", "top.md": "# T\n"])
+        try browser.open("docs/a.md")
+        let root = (browser.root.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
+        let folder = root.hasSuffix("/") ? String(root.dropLast()) : root
+        for (destination, address) in [
+            ("https://example.com/a?b#c", "https://example.com/a?b#c"),
+            ("//example.com", "https://example.com"),
+            ("smb://host/share", "smb://host/share"),
+            ("b%20c.md#two", folder + "/docs/b c.md#two"),
+            ("../gone.md", folder + "/gone.md"),
+            ("/top.md", folder + "/top.md"),
+            ("/etc/hosts", "/etc/hosts"),
+            ("file:///etc/hosts#x", "/etc/hosts#x"),
+            ("#caf%C3%A9", "#café"),
+            ("#", "#"),
+            ("x%E2%80%AEgpj.md", folder + "/docs/x%E2%80%AEgpj.md")
+        ] {
+            let target = try XCTUnwrap(LinkTargetResolver.target(forDestination: destination))
+            XCTAssertEqual(browser.controller.address(of: target), address, destination)
+        }
+        let long = browser.controller.address(of: .relativeFile(path: String(repeating: "folder/", count: 100) + "end.md", anchor: nil))
+        XCTAssertEqual(long.count, 300)
+        XCTAssertTrue(long.hasSuffix("/end.md"))
     }
 
     func testAFileURLOpensInGalley() throws {

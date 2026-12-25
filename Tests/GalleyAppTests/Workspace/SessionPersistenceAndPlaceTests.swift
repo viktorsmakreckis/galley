@@ -164,7 +164,9 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
 
         let heading = try XCTUnwrap(reader.controller.symbols.dropFirst(3).first)
         _ = sidebar.activateItem(atRelativePath: "other.md")
-        reader.editor.textView.onFollowLink?(.relativeFile(path: "spec.md", anchor: heading.slug))
+        reader.editor.textView.onFollowLink?(
+            ResolvedLink(range: .zero, target: .relativeFile(path: "spec.md", anchor: heading.slug), displayText: "")
+        )
         reader.finishEvent()
         XCTAssertEqual(reader.controller.activeRelativePath, "spec.md")
         XCTAssertEqual(reader.controller.cursorCoordinates.line, heading.line.rawValue + 1, "a link to a heading wins")

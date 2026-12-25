@@ -2880,6 +2880,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func handleViewportBoundsDidChange() {
+        textView.pageDidScroll()
         forgetPlaceIfTheReaderScrolled()
         syncViewportLineRangeFromLayout()
         guard syncPhase == .idle, !isJumping, !isKeepingTextInPlace else {

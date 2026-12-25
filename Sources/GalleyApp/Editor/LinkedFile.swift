@@ -22,7 +22,7 @@ public enum LinkFollowError: LocalizedError, Equatable {
         case .missingHeading(let anchor, let fileName):
             return "“\(fileName)” has no heading “#\(anchor)”."
         case .cannotOpen(let url):
-            return "No app could open “\(url.absoluteString)”."
+            return "No app could open “\(LinkAddress.shortened(url, limit: 200))”."
         }
     }
 
@@ -48,20 +48,12 @@ public enum LinkedFile {
     /// Relative paths start at the folder of `documentURL`. A leading `/` means the workspace root,
     /// as it does on GitHub, and falls back to an absolute path when nothing is there.
     public static func locate(path: String, from documentURL: URL?, workspaceRoot: URL?) throws -> URL {
-        var candidates: [URL] = []
-        if path.hasPrefix("/") {
-            if let workspaceRoot {
-                candidates.append(workspaceRoot.appendingPathComponent(String(path.dropFirst())))
-            }
-            candidates.append(URL(fileURLWithPath: path))
-        } else if let baseFolder = documentURL?.deletingLastPathComponent() ?? workspaceRoot {
-            candidates.append(baseFolder.appendingPathComponent(path))
-        } else {
+        let candidates = places(for: path, from: documentURL, workspaceRoot: workspaceRoot)
+        guard !candidates.isEmpty else {
             throw LinkFollowError.noBaseFolder(path: path)
         }
 
-        for candidate in candidates {
-            let url = URL(fileURLWithPath: candidate.standardizedFileURL.path(percentEncoded: false))
+        for url in candidates {
             var info = stat()
             guard stat(url.path(percentEncoded: false), &info) == 0 else {
                 continue
@@ -77,6 +69,21 @@ public enum LinkedFile {
             return url
         }
         throw LinkFollowError.missingFile(path: path)
+    }
+
+    /// Where the path can lead, first the place that wins. Nothing has to be there. Empty for a relative path without
+    /// a folder to start from.
+    static func places(for path: String, from documentURL: URL?, workspaceRoot: URL?) -> [URL] {
+        var places: [URL] = []
+        if path.hasPrefix("/") {
+            if let workspaceRoot {
+                places.append(workspaceRoot.appendingPathComponent(String(path.dropFirst())))
+            }
+            places.append(URL(fileURLWithPath: path))
+        } else if let baseFolder = documentURL?.deletingLastPathComponent() ?? workspaceRoot {
+            places.append(baseFolder.appendingPathComponent(path))
+        }
+        return places.map { URL(fileURLWithPath: $0.standardizedFileURL.path(percentEncoded: false)) }
     }
 
     /// Git's test for binary content: a NUL byte near the start. UTF-16 text has them too, so a

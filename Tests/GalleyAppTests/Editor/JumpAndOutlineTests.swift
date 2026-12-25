@@ -194,12 +194,12 @@ final class JumpAndOutlineTests: XCTestCase {
     func testALinkToAHeadingLandsWhereAnOutlineClickDoes() throws {
         let reader = try open(Self.harbours(20))
         for symbol in [reader.symbols[20], reader.symbols[4], reader.symbols[21], reader.symbols[0]] {
-            reader.textView.onFollowLink?(.documentAnchor(slug: symbol.slug))
+            reader.textView.onFollowLink?(ResolvedLink(range: .zero, target: .documentAnchor(slug: symbol.slug), displayText: ""))
             reader.finishEvent()
             assertHeight(of: symbol, in: reader)
         }
         reader.scroll(to: 0.5)
-        reader.textView.onFollowLink?(.documentAnchor(slug: ""))
+        reader.textView.onFollowLink?(ResolvedLink(range: .zero, target: .documentAnchor(slug: ""), displayText: ""))
         XCTAssertEqual(reader.page.minY, 0)
     }
 
