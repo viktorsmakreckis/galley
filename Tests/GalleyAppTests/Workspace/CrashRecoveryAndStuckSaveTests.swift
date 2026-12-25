@@ -225,7 +225,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         let folderWorkspace = next.controller.workspaces[0]
         XCTAssertEqual(folderWorkspace.kind.canonicalRootPath, desk.controller.workspaces[0].kind.canonicalRootPath)
         XCTAssertEqual(folderWorkspace.id, desk.controller.workspaces[0].id)
-        XCTAssertEqual(folderWorkspace.worktreeSnapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { folderWorkspace.worktreeSnapshot?.relativePaths == ["a.md", "b.md"] }
         XCTAssertEqual(folderWorkspace.activeRelativePath, "b.md")
         XCTAssertEqual(try desk.contents("notes/b.md"), "# B\n")
 
@@ -360,7 +360,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         try next.controller.restoreSession()
         XCTAssertEqual(next.controller.workspaces.map(\.kind.canonicalRootPath), [session.kind.canonicalRootPath])
         XCTAssertEqual(next.controller.workspaces.map(\.id), [session.id])
-        XCTAssertEqual(next.controller.worktreeSnapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { next.controller.worktreeSnapshot?.relativePaths == ["a.md", "b.md"] }
         XCTAssertEqual(next.text, "x# A\n")
     }
 
