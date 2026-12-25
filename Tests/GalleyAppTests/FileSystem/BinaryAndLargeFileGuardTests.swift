@@ -697,6 +697,27 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         try await waitUntil("not opened") { controller.activeFileURL?.lastPathComponent == "big.log" }
         XCTAssertEqual(controller.workspaces.count, 1)
     }
+
+    func testFinderGetsTheQuestionWhileTheWindowIsAway() async throws {
+        let desk = try makeGuardedDesk()
+        let delegate = try launch(["--open", desk.url("notes/a.md").path], on: desk)
+        let controller = try XCTUnwrap(delegate.windowController)
+        let window = try XCTUnwrap(controller.window)
+        let ways: [(name: String, leave: () -> Void)] = [
+            ("in the Dock", { window.miniaturize(nil) }),
+            ("hidden app", { NSApplication.shared.hide(nil) })
+        ]
+        for way in ways {
+            way.leave()
+            try await waitUntil("\(way.name): still there") { !window.isVisible }
+            delegate.application(NSApplication.shared, open: [desk.url("notes/big.log")])
+            try await waitUntil("\(way.name): no question") { window.attachedSheet != nil }
+            try await waitUntil("\(way.name): not back") { window.isVisible && !window.isMiniaturized }
+            try click("Cancel", in: window.attachedSheet)
+            try await waitUntil { window.attachedSheet == nil }
+            XCTAssertEqual(controller.activeFileURL?.lastPathComponent, "a.md", way.name)
+        }
+    }
 }
 
 private extension CoordinatedDocumentIOError {

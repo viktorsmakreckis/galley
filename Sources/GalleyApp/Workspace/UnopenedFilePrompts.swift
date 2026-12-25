@@ -19,17 +19,25 @@ enum UnopenedFilePrompts {
         question: LargeFileQuestion,
         completion: @escaping (Bool) -> Void
     ) {
-        guard controller.window?.isVisible == true else {
-            // At the start, the file comes before the window.
+        // At the start, the file comes before the window. A window in the Dock is there, but not visible.
+        guard controller.window?.isVisible == true || controller.window?.isMiniaturized == true else {
             DispatchQueue.main.async { [weak controller] in
-                guard let controller, controller.window?.isVisible == true else {
+                guard let controller else {
                     completion(false)
                     return
                 }
-                showLargeFileSheet(in: controller, question: question, completion: completion)
+                present(in: controller, question: question, completion: completion)
             }
             return
         }
+        present(in: controller, question: question, completion: completion)
+    }
+
+    private static func present(
+        in controller: MainWindowController,
+        question: LargeFileQuestion,
+        completion: @escaping (Bool) -> Void
+    ) {
         // Finder can send another file while a sheet is up. AppKit shows its question after that one.
         guard let window = SavePrompts.windowReadyForSheet(of: controller) ?? controller.window else {
             completion(false)
