@@ -101,6 +101,21 @@ final class WatchedPlacesTests: FileLifecycleTestCase {
         }
     }
 
+    func testAFileSavedThroughALinkedFolderIsInTheSidebar() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n", "far/old.md": "old\n"], watches: true)
+        try link("notes/out", to: "../far", on: desk)
+        let folder = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        XCTAssertEqual(folder.worktreeSnapshot?.relativePaths, ["a.md", "out/old.md"])
+
+        saveCopy(desk, to: "notes/out/new.md")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("far/new.md"), "# A\n")
+        try await waitUntil("\(folder.worktreeSnapshot?.relativePaths ?? [])") {
+            folder.worktreeSnapshot?.relativePaths == ["a.md", "out/new.md", "out/old.md"]
+        }
+    }
+
     // MARK: - When the watcher is late
 
     func testAChangeToTheOpenFileDoesNotWaitForTheFolder() async throws {
