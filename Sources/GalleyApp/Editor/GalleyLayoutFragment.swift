@@ -503,9 +503,34 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                     drawText(color: color, at: origin, in: context)
                 }
             } else {
-                MatchHighlightStyle.draw(boxes, in: context)
+                MatchHighlightStyle.draw(boxes, seeThrough: seeThroughBoxes(ofText: match, at: origin), in: context)
             }
         }
+    }
+
+    /// Where a match lies on a fill that lets the page through.
+    private func seeThroughBoxes(ofText match: Range<Int>, at origin: CGPoint) -> [CGRect] {
+        switch decoration.blockSurface {
+        case .fencedCode, .frontmatter:
+            return boxes(ofText: match, at: origin)
+        case .pipeTable(let row):
+            return row.isActive ? boxes(ofText: match, at: origin) : []
+        case .thematicBreak, .none:
+            break
+        }
+        guard let text = (textElement as? NSTextParagraph)?.attributedString else {
+            return []
+        }
+        let start = Self.startOffset(of: textElement)
+        let local = (match.lowerBound - start..<match.upperBound - start).clamped(to: 0..<text.length)
+        var found: [CGRect] = []
+        text.enumerateAttribute(.backgroundColor, in: NSRange(local)) { fill, range, _ in
+            if fill as? NSColor == decoration.theme.inlineCodeBackgroundColor {
+                let code = start + range.location..<start + NSMaxRange(range)
+                found += boxes(ofText: code, inFontOf: match, at: origin)
+            }
+        }
+        return found
     }
 
     private func drawText(color: NSColor, at origin: CGPoint, in context: CGContext) {
@@ -602,7 +627,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         ]
     }
 
-    func boxes(ofText range: Range<Int>, at origin: CGPoint) -> [CGRect] {
+    /// `whole` is the match that `range` is a part of, when the boxes of both have to be equally high.
+    func boxes(ofText range: Range<Int>, inFontOf whole: Range<Int>? = nil, at origin: CGPoint) -> [CGRect] {
         if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
             let decorated = (range.lowerBound - offsetShift)..<(range.upperBound - offsetShift)
             return PipeTableLayoutEngine.boxes(
@@ -635,7 +661,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         var font: NSFont?
-        let fontRange = lower < upper ? NSRange(lower..<upper) : NSRange(location: 0, length: text.length)
+        let measured = whole.map { ($0.lowerBound - start..<$0.upperBound - start).clamped(to: 0..<lineEnd) } ?? lower..<upper
+        let fontRange = measured.isEmpty ? NSRange(location: 0, length: text.length) : NSRange(measured)
         text.enumerateAttribute(.font, in: fontRange) { candidate, _, _ in
             if let candidate = candidate as? NSFont, candidate.pointSize > font?.pointSize ?? 0 {
                 font = candidate
@@ -703,22 +730,18 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         switch surface {
         case .fencedCode(let chrome):
             let position = chrome.position
-            let roundTop = position == .single || position == .first
-            let roundBottom = position == .single || position == .last
             guard let rect = drawRoundedCard(
                 position: position,
                 fillColor: theme.fencedCodeBackgroundColor,
                 borderColor: theme.fencedCodeBorderColor,
                 cornerRadius: theme.fencedCodeCornerRadius,
-                topBleed: roundTop ? 0 : 0.5,
-                bottomBleed: roundBottom ? 0 : 0.5,
                 at: origin,
                 in: context
             ) else {
                 return
             }
 
-            if roundTop, let language = chrome.language, !language.isEmpty {
+            if position == .single || position == .first, let language = chrome.language, !language.isEmpty {
                 let badgeText = NSAttributedString(
                     string: language,
                     attributes: [
@@ -737,15 +760,11 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             break
 
         case .frontmatter(let position, _):
-            let roundTop = position == .single || position == .first
-            let roundBottom = position == .single || position == .last
             _ = drawRoundedCard(
                 position: position,
                 fillColor: theme.frontmatterBackgroundColor,
                 borderColor: theme.frontmatterBorderColor,
                 cornerRadius: theme.frontmatterCornerRadius,
-                topBleed: roundTop ? 0 : 0.5,
-                bottomBleed: roundBottom ? 0 : 0.5,
                 at: origin,
                 in: context
             )
@@ -761,8 +780,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         fillColor: NSColor,
         borderColor: NSColor,
         cornerRadius: CGFloat,
-        topBleed: CGFloat,
-        bottomBleed: CGFloat,
         at origin: CGPoint,
         in context: CGContext
     ) -> CGRect? {
@@ -779,11 +796,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         let roundTop = position == .single || position == .first
         let roundBottom = position == .single || position == .last
 
-        let rect = CGRect(
-            x: columnOriginX + blockquoteOffset,
-            y: origin.y - topBleed,
-            width: width,
-            height: height + topBleed + bottomBleed
+        let rect = context.onWholePixels(
+            CGRect(x: columnOriginX + blockquoteOffset, y: origin.y, width: width, height: height)
         )
         let radius = min(cornerRadius, min(width, height) * 0.5)
 

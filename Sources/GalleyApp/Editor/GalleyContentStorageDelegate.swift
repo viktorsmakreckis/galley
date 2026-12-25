@@ -739,11 +739,15 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 )
 
             case .codeSpan:
+                var fill = theme.inlineCodeBackgroundColor
+                if case .pipeTable = blockContext.role {
+                    fill = theme.tableActiveRowCodeBackgroundColor
+                }
                 attributed.addAttributes(
                     [
                         .font: theme.inlineCodeFont,
                         .foregroundColor: theme.inlineCodeColor,
-                        .backgroundColor: theme.inlineCodeBackgroundColor
+                        .backgroundColor: fill
                     ],
                     range: localRange
                 )
@@ -782,7 +786,7 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
                 attributed.addAttributes(
                     [
                         .font: theme.tableFont,
-                        .foregroundColor: theme.tablePipeColor
+                        .foregroundColor: theme.revealedDelimiterColor
                     ],
                     range: localRange
                 )

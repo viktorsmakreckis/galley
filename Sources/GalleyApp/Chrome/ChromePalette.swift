@@ -1,7 +1,8 @@
 import AppKit
 
 public enum ChromePalette {
-    public static let canvasBackground = adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+    private static let page: (light: UInt32, dark: UInt32) = (0xFFFFFF, 0x16181D)
+    public static let canvasBackground = adaptiveColor(light: page.light, dark: page.dark)
     public static let chromeSurface = adaptiveColor(light: 0xF5F6F8, dark: 0x1B1F27)
     public static let statusStripBackground = adaptiveColor(light: 0xECEFF3, dark: 0x12151B)
 
@@ -60,11 +61,39 @@ public enum ChromePalette {
         dark darkHex: UInt32,
         darkAlpha: CGFloat = 1.0
     ) -> NSColor {
-        let lightColor = hexColor(lightHex, alpha: lightAlpha)
-        let darkColor = hexColor(darkHex, alpha: darkAlpha)
-        return NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkColor : lightColor
+        adaptiveColor(light: hexColor(lightHex, alpha: lightAlpha), dark: hexColor(darkHex, alpha: darkAlpha))
+    }
+
+    private static func adaptiveColor(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         }
+    }
+
+    /// The most transparent color that looks like the given one on the page. AppKit paints the selection between the
+    /// page and the text, so an opaque fill would hide it.
+    static func pageTint(light: UInt32, dark: UInt32) -> NSColor {
+        tint(light: light, dark: dark, on: page)
+    }
+
+    /// The same for a fill that lies on another fill.
+    static func tint(light: UInt32, dark: UInt32, on ground: (light: UInt32, dark: UInt32)) -> NSColor {
+        adaptiveColor(light: tint(light, on: ground.light), dark: tint(dark, on: ground.dark))
+    }
+
+    /// Counts in the whole steps that a pixel can hold, because a rounded color would be one step off.
+    private static func tint(_ look: UInt32, on ground: UInt32) -> NSColor {
+        for alpha in 1..<255 {
+            let ink = [16, 8, 0].map { shift -> Int in
+                let (look, ground) = (Int(look >> shift & 0xFF), Int(ground >> shift & 0xFF))
+                return look - (ground * (255 - alpha) + 127) / 255
+            }
+            if ink.allSatisfy({ (0...alpha).contains($0) }) {
+                let parts = ink.map { CGFloat($0) / CGFloat(alpha) }
+                return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: CGFloat(alpha) / 255)
+            }
+        }
+        return hexColor(look)
     }
 }
 

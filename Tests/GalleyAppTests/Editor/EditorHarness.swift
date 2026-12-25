@@ -9,6 +9,9 @@ final class KeyWindow: NSWindow {
     var editorController: GalleyEditorController?
     override var isKeyWindow: Bool { isKey }
     override var canBecomeKey: Bool { true }
+    /// AppKit asks this before it paints a selection in the color of a window with the focus. A test process is never
+    /// active, so the answer would always be no.
+    @objc func hasKeyAppearance() -> Bool { isKey }
 
     override func close() {
         editorController?.stopWatching()

@@ -803,6 +803,7 @@ public enum PipeTableLayoutEngine {
         in context: CGContext,
         theme: GalleyEditorTheme
     ) {
+        let cardRect = context.onWholePixels(cardRect)
         let radius = min(theme.tableCornerRadius, min(cardRect.width, cardRect.height) * 0.5)
         let topRadius = row.isTopOfCard ? radius : 0
         let bottomRadius = row.isBottomOfCard ? radius : 0
@@ -1352,7 +1353,7 @@ public enum PipeTableLayoutEngine {
                         [
                             .font: theme.tableInlineCodeFont,
                             .foregroundColor: theme.inlineCodeColor,
-                            GalleyTableAttributes.inlineCodeBackground: theme.inlineCodeBackgroundColor
+                            GalleyTableAttributes.inlineCodeBackground: theme.tableCodeBackgroundColor
                         ],
                         range: proseNSRange
                     )
