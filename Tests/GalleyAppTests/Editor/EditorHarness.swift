@@ -58,7 +58,7 @@ final class EditorHarness {
         window.orderBack(nil)
         window.makeFirstResponder(controller.textView)
         controller.loadDocument(text: text, stabilize: true)
-        textView.onFollowLink = { [unowned self] in followed.append($0) }
+        textView.onFollowLink = { [unowned self] in followed.append($0.target) }
         textView.typingClock = { [unowned self] in typingTime }
         layout()
     }

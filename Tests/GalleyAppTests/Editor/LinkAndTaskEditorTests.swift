@@ -257,6 +257,74 @@ final class LinkAndTaskEditorTests: XCTestCase {
         assertHand(false, "hover in a window that is not key")
     }
 
+    func testHoldingCommandOverALinkShowsItsAddress() async throws {
+        let editor = openEditor("Top\n\nSee [guide](a.md) and [site](https://example.com/x) now\n" + String(repeating: "\nline\n", count: 90))
+        defer { NSCursor.arrow.set() }
+        editor.textView.linkTip.delay = .milliseconds(20)
+        editor.textView.addressOfLink = { "\($0)" == "\(ResolvedLinkTarget.relativeFile(path: "a.md", anchor: nil))" ? "~/a.md" : "site" }
+        var tip: String? { editor.textView.linkTip.text }
+        func move(to place: String, _ modifiers: NSEvent.ModifierFlags = .command) {
+            editor.textView.mouseMoved(with: editor.event(.mouseMoved, at: editor.center(of: place), modifiers))
+        }
+        func pause() async throws { try await Task.sleep(for: .milliseconds(60)) }
+        func openTip(line: UInt = #line) async throws {
+            move(to: "Top")
+            XCTAssertNil(tip, line: line)
+            move(to: "guide")
+            for _ in 0..<200 where tip == nil { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(tip, "~/a.md", line: line)
+        }
+        move(to: "guide", [])
+        try await pause()
+        XCTAssertNil(tip, "without Cmd")
+        editor.pressCommand(true)
+        XCTAssertNil(tip, "a shortcut must not flash it")
+        try await openTip()
+        let panel = try XCTUnwrap(editor.textView.linkTip.panel)
+        XCTAssertTrue(panel.isVisible && panel.parent === editor.window && panel.ignoresMouseEvents && !panel.canBecomeKey)
+        move(to: "site")
+        XCTAssertEqual(tip, "site", "the next link needs no pause")
+        XCTAssertFalse(panel.isVisible)
+        editor.pressCommand(false)
+        XCTAssertNil(tip, "Cmd up")
+
+        try await openTip()
+        editor.type("x")
+        XCTAssertNil(tip, "typing")
+        try await openTip()
+        _ = editor.textView.performKeyEquivalent(with: NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: editor.window.windowNumber,
+            context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38
+        )!)
+        move(to: "guide")
+        try await pause()
+        XCTAssertNil(tip, "stays closed after a shortcut")
+        try await openTip()
+        editor.controller.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 40))
+        XCTAssertNil(tip, "scrolling")
+        editor.controller.scrollView.contentView.scroll(to: .zero)
+        try await openTip()
+        editor.click(editor.center(of: "guide"), .command)
+        XCTAssertNil(tip, "a click")
+        try await openTip()
+        editor.window.isKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: editor.window)
+        XCTAssertNil(tip, "another window")
+        editor.window.isKey = true
+        try await openTip()
+        let last = try XCTUnwrap(editor.textView.linkTip.panel)
+        editor.window.contentView = nil
+        XCTAssertFalse(last.isVisible, "the editor is gone")
+    }
+
+    func testATipStaysOnTheScreen() {
+        let screen = NSRect(x: 0, y: 0, width: 1_000, height: 800)
+        let size = NSSize(width: 300, height: 40)
+        XCTAssertEqual(LinkTip.origin(for: size, below: NSPoint(x: 100, y: 500), on: screen), NSPoint(x: 100, y: 438))
+        XCTAssertEqual(LinkTip.origin(for: size, below: NSPoint(x: 900, y: 500), on: screen).x, 700)
+        XCTAssertEqual(LinkTip.origin(for: size, below: NSPoint(x: 100, y: 50), on: screen).y, 62, "above the pointer")
+    }
+
     func testClickingACheckboxReplacesOneCharacterAndNothingElse() {
         let source = [
             "Top", "", "- [ ] open **bold**", "- [x] done", "  - [X] nested upper", "    1. [ ] deep ordered",

@@ -98,12 +98,14 @@ public final class EditorDocumentState {
 
         self.engine = initialEngine
         self.metadata = metadata
-        self.linkReferences = LinkReferenceDefinitionIndex(engine: initialEngine)
+        let references = LinkReferenceDefinitionIndex(engine: initialEngine)
+        self.linkReferences = references
         self.chromeMode = chromeMode
         self.activeSelection = initialSelection
         self.viewportLineRange = initialLines
         self.currentPlan = ConcealmentPlan.build(
             engine: initialEngine,
+            references: references,
             lineRange: initialLines,
             selection: initialSelection,
             chromeMode: chromeMode
@@ -154,6 +156,7 @@ public final class EditorDocumentState {
 
         let fullPlan = ConcealmentPlan.build(
             engine: engine,
+            references: linkReferences,
             viewport: nil,
             selection: activeSelection,
             openTableRow: openTableRow,
@@ -417,7 +420,7 @@ public final class EditorDocumentState {
         ) else {
             return []
         }
-        linkReferences.update(after: editResult, in: engine)
+        let changedLabels = linkReferences.update(after: editResult, in: engine)
 
         let deltaUTF16 = replacement.utf16.count - safeOldRange.length
         let columnsBefore = tableColumnWidthsCache
@@ -427,6 +430,7 @@ public final class EditorDocumentState {
                 tableColumnWidthsCache[shifted] = columns
             }
         }
+        let changedLinks = textChanged(byDefinitionsOf: changedLabels)
 
         let newLineCount = engine.bridge.lineCount
         viewportLineRange = Self.clampedLineRange(
@@ -456,7 +460,7 @@ public final class EditorDocumentState {
         rebuildCurrentPlan()
         let newPlan = currentPlan
 
-        var extraDirtyRanges = leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
+        var extraDirtyRanges = changedLinks + leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
             remapRange($0, past: safeOldRange, delta: deltaUTF16)
         }
         // The caret has left for the place of the edit. An edit in the item itself does not change its look.
@@ -734,6 +738,20 @@ public final class EditorDocumentState {
         return coalescedParagraphNSRanges(for: extraDirtyRanges)
     }
 
+    /// The text that looks different now that `labels` have a definition, or have none any more. Brackets show or hide
+    /// there, also far from the edit. A finished table row shows its words without them, so its columns can change too.
+    private func textChanged(byDefinitionsOf labels: Set<String>) -> [UTF16Range] {
+        LinkReferenceUse.all(of: labels, in: engine).map { use in
+            guard let table = use.table,
+                  let measured = tableColumnWidthsCache.keys.first(where: { clip(use.text, to: $0) == use.text })
+            else {
+                return use.text
+            }
+            tableColumnWidthsCache[measured] = nil
+            return table
+        }
+    }
+
     public func fragmentDecoration(
         forParagraphRange range: UTF16Range,
         theme: GalleyEditorTheme,
@@ -909,6 +927,7 @@ public final class EditorDocumentState {
         {
             let wider = ConcealmentPlan.build(
                 engine: engine,
+                references: linkReferences,
                 lineRange: first...last,
                 selection: activeSelection,
                 openTableRow: openTableRow,
@@ -1108,6 +1127,7 @@ public final class EditorDocumentState {
         pipeTableLayoutCache.removeAll(keepingCapacity: true)
         currentPlan = ConcealmentPlan.build(
             engine: engine,
+            references: linkReferences,
             lineRange: viewportLineRange,
             selection: activeSelection,
             openTableRow: openTableRow,

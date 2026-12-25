@@ -34,8 +34,10 @@ enum LinkMarkup {
     }
 
     static func text(of node: TSNode, in buffer: UTF8GapBuffer, within included: [UTF8ByteRange]) -> String {
-        let start = Int(ts_node_start_byte(node))
-        let end = Int(ts_node_end_byte(node))
+        text(from: Int(ts_node_start_byte(node)), to: Int(ts_node_end_byte(node)), in: buffer, within: included)
+    }
+
+    static func text(from start: Int, to end: Int, in buffer: UTF8GapBuffer, within included: [UTF8ByteRange]) -> String {
         var bytes: [UInt8] = []
         for range in included {
             let clipped = byteRange(max(start, range.lowerBound.rawValue), min(end, range.upperBound.rawValue))
@@ -74,6 +76,13 @@ enum LinkMarkup {
         return unescape(isQuoted ? String(raw.dropFirst().dropLast()) : raw)
     }
 
+    /// What names the definition of a reference link or picture. In `[text][]` and `[text]` it is the text.
+    static func label(ofReference node: TSNode) -> TSNode? {
+        let children = SyntaxNode.namedChildren(of: node)
+        return children.first { SyntaxNode.isType($0, "link_label") }
+            ?? children.first { SyntaxNode.isType($0, "link_text") || SyntaxNode.isType($0, "image_description") }
+    }
+
     /// CommonMark label matching: no brackets, collapsed whitespace, case folded.
     static func normalizedLabel(_ rawLabel: String) -> String {
         var label = rawLabel[...]
@@ -86,7 +95,7 @@ enum LinkMarkup {
             .lowercased()
     }
 
-    private static func byteRange(_ start: Int, _ end: Int) -> UTF8ByteRange? {
+    static func byteRange(_ start: Int, _ end: Int) -> UTF8ByteRange? {
         guard let lower = UTF8ByteOffset(exact: start), let upper = UTF8ByteOffset(exact: end) else {
             return nil
         }

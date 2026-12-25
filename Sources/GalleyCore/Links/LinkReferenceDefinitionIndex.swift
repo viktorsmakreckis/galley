@@ -38,7 +38,10 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         definitionsByLabel[LinkMarkup.normalizedLabel(rawLabel)]
     }
 
-    public mutating func update(after result: EngineEditResult, in engine: DualGrammarEngine) {
+    /// Returns the labels that got their first definition or lost their last one. Text in brackets with such a label
+    /// has just become a link, or stopped being one.
+    @discardableResult
+    public mutating func update(after result: EngineEditResult, in engine: DualGrammarEngine) -> Set<String> {
         let oldRange = result.bridgeEdit.oldByteRange
         let newRange = result.bridgeEdit.newByteRange
         let delta = newRange.upperBound.rawValue - oldRange.upperBound.rawValue
@@ -80,14 +83,13 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
         entries.replaceSubrange(firstStale..<firstMoved, with: fresh)
 
         guard !affectedLabels.isEmpty else {
-            return
+            return []
         }
-        for label in affectedLabels {
-            definitionsByLabel[label] = nil
-        }
+        let wereDefined = affectedLabels.filter { definitionsByLabel.removeValue(forKey: $0) != nil }
         for entry in entries where affectedLabels.contains(entry.label) && definitionsByLabel[entry.label] == nil {
             definitionsByLabel[entry.label] = entry.definition
         }
+        return affectedLabels.filter { wereDefined.contains($0) != (definitionsByLabel[$0] != nil) }
     }
 
     private static func entries(overlapping bytes: Range<Int>, in engine: DualGrammarEngine) -> [Entry] {
@@ -129,7 +131,8 @@ public struct LinkReferenceDefinitionIndex: Sendable, Equatable {
                 title = LinkMarkup.title(fromRaw: LinkMarkup.text(of: child, in: buffer))
             }
         }
-        guard !label.isEmpty, let destination else {
+        // `[^1]: Smith` is a footnote, as on GitHub.
+        guard !label.isEmpty, !label.hasPrefix("^"), let destination else {
             return nil
         }
         return Entry(

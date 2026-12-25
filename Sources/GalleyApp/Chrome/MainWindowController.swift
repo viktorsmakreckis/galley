@@ -566,6 +566,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public var openExternalURL: (URL) -> Bool = { url in
         NSWorkspace.shared.urlForApplication(toOpen: url) != nil && NSWorkspace.shared.open(url)
     }
+    /// `nil` when no app takes the URL.
+    public var nameOfAppOpening: @MainActor (URL) -> String? = ExternalLinkPrompt.nameOfApp
+    public var askAboutExternalLink: ExternalLinkPrompt.Ask = ExternalLinkPrompt.showSheet
     public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
     public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
     public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
@@ -950,9 +953,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    private func followLink(to target: ResolvedLinkTarget) {
+    private func follow(_ link: ResolvedLink) {
         do {
-            switch target {
+            switch link.target {
             case .documentAnchor(let slug):
                 try jumpToAnchor(slug)
             case .relativeFile(let path, let anchor):
@@ -960,9 +963,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             case .externalURL(let url) where url.isFileURL:
                 try openLinkedFile(path: url.path(percentEncoded: false), anchor: url.fragment(percentEncoded: false))
             case .externalURL(let url):
-                guard openExternalURL(url) else {
-                    throw LinkFollowError.cannotOpen(url)
-                }
+                try openOutsideGalley(url, displayText: link.displayText)
             }
         } catch {
             onError?(error)
@@ -2057,6 +2058,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onReloadError = nil
         editorController.onCloseRequested = nil
         editorController.textView.onFollowLink = nil
+        editorController.textView.addressOfLink = nil
         editorController.onDidScroll = nil
     }
 
@@ -2097,8 +2099,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             self?.closeDeletedFile()
         }
 
-        editor.textView.onFollowLink = { [weak self] target in
-            self?.followLink(to: target)
+        editor.textView.onFollowLink = { [weak self] link in
+            self?.follow(link)
+        }
+        editor.textView.addressOfLink = { [weak self] target in
+            self?.address(of: target) ?? ""
         }
 
         editor.onDidScroll = { [weak self, weak editor] in

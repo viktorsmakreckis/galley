@@ -26,7 +26,9 @@ public final class GalleyTextView: NSTextView {
     internal var onScrollToEnd: (() -> Void)?
     internal var onMoveToEnd: (() -> Void)?
     internal var onScrollByKey: (() -> Void)?
-    internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
+    internal var onFollowLink: ((ResolvedLink) -> Void)?
+    /// What the tip under a link says while Cmd is held.
+    internal var addressOfLink: ((ResolvedLinkTarget) -> String)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
 
@@ -41,6 +43,7 @@ public final class GalleyTextView: NSTextView {
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
     private var showsLinkCursor = false
+    let linkTip = LinkTip()
     private var isDropping = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
@@ -399,6 +402,8 @@ public final class GalleyTextView: NSTextView {
         guard event.modifierFlags.contains(.command) else {
             return false
         }
+        // Cmd was held for a shortcut, not for the link that happens to be under the pointer.
+        linkTip.close()
         return super.performKeyEquivalent(with: event)
     }
 
@@ -457,7 +462,7 @@ public final class GalleyTextView: NSTextView {
         guard !hasMarkedText(), let link = linkAtCaret else {
             return
         }
-        onFollowLink?(link.target)
+        onFollowLink?(link)
     }
 
     @objc public func copyMarkdown(_ sender: Any?) {
@@ -658,6 +663,7 @@ public final class GalleyTextView: NSTextView {
 
     public override func didChangeText() {
         super.didChangeText()
+        linkTip.close()
         selectionNavigation.forgetColumn()
         onDidChangeText?()
         clearTransientEditedRenderingAttribute()
@@ -978,16 +984,32 @@ public final class GalleyTextView: NSTextView {
     }
 
     private func updateLinkCursor(modifiers: NSEvent.ModifierFlags) {
-        if window?.isKeyWindow == true,
+        if let window, window.isKeyWindow,
            let pointerLocationInWindow,
-           case .link = pointerTarget(atWindowPoint: pointerLocationInWindow, modifiers: modifiers)
+           case .link(let link) = pointerTarget(atWindowPoint: pointerLocationInWindow, modifiers: modifiers)
         {
             showsLinkCursor = true
             NSCursor.pointingHand.set()
-        } else if showsLinkCursor {
-            showsLinkCursor = false
-            NSCursor.iBeam.set()
+            linkTip.pointerIsOver(link, at: pointerLocationInWindow, in: window) { [weak self] in
+                self?.addressOfLink?(link.target)
+            }
+        } else {
+            linkTip.pointerLeft()
+            if showsLinkCursor {
+                showsLinkCursor = false
+                NSCursor.iBeam.set()
+            }
         }
+    }
+
+    /// The text moved away under the pointer. The next move of the pointer tells what is there now.
+    func pageDidScroll() {
+        linkTip.pointerLeft()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        linkTip.pointerLeft()
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -999,7 +1021,7 @@ public final class GalleyTextView: NSTextView {
         let point = convert(event.locationInWindow, from: nil)
         switch pressed {
         case .link(let link) where self.link(atViewPoint: point) == link:
-            onFollowLink?(link.target)
+            onFollowLink?(link)
         case .taskCheckbox(let checkbox) where taskCheckbox(atViewPoint: point) == checkbox:
             onToggleTaskCheckbox?(checkbox)
         default:
@@ -1008,6 +1030,7 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        linkTip.close()
         selectionAnchor = nil
         pressedTarget = pointerTarget(atWindowPoint: event.locationInWindow, modifiers: event.modifierFlags)
         if pressedTarget != nil {
@@ -1030,6 +1053,7 @@ public final class GalleyTextView: NSTextView {
 
     /// AppKit selects the line break of a finished row, wherever in the row the menu opens. Cut would then join two rows.
     public override func menu(for event: NSEvent) -> NSMenu? {
+        linkTip.close()
         let point = containerPoint(for: convert(event.locationInWindow, from: nil))
         let selected = selectedRanges
         if let range = selectionNavigation.rangeForMenu(at: point, selected: selected.map(\.rangeValue)) {

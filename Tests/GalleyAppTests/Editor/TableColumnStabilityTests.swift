@@ -107,6 +107,26 @@ final class TableColumnStabilityTests: XCTestCase {
         }
     }
 
+    func testADefinitionThatComesOrGoesMovesTheColumnsOfEveryRow() throws {
+        let special = [2: "| Berth 2 | [Tern][the-long-label-of-a-boat] | Paint |"]
+        let reader = try open(Self.table(replacing: special) + "\n[the-long-label-of-a-boat]: tern.md\n")
+        let linked = try XCTUnwrap(reader.columns[1])
+        reader.show("tern.md")
+        reader.editor.setSelection(reader.range("tern.md"))
+        reader.textView.deleteBackward(nil)
+        reader.finishEvent()
+        for place in ["Berth 300", "Berth 150", "Place"] {
+            reader.show(place)
+            assertOneSetOfColumns(reader, "without the definition, at \(place)")
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(reader.columns[1])[1], linked[1] + 50, "the brackets need room now")
+        reader.undo()
+        for place in ["Berth 300", "Place"] {
+            reader.show(place)
+            XCTAssertEqual(Set(reader.columns.values), [linked], "with the definition again, at \(place)")
+        }
+    }
+
     func testOpeningARowMovesNoColumn() throws {
         // The widest text of each column has marks, so a row measured with its marks would be wider.
         let special = [
