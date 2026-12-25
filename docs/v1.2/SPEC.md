@@ -249,7 +249,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 2. `Tab` makes the item the last child of the item above it on the same level. Without such an item nothing changes. Selected siblings stay siblings. If the first selected item can't move, none does.
 3. `Shift+Tab` lines the item up with its parent. What followed it inside the old parent now belongs to it, after the children it already has. In a selection, items at the top level stay and deeper ones move out one level.
 4. All lines of an item move by the same number of columns, with spaces or tabs as the list already uses. Blank lines and wrapped lines without indentation do not move. The text of code lines does not change, tabs included.
-5. The moved item gets the next number of the list it joins. If it starts a list, it gets 1. The list it left is counted again without a gap. Its own children keep their numbers. A list numbered `1. 1. 1.` stays that way.
+5. The moved item gets the next number of the list it joins. If it starts a list, it gets 1. The list it left is counted again without a gap, from the number it started with. A list that a bullet cuts in two counts on. When an item now holds the text between two lists, they are one list and count as one. Its own children keep their numbers. A list numbered `1. 1. 1.` stays that way.
 6. A longer number (`9.` to `10.`) needs more room, so the lines inside that item move right by the same amount. Lines that an item takes over move right just far enough to stay inside it.
 7. In a quote, columns count from after the `>`.
 8. A selection over a list and prose moves only the list items. One undo step restores the text and the selection.

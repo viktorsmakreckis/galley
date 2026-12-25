@@ -393,6 +393,11 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> - a\n>   - [ ] ¦\n>   - c", "> - a¦\n>   - c")
         assertEnter("- a\r\n  - b\r\n  - ¦\r\n  - c", "- a\r\n  - b¦\r\n  - c")
         assertEnter("- a\n  - ¦\n    - c", "- a\n  - \n    - ¦\n    - c")
+        // Right below text, another number than 1 would be more of that text.
+        assertEnter("- a\n  - ¦\n  2. b\n  3. c", "- a¦\n  1. b\n  2. c")
+        assertEnter("- a\n  1. ¦\n  5. b", "- a¦\n  1. b")
+        assertEnter("- a\n\n  - ¦\n  2. b", "- a\n¦\n  2. b")
+        assertEnter("- a\n  - ¦\n  - b\n\n  ```\n  ```\n  5. c", "- a¦\n  - b\n\n  ```\n  ```\n  5. c")
     }
 
     func testAnItemThatStartsWithCodeEndsLikeAnyOther() {

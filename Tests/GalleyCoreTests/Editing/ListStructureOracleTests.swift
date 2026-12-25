@@ -986,13 +986,12 @@ private struct Outline {
 
         fileprivate func numberProblems(in after: Outline) -> [String] {
             var problems: [String] = []
-            let belowTextTakenIn = itemsBelowTextTakenIn(in: after)
             let countedBefore = before.pieces.allSatisfy { before.number(of: $0) == nil || before.number(of: $0) == $0.ordinal }
             for piece in after.pieces {
                 guard let number = after.number(of: piece) else {
                     continue
                 }
-                if countedBefore, number != piece.ordinal, !belowTextTakenIn.contains(piece.item!) {
+                if countedBefore, number != piece.ordinal {
                     problems.append("\(piece.text) has number \(number), not \(piece.ordinal!)")
                 }
                 // A list that had one item does not tell how it counts.
