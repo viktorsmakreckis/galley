@@ -1108,6 +1108,20 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
     }
 
+    /// AppKit doesn't ask again when something calls `terminate` a second time.
+    func testAnEndDuringTheQuestionKeepsTheText() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes)
+        let delegate = try launch(["--recovery-dir", folder.path, "--open", desk.url("notes/a.md").path], on: desk)
+        let editor = try XCTUnwrap(delegate.windowController?.editorController)
+        editor.textView.insertText("late ", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateLater)
+        XCTAssertEqual(delegate.applicationShouldTerminate(.shared), .terminateCancel, "the question is still open")
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        XCTAssertEqual(texts(in: folder), ["late # A\n"])
+        XCTAssertFalse(names(in: folder).contains { $0.hasPrefix("start") }, "a quit is no crash")
+    }
+
     func testANoteWhoseFirstSaveIsStuckComesBack() async throws {
         let folder = try makeFolder()
         let desk = try makeDesk(notes, in: folder)

@@ -608,12 +608,20 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             self?.isQuitWaiting = false
             sender.reply(toApplicationShouldTerminate: mayQuit)
         } ?? .terminateNow
-        isQuitWaiting = answer == .terminateLater
+        if answer == .terminateLater {
+            isQuitWaiting = true
+        }
         return answer
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        windowController?.workspaceCoordinator.recovery?.end()
+        let recovery = windowController?.workspaceCoordinator.recovery
+        if isQuitWaiting {
+            // A second `terminate` doesn't wait for the answer. If this fails, the copies stay as they are.
+            try? recovery?.leaveForNextStart(without: [])
+        } else {
+            recovery?.end()
+        }
         // The rest asks the disk about open files, and could wait for the one that doesn't answer.
         guard windowController?.fileLifecycle.isQuittingAnyway != true else {
             return
