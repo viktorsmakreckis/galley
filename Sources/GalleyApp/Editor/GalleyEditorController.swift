@@ -2655,6 +2655,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let savedSelection = textView.selectedRange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
+        let typedLine = tableRowOfCaret
 
         textView.keepingPage {
             let previousPhase = syncPhase
@@ -2698,7 +2699,25 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
             restoreScrollY(savedScrollY)
         }
+        // New column widths can wrap the rows above the caret in another way.
+        if typedLine != nil, drift(from: typedLine) > 0.5 {
+            keepingText(at: typedLine) {}
+        }
         textView.setNeedsDisplay(textView.visibleRect)
+    }
+
+    /// `nil` when the caret is off the page or not in a table.
+    private var tableRowOfCaret: ReadingPosition? {
+        let caret = textView.selectedRange().location
+        guard let location = makeTextRange(for: NSRange(location: caret, length: 0))?.location,
+              let fragment = textView.galleyTextLayoutManager.textLayoutFragment(for: location) as? GalleyLayoutFragment,
+              case .pipeTable = fragment.decoration.blockSurface,
+              let y = y(ofLineWith: caret)
+        else {
+            return nil
+        }
+        let page = scrollView.contentView.frame
+        return page.minY <= y && y < page.maxY ? ReadingPosition(character: caret, y: y) : nil
     }
 
     private func enqueuePostEditDirtyRanges(_ ranges: [NSRange]) {
