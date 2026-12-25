@@ -9,6 +9,12 @@ public enum OpenTableRow: Sendable, Equatable {
     case none
 }
 
+extension PipeTableDescriptor {
+    /// These rows decide how wide the columns are, so every plan lists them, also when they are off screen. The names of
+    /// the columns and the line below them count.
+    public static let measuredRowCount = 128
+}
+
 /// Immutable viewport concealment snapshot produced from `DualGrammarEngine` block and inline trees.
 public struct ConcealmentPlan: Sendable, Equatable {
     public let viewportUTF8Range: UTF8ByteRange
@@ -470,7 +476,6 @@ private struct RawBlockquoteMarkerFragment {
 private struct PlanBuilder {
     private static let headingDisplayTexts = ["#", "##", "###", "####", "#####", "######"]
     private static let blockquoteDisplayTexts = [">", "> >", "> > >", "> > > >"]
-    private static let maxMeasuredPipeTableRows = 128
 
     private let engine: DualGrammarEngine
     private let mapper: ViewportUTF16Mapper
@@ -1490,6 +1495,9 @@ private struct PlanBuilder {
             let rawRowEnd = Int(ts_node_end_byte(child))
             let rowEnd = trimTrailingLineBreak(startByte: rowStart, endByte: rawRowEnd)
             let rowVisible = mapper.intersectsViewport(startByte: rowStart, endByte: max(rowStart, rawRowEnd))
+            if rowIndex >= PipeTableDescriptor.measuredRowCount, rowStart > mapper.viewportUTF8Range.upperBound.rawValue {
+                break
+            }
 
             if sym == blockSymbols.pipeTableHeader {
                 if rowStart < rowEnd {
@@ -1540,7 +1548,7 @@ private struct PlanBuilder {
                 }
                 rowIndex += 1
             } else if sym == blockSymbols.pipeTableRow {
-                if rowVisible || rowIndex < Self.maxMeasuredPipeTableRows {
+                if rowVisible || rowIndex < PipeTableDescriptor.measuredRowCount {
                     let cells = collectPipeTableDataRow(
                         child,
                         isVisible: rowVisible,

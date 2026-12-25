@@ -2655,6 +2655,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let savedSelection = textView.selectedRange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
+        let page = scrollView.contentView.frame
+        let typedRowTop = typedRow.flatMap { page.minY <= $0.text.y && $0.text.y < page.maxY ? $0.top : nil }
 
         textView.keepingPage {
             let previousPhase = syncPhase
@@ -2698,7 +2700,28 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
             restoreScrollY(savedScrollY)
         }
+        // New column widths can wrap the rows above the caret in another way. The typed row can wrap too, and then its
+        // text stands a little higher in it. So its top edge stays where it was, not its text.
+        if let typedRowTop, let row = typedRow, abs(row.top - typedRowTop) > 0.01 {
+            keepingText(at: ReadingPosition(character: row.text.character, y: row.text.y + typedRowTop - row.top)) {}
+        }
         textView.setNeedsDisplay(textView.visibleRect)
+    }
+
+    /// The line of the caret and the top edge of its table row. `nil` outside a table.
+    private var typedRow: (text: ReadingPosition, top: CGFloat)? {
+        let caret = textView.selectedRange().location
+        let layoutManager = textView.galleyTextLayoutManager
+        guard let location = makeTextRange(for: NSRange(location: caret, length: 0))?.location,
+              let row = layoutManager.textLayoutFragment(for: location) as? GalleyLayoutFragment,
+              case .pipeTable = row.decoration.blockSurface,
+              // Lays out the row, which can give it another fragment.
+              let y = y(ofLineWith: caret),
+              let top = layoutManager.textLayoutFragment(for: location)?.layoutFragmentFrame.minY
+        else {
+            return nil
+        }
+        return (ReadingPosition(character: caret, y: y), screenY(ofContainerY: top))
     }
 
     private func enqueuePostEditDirtyRanges(_ ranges: [NSRange]) {
