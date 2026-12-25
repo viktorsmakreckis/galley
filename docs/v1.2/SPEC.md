@@ -320,7 +320,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 
 - **Empty table rows and cells.** Typing `|  |  |` under a table breaks the table and everything below it today. `||Ann|May|` puts Ann in the wrong column. `|Build|||` pulls the next row out of the table. Two parser patches fix this. One is in `scanner.c`, where a delimiter row needs a `-` in every cell. The other is in the grammar, where a cell may be empty. Both are needed. Together they pass the 300 tests of `GalleyCore`, and 27 of 29 trial tables give the same cells as cmark-gfm. The other two have rows that are too short. Fill those up to the width of the header. Keep the grammar patch and the command that generates the parser in the repository, and a test that fails if an update drops either one.
 - **Text after a code block in a list** is text. A block ends at its closing fence, not at the end of the parser's node. 13 of 106 real files show such text as code today.
-- **Copy Rendered Rich Text** leaves out HTML comments. Today a hidden note such as `<!-- internal -->` arrives as text in the mail. Other HTML blocks drop their tags and keep the text between them. Indented code keeps its indentation.
+- **Copy Rendered Rich Text** leaves out HTML comments. Today a hidden note such as `<!-- internal -->` arrives as text in the mail. A comment in a `<div>` goes on behind a blank line, up to its `-->`. Other HTML blocks drop their tags and keep the text between them. Indented code keeps its indentation.
 
 **Must not change.** Escaped pipes, pipes in code, `Cmd+C`, and a code block without a closing fence, which still runs to the end of its container.
 
