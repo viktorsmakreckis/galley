@@ -303,7 +303,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 - **Missing is a state, not an error (#45).**
 	- **The folder is missing, or a file that was opened alone.** The window shows a page in place of the text. It says “notes” can't be found, the full path, the reason in plain words, and the buttons **Try Again** and **Close Workspace**. Galley tries again each time you select it. It stays in the list until you close it.
 	- **The folder is there and only its open file is missing.** The tree shows as usual, and the page has only **Try Again**. Today Galley opens another file of the folder without a word.
-	- `Cmd+W` goes to the Workspace you used last that can be read. If none can, the page for the first one shows. If none is left, the empty editor shows.
+	- `Cmd+W` goes to the Workspace you used last that can be read. A folder that misses its open file comes after those with a text. If none can be read, the page for the first one shows. If none is left, the empty editor shows.
 	- `Cmd+Shift+]` and `Cmd+Shift+[` go through missing Workspaces like any other.
 	- At launch, a path that can't be read shows a message over a normal window. Galley no longer exits without a word.
 	- To see the bug of #45, delete the file while Galley runs. Deleting it before the start does not show it.

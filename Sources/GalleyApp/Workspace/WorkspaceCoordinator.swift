@@ -1113,29 +1113,28 @@ public final class WorkspaceCoordinator {
         return closing
     }
 
-    /// The one used last that can be read, or else the first of the missing ones. Those that weren't used since the
-    /// launch come after the others, the nearest in the list first.
+    /// The one used last that can be read. Then the first folder that only misses its open file, and then the first of the
+    /// missing ones. Those that weren't used since the launch come after the others, the nearest in the list first.
     private func workspaceToShow(afterClosingAt index: Int) -> (WorkspaceSession, WorkspaceContents?) {
         let used = recentlyUsed.reversed().compactMap(workspace(for:))
         let unused = (workspaces[index...] + workspaces[..<index].reversed()).filter { !recentlyUsed.contains($0.id) }
+        var folderWithoutItsFile: (WorkspaceSession, WorkspaceContents?)?
         for candidate in used + unused {
             guard let pending = candidate.pendingRestoreState else {
                 return (candidate, nil)
             }
-            if case .workspace = pending.missing {
-                continue
-            }
-            // A folder without its open file can still be read, and `selectWorkspace` looks for the file.
-            guard pending.missing == nil else {
-                return (candidate, nil)
-            }
-            let contents = readContents(pending.persisted, candidate.kind)
-            guard case .workspace = contents.missing else {
+            // One that is known to miss something isn't read here. `selectWorkspace` looks for it again.
+            let contents = pending.missing == nil ? readContents(pending.persisted, candidate.kind) : nil
+            switch pending.missing ?? contents?.missing {
+            case nil:
                 return (candidate, contents)
+            case .openFile:
+                folderWithoutItsFile = folderWithoutItsFile ?? (candidate, contents)
+            case .workspace:
+                candidate.setMissing(contents?.missing ?? pending.missing)
             }
-            candidate.setMissing(contents.missing)
         }
-        return (workspaces[0], nil)
+        return folderWithoutItsFile ?? (workspaces[0], nil)
     }
 
     func releaseEditor(of session: WorkspaceSession) {
