@@ -968,7 +968,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             var isWaiting = false
             fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
                 do {
-                    try loadNow(allowsLargeFile)
+                    // The file can have passed the limit since the check above.
+                    try self?.askingAboutLargeFile { try loadNow(allowsLargeFile || $0) }
                 } catch where isWaiting {
                     self?.onError?(error)
                 } catch {

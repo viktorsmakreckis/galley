@@ -221,6 +221,29 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.errors.count, 0)
     }
 
+    /// The question about unsaved edits comes first, and another app writes on meanwhile.
+    func testAFileThatGrowsVeryLargeDuringTheQuestionAboutUnsavedEdits() throws {
+        for answersLater in [false, true] {
+            for agreesToOpen in [false, true] {
+                questions = []
+                agrees = agreesToOpen
+                let desk = try makeGuardedDesk(["notes/small.log": "one\n"])
+                desk.type("mine ")
+                var answer: ((UnsavedChangesChoice) -> Void)?
+                desk.controller.askAboutUnsavedChanges = { [self] _, _, completion in
+                    try? makeLarge(desk.url("notes/small.log"), byteCount: limit + 1)
+                    if answersLater { answer = completion } else { completion(.discard) }
+                }
+                try desk.controller.openFile(atRelativePath: "small.log")
+                answer?(.discard)
+                XCTAssertEqual(questions.map(\.byteCount), [Int64(limit + 1)])
+                XCTAssertEqual(desk.openFiles, [agreesToOpen ? "small.log" : "a.md"])
+                XCTAssertEqual(desk.text.hasPrefix("mine "), !agreesToOpen)
+                XCTAssertEqual(desk.errors.count, 0, "\(desk.errors)")
+            }
+        }
+    }
+
     func testAFileThatWasOpenedAloneFollowsLinksByTheSameRule() throws {
         let desk = try makeDesk(["b.md": "[p](notes/tool) [l](notes/big.log)\n"])
         try program.write(to: desk.url("notes/tool"))
