@@ -1769,67 +1769,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }
-        let readPath = url.path(percentEncoded: false)
-        // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
-        let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
-        if fd < 0 {
-            let code = errno
-            if code == ENOENT || code == ENOTDIR {
-                throw CoordinatedDocumentIOError.fileNotFound(path: readPath)
-            }
-            throw CoordinatedDocumentIOError.posixError(operation: "open", code: code, path: readPath)
-        }
-        defer {
-            _ = Darwin.close(fd)
-        }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            throw CoordinatedDocumentIOError.posixError(operation: "fstat", code: errno, path: readPath)
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw CoordinatedDocumentIOError.notRegularFile(path: readPath)
-        }
-        try TextFileCheck.check(fd, path: readPath, byteCount: Int64(st.st_size), allowsLargeFile: allowsLargeFile)
-
-        var bytes: [UInt8] = []
-        if st.st_size > 0 && st.st_size <= 256 * 1024 * 1024 {
-            bytes.reserveCapacity(Int(st.st_size))
-        }
-
-        var chunk = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let bytesRead = chunk.withUnsafeMutableBytes { rawBuffer in
-                Darwin.read(fd, rawBuffer.baseAddress, rawBuffer.count)
-            }
-            if bytesRead > 0 {
-                bytes.append(contentsOf: chunk[0..<bytesRead])
-            } else if bytesRead == 0 {
-                break
-            } else {
-                let code = errno
-                if code == EINTR {
-                    continue
-                }
-                throw CoordinatedDocumentIOError.posixError(operation: "read", code: code, path: readPath)
-            }
-        }
-
-        let data = Data(bytes)
-        let permissions = UInt16(st.st_mode & 0o7777)
-        let identity = FileIdentity(
-            inode: UInt64(st.st_ino),
-            sha256: FileIdentity.sha256(of: data)
-        )
-        let decoded = FileCodec.decode(data, posixPermissions: permissions)
-
-        return DocumentSnapshot(
+        return try CoordinatedDocumentIO.readFile(
             url: url,
-            canonicalPath: CanonicalFilePath(path: readPath),
-            text: decoded.text,
-            metadata: decoded.metadata,
-            identity: identity
-        )
+            readPath: url.path(percentEncoded: false),
+            allowsLargeFile: allowsLargeFile
+        ).snapshot
     }
 
     public func refreshVisibleAppearance() {
