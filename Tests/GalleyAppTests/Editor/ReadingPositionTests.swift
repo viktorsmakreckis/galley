@@ -220,6 +220,7 @@ final class ReadingPositionTests: XCTestCase {
                         pressure: 1
                     )!
                 }
+                XCTAssertTrue(EditorHarness.waitUntilQueueKeepsPlace(of: mouse(.leftMouseUp, draggedBy: 1)), place)
                 for distance in [CGFloat(30), 60, 90, 120, 80, 40, 1] {
                     NSApp.postEvent(mouse(.leftMouseDragged, draggedBy: distance), atStart: false)
                 }
