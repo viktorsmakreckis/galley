@@ -233,7 +233,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 - **None of this may stop a save.** Some network shares and USB disks know no access rules, creation dates or `F_FULLFSYNC`. An error from one of these never fails the save, because the text is already written.
 - **Ctrl+Return** inserts a normal line break. Today it writes the invisible character U+2028 into the file.
 
-**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
+**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. If Galley ends in the middle of a save, the first save in that folder a day or more later removes the temporary file, when the folder is open as a Workspace. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
 
 **Done when.** Tests cover each item above. A test can't cut the power, so it checks that the sync is called after the rename and before the save is reported as done. One word changed in a file with mixed endings and in a linked file gives a diff of one line. On a disk image without access rules, every save works.
 

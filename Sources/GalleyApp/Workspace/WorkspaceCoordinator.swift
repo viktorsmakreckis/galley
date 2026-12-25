@@ -398,6 +398,8 @@ public final class WorkspaceCoordinator {
     /// The open file has another name or folder now, and the same text.
     var onFileMoved: ((WorkspaceSession) -> Void)?
     var filesBeingLookedFor: Set<CanonicalFilePath> = []
+    /// Where a save of this run has looked for what earlier ones left behind.
+    private var foldersWithoutLeftovers: Set<CanonicalFilePath> = []
     var readContents: @Sendable (PersistedWorkspace, WorkspaceKind) -> WorkspaceContents = {
         WorkspaceContents.read($0, as: $1)
     }
@@ -1780,6 +1782,21 @@ public final class WorkspaceCoordinator {
             }
         }
         return nil
+    }
+
+    /// Only inside the open folder, whose files Galley lists anyway. Elsewhere macOS can ask the user about that first.
+    func removeLeftovers(nextTo fileURL: URL, in session: WorkspaceSession) {
+        let folderURL = CanonicalFilePath(url: fileURL).url.deletingLastPathComponent()
+        let folder = CanonicalFilePath(url: folderURL)
+        guard let rootURL = session.workspaceRootURL,
+              folder.isEqualOrDescendant(of: CanonicalFilePath(url: rootURL)),
+              foldersWithoutLeftovers.insert(folder).inserted
+        else {
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            AtomicFileWriter.removeLeftovers(in: folderURL)
+        }
     }
 
     /// Whether a link takes a save out of an open folder, to `place`. Someone else may have put that link

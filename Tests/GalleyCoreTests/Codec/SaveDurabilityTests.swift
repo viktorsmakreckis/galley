@@ -135,6 +135,33 @@ final class SaveDurabilityTests: XCTestCase {
         XCTAssertEqual(try text(other), "a much longer text than before\n")
     }
 
+    func testOnlyOldLeftoversOfASaveAreRemoved() throws {
+        func leftover() -> String { ".galley-tmp-\(UUID().uuidString).tmp" }
+        let (old, young, folder, link) = (leftover(), leftover(), leftover(), leftover())
+        let files = [old, young, ".galley-tmp-notes.tmp", "galley-tmp-\(UUID().uuidString).tmp", "a.md"]
+        let urls = try files.map { try makeFile($0, "text") }
+        let folderURL = urls[0].deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folderURL.appendingPathComponent(folder), withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(
+            atPath: folderURL.appendingPathComponent(link).path, withDestinationPath: "a.md"
+        )
+        let names = files + [folder, link]
+        for name in names where name != young {
+            let days = timeval(tv_sec: time(nil) - 25 * 60 * 60, tv_usec: 0)
+            XCTAssertEqual(lutimes(folderURL.appendingPathComponent(name).path, [days, days]), 0)
+        }
+
+        var info = stat()
+        XCTAssertEqual(lstat(urls[0].path, &info), 0)
+        XCTAssertTrue(AtomicFileWriter.isLeftover(old, info))
+        info.st_uid += 1
+        XCTAssertFalse(AtomicFileWriter.isLeftover(old, info), "somebody else's")
+
+        AtomicFileWriter.removeLeftovers(in: folderURL)
+        let left = try FileManager.default.contentsOfDirectory(atPath: folderURL.path)
+        XCTAssertEqual(Set(names).subtracting(left), [old])
+    }
+
     func testAWriteInPlaceSparesAFileThatChangedMeanwhile() throws {
         let file = try makeFile("a.md", "old")
         let known = ReplaceableFile(path: file.path)

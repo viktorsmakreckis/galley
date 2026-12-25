@@ -596,6 +596,7 @@ final class FileLifecycleCoordinator {
                 keepingText: keepText
             )
             document.writtenVersions[path] = written.identity.sha256
+            workspaceCoordinator.removeLeftovers(nextTo: fileURL, in: session)
             if chosenURL != nil,
                editor.currentFileURL == fileURL,
                let session = workspaceCoordinator.workspace(holding: document)

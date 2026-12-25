@@ -138,6 +138,28 @@ final class SaveTargetTests: FileLifecycleTestCase {
         }
     }
 
+    func testASaveInAnOpenFolderRemovesWhatACrashLeftThere() async throws {
+        for isInFolder in [true, false] {
+            let leftover = "notes/.galley-tmp-\(UUID().uuidString).tmp"
+            let desk = try makeDesk(["notes/a.md": "# A\n", leftover: "half"])
+            let twoDaysAgo = Date(timeIntervalSinceNow: -48 * 60 * 60)
+            try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: desk.url(leftover).path)
+            _ = isInFolder
+                ? try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+                : try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            if isInFolder {
+                try await waitUntil { !FileManager.default.fileExists(atPath: desk.url(leftover).path) }
+            } else {
+                try await giveWrongFollowUpsTime()
+                XCTAssertTrue(FileManager.default.fileExists(atPath: desk.url(leftover).path), "macOS could ask about the folder")
+            }
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        }
+    }
+
     func testPressingSaveTwiceKeepsAVersionThatWasNeverShown() async throws {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
