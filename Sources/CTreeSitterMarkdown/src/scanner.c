@@ -1337,12 +1337,19 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
     // Galley: the grammar wants a pipe behind a cell, and `---` below `| A` is
     // the line of a heading.
     bool delimiter_pipe = false;
+    // Galley: `- |` is a list item, unless it is indented like code.
+    bool may_be_item = true;
+    size_t spaces = s->indentation;
     if (lexer->lookahead == '|') {
+        may_be_item = false;
         advance(s, lexer);
     }
     for (;;) {
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-            advance(s, lexer);
+            spaces += advance(s, lexer);
+        }
+        if (spaces >= 4 || lexer->lookahead != '-') {
+            may_be_item = false;
         }
         // Every cell of a delimiter row has at least one '-'. Without this check
         // an empty row such as `|  |  |` turns the row above it into a header.
@@ -1359,6 +1366,11 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
         while (lexer->lookahead == '-') {
             had_one_minus = true;
             advance(s, lexer);
+            if (may_be_item &&
+                (lexer->lookahead == ' ' || lexer->lookahead == '\t')) {
+                return false;
+            }
+            may_be_item = false;
         }
         if (had_one_minus) {
             delimiter_cell_count++;
@@ -1620,10 +1632,15 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
                 }
                 // Nor does a row of dashes in it start another table.
                 interrupt_symbols[PIPE_TABLE_START] = false;
+                while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+                    s->indentation += advance(s, lexer);
+                }
             }
+            // Galley: `scan` moves past the `1` of `1|`, so look for '|' first.
+            bool at_pipe =
+                valid_symbols[PIPE_TABLE_LINE_ENDING] && lexer->lookahead == '|';
             if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols) &&
-                !(valid_symbols[PIPE_TABLE_LINE_ENDING] &&
-                  parse_lone_pipe(s, lexer))) {
+                !(at_pipe && parse_lone_pipe(s, lexer))) {
                 s->matched = matched_temp;
                 // If the last line break ended a paragraph and no new block
                 // opened, the last line break should have been a soft line

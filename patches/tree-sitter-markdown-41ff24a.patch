@@ -1,4 +1,4 @@
-Seven fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
+Eight fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
 Apply them with scripts/regenerate-markdown-parser.sh.
 
 1. grammar.js: a table cell may be empty, as in `||b|` and `|a|||`.
@@ -8,6 +8,7 @@ Apply them with scripts/regenerate-markdown-parser.sh.
 5. scanner.c: a row of dashes inside a table is an ordinary row, not the start of another table.
 6. scanner.c: a line with only `|` ends a table.
 7. scanner.c: the header of a table with one column needs no closing pipe, as in `| A`.
+8. scanner.c: `- |` below text is a list item, not the row of dashes of a table.
 
 --- a/tree-sitter-markdown/grammar.js
 +++ b/tree-sitter-markdown/grammar.js
@@ -58,19 +59,27 @@ Apply them with scripts/regenerate-markdown-parser.sh.
              }
              if (lexer->lookahead == '\\') {
                  advance(s, lexer);
-@@ -1328,6 +1334,9 @@
+@@ -1328,17 +1334,27 @@
  
      // check if delimiter row has the same number of cells and at least one pipe
      size_t delimiter_cell_count = 0;
 +    // Galley: the grammar wants a pipe behind a cell, and `---` below `| A` is
 +    // the line of a heading.
 +    bool delimiter_pipe = false;
++    // Galley: `- |` is a list item, unless it is indented like code.
++    bool may_be_item = true;
++    size_t spaces = s->indentation;
      if (lexer->lookahead == '|') {
++        may_be_item = false;
          advance(s, lexer);
      }
-@@ -1335,10 +1344,10 @@
+     for (;;) {
          while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-             advance(s, lexer);
+-            advance(s, lexer);
++            spaces += advance(s, lexer);
++        }
++        if (spaces >= 4 || lexer->lookahead != '-') {
++            may_be_item = false;
          }
 +        // Every cell of a delimiter row has at least one '-'. Without this check
 +        // an empty row such as `|  |  |` turns the row above it into a header.
@@ -82,7 +91,19 @@ Apply them with scripts/regenerate-markdown-parser.sh.
          }
          if (lexer->lookahead == ':') {
              advance(s, lexer);
-@@ -1365,8 +1374,9 @@
+@@ -1350,6 +1366,11 @@
+         while (lexer->lookahead == '-') {
+             had_one_minus = true;
+             advance(s, lexer);
++            if (may_be_item &&
++                (lexer->lookahead == ' ' || lexer->lookahead == '\t')) {
++                return false;
++            }
++            may_be_item = false;
+         }
+         if (had_one_minus) {
+             delimiter_cell_count++;
+@@ -1365,8 +1386,9 @@
          }
          if (lexer->lookahead == '|') {
              if (!had_one_minus) {
@@ -93,7 +114,7 @@ Apply them with scripts/regenerate-markdown-parser.sh.
              advance(s, lexer);
              continue;
          }
-@@ -1377,7 +1387,7 @@
+@@ -1377,7 +1399,7 @@
          }
      }
      // if the cell counts are not equal then this is not a table
@@ -102,7 +123,7 @@ Apply them with scripts/regenerate-markdown-parser.sh.
          return false;
      }
  
-@@ -1385,6 +1395,19 @@
+@@ -1385,6 +1407,19 @@
      return true;
  }
  
@@ -122,7 +143,7 @@ Apply them with scripts/regenerate-markdown-parser.sh.
  static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
      // Once `MAX_OPEN_BLOCKS` blocks are open, block markers are parsed as text
      bool limited_valid_symbols[NUM_TOKEN_TYPES];
-@@ -1586,8 +1609,21 @@
+@@ -1586,8 +1621,26 @@
                  }
              }
              bool all_will_be_matched = s->matched == s->open_blocks.size;
@@ -139,10 +160,15 @@ Apply them with scripts/regenerate-markdown-parser.sh.
 +                }
 +                // Nor does a row of dashes in it start another table.
 +                interrupt_symbols[PIPE_TABLE_START] = false;
++                while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
++                    s->indentation += advance(s, lexer);
++                }
 +            }
++            // Galley: `scan` moves past the `1` of `1|`, so look for '|' first.
++            bool at_pipe =
++                valid_symbols[PIPE_TABLE_LINE_ENDING] && lexer->lookahead == '|';
 +            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols) &&
-+                !(valid_symbols[PIPE_TABLE_LINE_ENDING] &&
-+                  parse_lone_pipe(s, lexer))) {
++                !(at_pipe && parse_lone_pipe(s, lexer))) {
                  s->matched = matched_temp;
                  // If the last line break ended a paragraph and no new block
                  // opened, the last line break should have been a soft line

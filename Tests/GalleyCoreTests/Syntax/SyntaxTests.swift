@@ -304,12 +304,19 @@ final class SyntaxTests: XCTestCase {
             (table + "||\n| z | w |\n", ["pipe_table"]),
             // One column.
             ("| A\n| --- |\n| x |\n", ["pipe_table"]),
+            // The start of a list, not a row of dashes.
+            ("text\n- |\n", ["paragraph", "paragraph"]),
+            ("text\n-|\nx\n", ["pipe_table"]),
             ("A\n--- |\nx\n", ["pipe_table"]),
             ("text\n| A\n| --- |\n", ["paragraph", "pipe_table"]),
             ("| A\n---\nx\n", ["setext_heading", "paragraph"]),
             ("|\n| --- |\n| x |\n", ["paragraph"]),
         ]
-        for (markdown, blocks) in cases {
+        // The parser looks at the start of a line for other blocks and must not take the rest of it for a lone `|`.
+        let rows = ["1", "12", "-", "--", "-- ", "*", "**", "_", "+", "#", "=", "<", "`", "~", "1.", "1)"].flatMap { start in
+            ["", "  "].map { ("Name|Count\n---|---\nabc|3\n\($0)\(start)|\nbcd|4\n", ["pipe_table"]) }
+        }
+        for (markdown, blocks) in cases + rows {
             for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
                 let text = first + markdown.dropLast().replacingOccurrences(of: "\n", with: "\n" + rest) + "\n"
                 let engine = DualGrammarEngine(text, stabilize: false)
