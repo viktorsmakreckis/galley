@@ -614,6 +614,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         find.bar.query = "word"
         find.findBarQueryDidChange(find.bar)
         find.bar.replacementField.stringValue = "text"
+        waitUntilAddressesAreKnown(find)
         reader.finishEvent()
         let counter = LayoutCounter(reader)
         find.findBarReplaceAll(find.bar)
@@ -640,6 +641,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         reader.editor.setSelection(NSRange(location: middle, length: 0))
         reader.editor.jump(to: (text as NSString).range(of: "word 500\n"), placing: .top)
         waitUntilPageStands(reader)
+        waitUntilAddressesAreKnown(find)
         let before = try XCTUnwrap(reader.lines.first { $0.top >= 0 })
 
         find.findBarReplaceAll(find.bar)
@@ -654,6 +656,13 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         let caret = reader.textView.selectedRange().location
         let line = (text as NSString).substring(to: caret).filter { $0 == "\n" }.count + 1
         XCTAssertTrue(reader.lines.contains { $0.number == line }, "caret \(line), page \(reader.lines.first?.number ?? 0)")
+    }
+
+    /// Replace All waits for them, because it asks before it changes one.
+    private func waitUntilAddressesAreKnown(_ find: FindController) {
+        for _ in 0..<2_000 where !find.isUpToDate {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
     }
 
     private func waitUntilPageStands(_ reader: Reader) {
