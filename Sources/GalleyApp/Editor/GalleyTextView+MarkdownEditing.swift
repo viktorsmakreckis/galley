@@ -117,7 +117,7 @@ extension GalleyTextView {
 
     /// Returns whether there was a composition to commit. NSTextView would replace it with the line
     /// break or tab instead.
-    private func commitMarkedText() -> Bool {
+    func commitMarkedText() -> Bool {
         guard hasMarkedText() else {
             return false
         }

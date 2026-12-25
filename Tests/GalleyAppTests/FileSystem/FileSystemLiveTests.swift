@@ -329,7 +329,7 @@ final class FileSystemLiveTests: XCTestCase {
             XCTAssertEqual(io.keepMyEdits(url: url)?.effect, .conflictDismissed)
         }
         for url in reloadedDirty {
-            let reloaded = try await io.reloadFromDisk(url: url)
+            let reloaded = try await io.load(url: url)
             memoryBuffers.withLock { $0[reloaded.canonicalPath] = reloaded.text }
         }
 

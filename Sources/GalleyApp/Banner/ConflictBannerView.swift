@@ -42,7 +42,7 @@ internal enum BannerButtonStyle {
 
 @MainActor
 internal final class BannerActionButton: NSButton {
-    private let style: BannerButtonStyle
+    let style: BannerButtonStyle
     private let blocksFocus: Bool
     private var isPressed = false
 
@@ -263,7 +263,7 @@ public final class ConflictBannerView: NSView {
 
         let reload = BannerActionButton(
             title: "Reload from Disk",
-            style: .primaryAmber,
+            style: .secondarySlate,
             blocksFocus: true,
             target: nil,
             action: nil
@@ -283,7 +283,7 @@ public final class ConflictBannerView: NSView {
 
         let viewDiff = BannerActionButton(
             title: "View Diff",
-            style: .secondarySlate,
+            style: .primaryAmber,
             blocksFocus: true,
             target: nil,
             action: nil

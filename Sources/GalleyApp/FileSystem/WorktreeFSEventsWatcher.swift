@@ -375,27 +375,39 @@ public final class WorktreeFSEventsWatcher: Sendable {
             guard isActive(generation: generation) else {
                 return
             }
-            do {
-                if let result = try documentIO.evaluateExternalChangeSync(for: buffer.canonicalPath) {
-                    emit(
-                        .documentReloaded(
-                            url: result.url,
-                            outcome: result.outcome,
-                            state: result.state
-                        ),
-                        generation: generation
-                    )
+            reportChange(of: buffer, generation: generation)
+        }
+    }
+
+    private func reportChange(
+        of buffer: (canonicalPath: CanonicalFilePath, url: URL),
+        accepting unfinished: Data? = nil,
+        generation: UInt64
+    ) {
+        do {
+            switch try documentIO.evaluateExternalChangeSync(for: buffer.canonicalPath, accepting: unfinished) {
+            case nil:
+                break
+            case .settled(let url, let outcome, let state):
+                emit(.documentReloaded(url: url, outcome: outcome, state: state), generation: generation)
+            case .unfinished(let sha256):
+                // Other files and other changes don't wait for this one.
+                workerQueue.asyncAfter(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting) { [weak self] in
+                    guard let self, isActive(generation: generation) else {
+                        return
+                    }
+                    reportChange(of: buffer, accepting: sha256, generation: generation)
                 }
-            } catch CoordinatedDocumentIOError.fileNotFound {
-                emit(.documentMissing(url: buffer.url), generation: generation)
-            } catch {
-                emit(
-                    .watcherError(
-                        "Document reload failed for \(buffer.url.path(percentEncoded: false)): \(error)"
-                    ),
-                    generation: generation
-                )
             }
+        } catch CoordinatedDocumentIOError.fileNotFound {
+            emit(.documentMissing(url: buffer.url), generation: generation)
+        } catch {
+            emit(
+                .watcherError(
+                    "Document reload failed for \(buffer.url.path(percentEncoded: false)): \(error)"
+                ),
+                generation: generation
+            )
         }
     }
 

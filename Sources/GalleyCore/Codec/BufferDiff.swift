@@ -94,6 +94,141 @@ public struct BufferDiffResult: Sendable, Equatable, Hashable {
     }
 }
 
+/// Which lines of a text are still there in another version of it, and where. Offsets count UTF-16 units.
+public struct LineMap: Sendable {
+    /// Lines that differ. One of the ranges is empty when lines were only added or only removed.
+    public struct Change: Sendable, Equatable {
+        public let old: Range<Int>
+        public let new: Range<Int>
+    }
+
+    struct Text: Sendable {
+        let lines: [Substring]
+        /// Where each line starts, and where the text ends.
+        let starts: [Int]
+
+        init(lines: [Substring], hasTrailingNewline: Bool) {
+            self.lines = lines
+            var starts = [0]
+            starts.reserveCapacity(lines.count + 1)
+            for line in lines {
+                starts.append(starts[starts.count - 1] + line.utf16.count + 1)
+            }
+            if !lines.isEmpty, !hasTrailingNewline {
+                starts[lines.count] -= 1
+            }
+            self.starts = starts
+        }
+
+        /// Without the line break.
+        func end(of line: Int) -> Int {
+            starts[line] + lines[line].utf16.count
+        }
+
+        func offset(of column: Int, in line: Int) -> Int {
+            min(starts[line] + column, starts[line + 1])
+        }
+    }
+
+    /// In order. The lines between two changes are the same in both versions.
+    public let changes: [Change]
+    /// `false` when the versions differ too much to compare them. Then the one change holds everything between their
+    /// common beginning and end, and lines in it can be the same.
+    public let isComplete: Bool
+    let old: Text
+    let new: Text
+    /// Which lines have the same text, for versions that differ too much to compare.
+    private let newLines: [Substring: [Int]]
+
+    init(changes: [Change], isComplete: Bool, old: Text, new: Text) {
+        self.changes = changes
+        self.isComplete = isComplete
+        self.old = old
+        self.new = new
+        newLines = isComplete ? [:] : Dictionary(grouping: changes.flatMap(\.new), by: { new.lines[$0] })
+    }
+
+    /// A place that both versions have: `offset` itself if its line is still there, or else the next line that is,
+    /// or else the last one before it. `nil` when the versions have no line in common.
+    public func place(of offset: Int) -> (old: Int, new: Int)? {
+        guard !old.lines.isEmpty, !new.lines.isEmpty else {
+            return nil
+        }
+        let line = lineIndex(of: offset)
+        let column = min(offset, old.starts[old.lines.count]) - old.starts[line]
+        guard let change = changes.last(where: { $0.old.lowerBound <= line }) else {
+            return (offset, new.offset(of: column, in: line))
+        }
+        guard change.old.contains(line) else {
+            return (offset, new.offset(of: column, in: change.new.upperBound + line - change.old.upperBound))
+        }
+        if !isComplete {
+            return placeOfSameText(near: line, column: column, in: change)
+        }
+        if let edited = editedLine(for: line, in: change) {
+            return (offset, new.offset(of: edited.column(column), in: edited.line))
+        }
+        if change.old.upperBound < old.lines.count {
+            return (old.starts[change.old.upperBound], new.starts[change.new.upperBound])
+        }
+        if change.old.lowerBound > 0 {
+            return (old.end(of: change.old.lowerBound - 1), new.end(of: change.new.lowerBound - 1))
+        }
+        return nil
+    }
+
+    /// The start of the line that is as far down in the new version as `offset` is in the old one.
+    public func placeByShare(of offset: Int) -> Int {
+        guard !old.lines.isEmpty, !new.lines.isEmpty else {
+            return 0
+        }
+        return new.starts[lineIndex(of: offset) * new.lines.count / old.lines.count]
+    }
+
+    private func lineIndex(of offset: Int) -> Int {
+        let next = old.starts.partitioningIndex(where: { $0 > offset })
+        return min(max(0, next - 1), old.lines.count - 1)
+    }
+
+    /// The line that `line` became, if at least half of it is still the same.
+    private func editedLine(for line: Int, in change: Change) -> (line: Int, column: (Int) -> Int)? {
+        let oldLine = Array(old.lines[line].utf16)
+        var best: (line: Int, prefix: Int, suffix: Int, newCount: Int)?
+        for candidate in change.new {
+            let newLine = new.lines[candidate].utf16
+            let newCount = newLine.count
+            let shorter = min(oldLine.count, newCount)
+            let prefix = zip(oldLine, newLine).prefix { $0 == $1 }.count
+            let suffix = min(zip(oldLine.reversed(), newLine.reversed()).prefix { $0 == $1 }.count, shorter - prefix)
+            let isHalfTheSame = shorter > 0 && 2 * (prefix + suffix) >= max(oldLine.count, newCount)
+            if isHalfTheSame, prefix + suffix > best.map({ $0.prefix + $0.suffix }) ?? 0 {
+                best = (candidate, prefix, suffix, newCount)
+            }
+        }
+        guard let best else {
+            return nil
+        }
+        return (best.line, { column in
+            let fromEnd = oldLine.count - column
+            return fromEnd <= best.suffix ? best.newCount - fromEnd : min(column, best.prefix)
+        })
+    }
+
+    /// Goes by a line that the new version has only once, because an empty line or a code fence can be anywhere.
+    private func placeOfSameText(near line: Int, column: Int, in change: Change) -> (old: Int, new: Int)? {
+        let candidates = Array(line..<change.old.upperBound) + change.old.prefix { $0 < line }.reversed()
+        if let sure = candidates.first(where: { newLines[old.lines[$0]]?.count == 1 }),
+           let newLine = newLines[old.lines[sure]]?.first
+        {
+            let column = sure == line ? column : 0
+            return (old.offset(of: column, in: sure), new.offset(of: column, in: newLine))
+        }
+        return newLines[old.lines[line]]?.min { abs($0 - line) < abs($1 - line) }.map { newLine in
+            (old.offset(of: column, in: line), new.offset(of: column, in: newLine))
+        }
+    }
+}
+
 public enum BufferDiff: Sendable {
     private static let maxEditDistance = 4096
 
@@ -132,19 +267,7 @@ public enum BufferDiff: Sendable {
         let diskCount = diskLines.count
         let memoryCount = memoryLines.count
 
-        var prefixCount = 0
-        let minCount = min(diskCount, memoryCount)
-        while prefixCount < minCount && diskLines[prefixCount] == memoryLines[prefixCount] {
-            prefixCount &+= 1
-        }
-
-        var suffixCount = 0
-        let maxSuffix = min(diskCount - prefixCount, memoryCount - prefixCount)
-        while suffixCount < maxSuffix
-            && diskLines[diskCount - 1 - suffixCount] == memoryLines[memoryCount - 1 - suffixCount] {
-            suffixCount &+= 1
-        }
-
+        let (prefixCount, suffixCount) = commonEnds(diskLines, memoryLines)
         let midDiskStart = prefixCount
         let midDiskEnd = diskCount - suffixCount
         let midMemStart = prefixCount
@@ -155,7 +278,8 @@ public enum BufferDiff: Sendable {
             memoryLines: memoryLines[midMemStart..<midMemEnd],
             diskOffset: midDiskStart,
             memoryOffset: midMemStart
-        )
+        ) ?? (midDiskStart..<midDiskEnd).map { .removed(diskIndex: $0) }
+            + (midMemStart..<midMemEnd).map { .added(memoryIndex: $0) }
 
         let normalizedMidOps = reorderChangeRuns(midOps)
         let leadContext = min(prefixCount, context)
@@ -194,11 +318,67 @@ public enum BufferDiff: Sendable {
         return BufferDiffResult(hunks: hunks)
     }
 
+    /// Where the lines of `old` are in `new`, another version of the same text.
+    public static func lineMap(from old: String, to new: String) -> LineMap {
+        let oldLines = splitLines(old)
+        let newLines = splitLines(new)
+        let (prefix, suffix) = commonEnds(oldLines, newLines)
+        let middle = LineMap.Change(old: prefix..<(oldLines.count - suffix), new: prefix..<(newLines.count - suffix))
+
+        var changes: [LineMap.Change] = []
+        let ops = computeMiddleOps(
+            diskLines: oldLines[middle.old],
+            memoryLines: newLines[middle.new],
+            diskOffset: prefix,
+            memoryOffset: prefix
+        )
+        if let ops {
+            var start = (old: prefix, new: prefix)
+            var end = start
+            for op in ops + [.equal(diskIndex: middle.old.upperBound, memoryIndex: middle.new.upperBound)] {
+                switch op {
+                case .removed: end.old += 1
+                case .added: end.new += 1
+                case .equal:
+                    if start != end {
+                        changes.append(LineMap.Change(old: start.old..<end.old, new: start.new..<end.new))
+                    }
+                    end = (end.old + 1, end.new + 1)
+                    start = end
+                }
+            }
+        } else {
+            changes = [middle]
+        }
+        return LineMap(
+            changes: changes,
+            isComplete: ops != nil,
+            old: LineMap.Text(lines: oldLines.map(\.text), hasTrailingNewline: oldLines.last?.hasTrailingNewline == true),
+            new: LineMap.Text(lines: newLines.map(\.text), hasTrailingNewline: newLines.last?.hasTrailingNewline == true)
+        )
+    }
+
+    private static func commonEnds(_ a: [RawLine], _ b: [RawLine]) -> (prefix: Int, suffix: Int) {
+        let shorter = min(a.count, b.count)
+        var prefix = 0
+        while prefix < shorter && a[prefix] == b[prefix] {
+            prefix &+= 1
+        }
+        var suffix = 0
+        while suffix < shorter - prefix && a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
+            suffix &+= 1
+        }
+        return (prefix, suffix)
+    }
+
     private static func splitLines(_ text: String) -> [RawLine] {
         guard !text.isEmpty else {
             return []
         }
 
+        // The bytes of a string from AppKit are slow to walk through.
+        var text = text
+        text.makeContiguousUTF8()
         var result: [RawLine] = []
         let utf8 = text.utf8
         var lineStart = utf8.startIndex
@@ -224,12 +404,13 @@ public enum BufferDiff: Sendable {
         return result
     }
 
+    /// `nil` when more than `maxEditDistance` lines differ.
     private static func computeMiddleOps(
         diskLines: ArraySlice<RawLine>,
         memoryLines: ArraySlice<RawLine>,
         diskOffset: Int,
         memoryOffset: Int
-    ) -> [EditOp] {
+    ) -> [EditOp]? {
         let n = diskLines.count
         let m = memoryLines.count
 
@@ -314,15 +495,7 @@ public enum BufferDiff: Sendable {
         }
 
         guard let finalD = solvedD else {
-            var fallback: [EditOp] = []
-            fallback.reserveCapacity(n + m)
-            for i in 0..<n {
-                fallback.append(.removed(diskIndex: diskOffset + i))
-            }
-            for j in 0..<m {
-                fallback.append(.added(memoryIndex: memoryOffset + j))
-            }
-            return fallback
+            return nil
         }
 
         var reversedOps: [EditOp] = []

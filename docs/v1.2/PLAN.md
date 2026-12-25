@@ -680,7 +680,7 @@ This pull request changes reload recovery, conflict banner emphasis, and externa
 - [ ] Guard against half-written external files:
 	- In `CoordinatedDocumentIO` and `WorkspaceCoordinator.catchUp(_:)`, when a watcher-driven read returns empty text or a strict prefix of the currently open text, wait 250 ms off the main thread and re-read once before emitting auto-reload or conflict state. Never delay other reloads and never delay an explicit click on **Reload from Disk**.
 - [ ] Make every reload one undo step named `"Reload from Disk"`:
-	- Replace `editorUndoManager.removeAllActions()` in `GalleyEditorController.applyCleanAutoReload(_:)` with an undoable replacement keeping earlier undo steps and coalescing consecutive silent reloads that have no edit between them into one step.
+	- Replace `editorUndoManager.removeAllActions()` in `GalleyEditorController.applyCleanAutoReload(_:)` with an undoable replacement keeping earlier undo steps. Each silent reload is a step of its own. Only an empty or cut-off version joins the one after it.
 	- Undo restores old text, encoding, line endings, and reading position as unsaved text while keeping the freshly read disk `FileIdentity` as the known disk version (so `Cmd+S` saves cleanly unless disk changed again). Redo marks clean only if the disk still holds that version.
 - [ ] Preserve text typed while a reload runs (#42) and put the safe button first:
 	- In `GalleyEditorController.reloadFromDisk()`, capture `editRevision`, read with `documentIO.load(url: fileURL, track: false)` without mutating tracked state, and check `editRevision` on completion. If the user typed meanwhile, keep the buffer text and show the conflict banner again with the newly read snapshot.

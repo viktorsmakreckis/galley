@@ -776,7 +776,7 @@ final class FindEditorTests: XCTestCase {
         let longer = "cat " + EditorHarness.slowText
         try Data(longer.utf8).write(to: url)
         _ = try await editor.controller.reloadFromDisk()
-        XCTAssertEqual(editor.count, "3 matches")
+        XCTAssertEqual(editor.count, "2 of 3", "the match that was selected still is")
         XCTAssertEqual(editor.highlighted, ["cat", "cat", "cat"])
 
         editor.select(NSRange(location: 0, length: 0))

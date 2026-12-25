@@ -12,6 +12,24 @@ public final class CoordinatedDocumentIO: Sendable {
         var state: BufferSyncState
         var saveEpoch: UInt64
         var pendingSelfSaves: [FileIdentity]
+        /// What the file held in the version that `state` knows, if that was read or written here.
+        var contents: DecodedDocument?
+
+        /// Whether another app can be in the middle of writing the file. It is empty then, or it ends too early.
+        func looksUnfinished(_ read: FileRead) -> Bool {
+            let identity = read.snapshot.identity
+            guard identity.sha256 != state.knownDiskSHA256, !pendingSelfSaves.contains(identity) else {
+                return false
+            }
+            if read.bytes.isEmpty {
+                return true
+            }
+            // Bytes, because a cut through a letter changes how the whole text is decoded.
+            guard let contents, let known = try? FileCodec.encode(contents.text, metadata: contents.metadata) else {
+                return false
+            }
+            return read.bytes.count < known.count && known.prefix(read.bytes.count) == read.bytes
+        }
 
         mutating func appendPendingSelfSave(_ identity: FileIdentity) {
             guard !pendingSelfSaves.contains(identity) else {
@@ -41,6 +59,23 @@ public final class CoordinatedDocumentIO: Sendable {
             return epochCounter
         }
     }
+
+    private struct FileRead {
+        let snapshot: DocumentSnapshot
+        let bytes: Data
+
+        var contents: DecodedDocument {
+            DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
+        }
+    }
+
+    enum ExternalChange: Sendable {
+        case settled(url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)
+        /// Look again after `timeToFinishWriting`, and pass the hash to accept this version if it is still there.
+        case unfinished(sha256: Data)
+    }
+
+    static let timeToFinishWriting: TimeInterval = 0.25
 
     private final class PendingSaveCapture {
         var identity: FileIdentity?
@@ -76,9 +111,21 @@ public final class CoordinatedDocumentIO: Sendable {
         }
     }
 
-    public func reloadFromDisk(url: URL) async throws -> DocumentSnapshot {
-        try await runOnIOQueue(for: url) {
-            try self.reloadFromDiskSync(url: url)
+    /// For a reload nobody asked for: gives another app time to finish writing. Leaves what is known about the file alone.
+    func loadFinishedFile(url: URL) async throws -> DocumentSnapshot {
+        let canonicalPath = CanonicalFilePath(url: url)
+        var unfinished: Data?
+        while true {
+            let (snapshot, looksUnfinished) = try await runOnIOQueue(for: url) {
+                let read = try self.coordinatedReadSync(url: url)
+                let record = self.stateLock.withLock { $0.buffers[canonicalPath] }
+                return (read.snapshot, record?.looksUnfinished(read) == true)
+            }
+            guard looksUnfinished, snapshot.identity.sha256 != unfinished else {
+                return snapshot
+            }
+            unfinished = snapshot.identity.sha256
+            try await Task.sleep(for: .seconds(Self.timeToFinishWriting))
         }
     }
 
@@ -86,23 +133,37 @@ public final class CoordinatedDocumentIO: Sendable {
         at url: URL
     ) async throws -> (outcome: DocumentReloadOutcome, state: BufferSyncState)? {
         let canonicalPath = CanonicalFilePath(url: url)
-        return try await runOnIOQueue(for: url) {
-            guard let evaluated = try self.evaluateExternalChangeOnIOQueue(for: canonicalPath) else {
-                return nil
+        var unfinished: Data?
+        while true {
+            let accepted = unfinished
+            let change = try await runOnIOQueue(for: url) {
+                try self.evaluateExternalChangeOnIOQueue(for: canonicalPath, accepting: accepted)
             }
-            return (outcome: evaluated.outcome, state: evaluated.state)
+            switch change {
+            case nil:
+                return nil
+            case .settled(_, let outcome, let state):
+                return (outcome, state)
+            case .unfinished(let sha256):
+                unfinished = sha256
+                try await Task.sleep(for: .seconds(Self.timeToFinishWriting))
+            }
         }
     }
 
-    public func registerBuffer(url: URL, state bufferState: BufferSyncState) {
+    /// Without `contents`, those from before stay if `bufferState` knows the same version of the file.
+    public func registerBuffer(url: URL, state bufferState: BufferSyncState, contents: DecodedDocument? = nil) {
         let canonicalPath = CanonicalFilePath(url: url)
         stateLock.withLock { state in
             let epoch = state.nextEpoch()
+            let before = state.buffers[canonicalPath]
+            let isSameVersion = before?.state.knownDiskSHA256 == bufferState.knownDiskSHA256
             state.buffers[canonicalPath] = TrackedBufferRecord(
                 url: url,
                 state: bufferState,
                 saveEpoch: epoch,
-                pendingSelfSaves: []
+                pendingSelfSaves: [],
+                contents: contents ?? (isSameVersion ? before?.contents : nil)
             )
         }
     }
@@ -170,15 +231,16 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     func evaluateExternalChangeSync(
-        for canonicalPath: CanonicalFilePath
-    ) throws -> (url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)? {
+        for canonicalPath: CanonicalFilePath,
+        accepting unfinished: Data? = nil
+    ) throws -> ExternalChange? {
         dispatchPrecondition(condition: .notOnQueue(.main))
         let isTracked = stateLock.withLock { $0.buffers[canonicalPath] != nil }
         guard isTracked else {
             return nil
         }
         return try ioQueue(for: canonicalPath).sync {
-            try self.evaluateExternalChangeOnIOQueue(for: canonicalPath)
+            try self.evaluateExternalChangeOnIOQueue(for: canonicalPath, accepting: unfinished)
         }
     }
 
@@ -207,15 +269,18 @@ public final class CoordinatedDocumentIO: Sendable {
             )
             record.state = transition.state
 
+            let contents = DecodedDocument(text: snapshot.text, metadata: snapshot.metadata)
             let outcome: DocumentReloadOutcome
             switch transition.effect {
             case .echoIgnored, .none, .conflictDismissed, .reloadFromDisk:
                 outcome = .echoIgnored
             case .autoReload:
                 record.pendingSelfSaves.removeAll(keepingCapacity: true)
+                record.contents = contents
                 outcome = .autoReloaded(snapshot)
             case .conflictDetected:
                 record.pendingSelfSaves.removeAll(keepingCapacity: true)
+                record.contents = contents
                 outcome = .conflictDetected(
                     diskInode: snapshot.identity.inode,
                     diskSHA256: snapshot.identity.sha256,
@@ -264,7 +329,8 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     private func loadSync(url: URL, track: Bool) throws -> DocumentSnapshot {
-        let snapshot = try coordinatedReadSync(url: url)
+        let read = try coordinatedReadSync(url: url)
+        let snapshot = read.snapshot
         if track {
             stateLock.withLock { state in
                 let epoch = state.nextEpoch()
@@ -272,29 +338,8 @@ public final class CoordinatedDocumentIO: Sendable {
                     url: url,
                     state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256),
                     saveEpoch: epoch,
-                    pendingSelfSaves: []
-                )
-            }
-        }
-        return snapshot
-    }
-
-    private func reloadFromDiskSync(url: URL) throws -> DocumentSnapshot {
-        let snapshot = try coordinatedReadSync(url: url)
-        stateLock.withLock { state in
-            let epoch = state.nextEpoch()
-            if var existing = state.buffers[snapshot.canonicalPath] {
-                existing.url = url
-                existing.state = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
-                existing.saveEpoch = epoch
-                existing.pendingSelfSaves.removeAll(keepingCapacity: true)
-                state.buffers[snapshot.canonicalPath] = existing
-            } else {
-                state.buffers[snapshot.canonicalPath] = TrackedBufferRecord(
-                    url: url,
-                    state: .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256),
-                    saveEpoch: epoch,
-                    pendingSelfSaves: []
+                    pendingSelfSaves: [],
+                    contents: read.contents
                 )
             }
         }
@@ -381,6 +426,7 @@ public final class CoordinatedDocumentIO: Sendable {
                             event: .didSave(result.identity)
                         )
                         existing.state = transition.state
+                        existing.contents = DecodedDocument(text: text, metadata: metadata)
                         state.buffers[canonicalPath] = existing
                     }
                 }
@@ -424,27 +470,27 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     private func evaluateExternalChangeOnIOQueue(
-        for canonicalPath: CanonicalFilePath
-    ) throws -> (url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)? {
+        for canonicalPath: CanonicalFilePath,
+        accepting unfinished: Data?
+    ) throws -> ExternalChange? {
         assertNotOnMainThread()
-        guard let captured = stateLock.withLock({ state -> (url: URL, saveEpoch: UInt64)? in
-            guard let record = state.buffers[canonicalPath] else {
-                return nil
-            }
-            return (url: record.url, saveEpoch: record.saveEpoch)
-        }) else {
+        guard let record = stateLock.withLock({ $0.buffers[canonicalPath] }) else {
             return nil
         }
 
-        let snapshot = try coordinatedReadSync(url: captured.url)
+        let read = try coordinatedReadSync(url: record.url)
+        let sha256 = read.snapshot.identity.sha256
+        if sha256 != unfinished, record.looksUnfinished(read) {
+            return .unfinished(sha256: sha256)
+        }
         return commitExternalSnapshot(
-            snapshot,
+            read.snapshot,
             for: canonicalPath,
-            expectedSaveEpoch: captured.saveEpoch
-        )
+            expectedSaveEpoch: record.saveEpoch
+        ).map { .settled(url: $0.url, outcome: $0.outcome, state: $0.state) }
     }
 
-    private func coordinatedReadSync(url: URL) throws -> DocumentSnapshot {
+    private func coordinatedReadSync(url: URL) throws -> FileRead {
         assertNotOnMainThread()
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
@@ -458,7 +504,7 @@ public final class CoordinatedDocumentIO: Sendable {
 
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
-        var readOutcome: Result<DocumentSnapshot, Error>?
+        var readOutcome: Result<FileRead, Error>?
 
         coordinator.coordinate(
             readingItemAt: url,
@@ -484,7 +530,7 @@ public final class CoordinatedDocumentIO: Sendable {
         return try readOutcome.get()
     }
 
-    private static func readSingleFD(url: URL, readPath: String) throws -> DocumentSnapshot {
+    private static func readSingleFD(url: URL, readPath: String) throws -> FileRead {
         // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
         let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if fd < 0 {
@@ -537,13 +583,14 @@ public final class CoordinatedDocumentIO: Sendable {
         )
         let decoded = FileCodec.decode(data, posixPermissions: permissions)
 
-        return DocumentSnapshot(
+        let snapshot = DocumentSnapshot(
             url: url,
             canonicalPath: CanonicalFilePath(path: readPath),
             text: decoded.text,
             metadata: decoded.metadata,
             identity: identity
         )
+        return FileRead(snapshot: snapshot, bytes: data)
     }
 
     private func mapCoordinationError(_ error: NSError, path: String) -> CoordinatedDocumentIOError {

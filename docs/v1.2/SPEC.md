@@ -203,7 +203,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 
 **What happens today.** One click on **Reload from Disk** can throw away an hour of work, and `Cmd+Z` does nothing. A clean file that another app empties or damages replaces the good text on screen, also without Undo. And one `Cmd+Z` after typing removes everything you typed, pauses and paragraphs included. The next letter then ends Redo as well.
 
-- **A reload is one undo step** named "Reload from Disk". Undo brings back the old text, encoding and line endings as unsaved text. Earlier undo steps stay. Silent reloads that follow each other without an edit become one step.
+- **A reload is one undo step** named "Reload from Disk". Undo brings back the old text, encoding and line endings as unsaved text. Earlier undo steps stay. Each silent reload is a step of its own, because joining them would lose lines that another app had added in between. Only a version that was empty or cut off joins the one after it.
 	- Undo and Redo of a reload keep the reader's line, like the reload itself.
 	- After Undo, the version Galley just read stays the known version on disk. The next `Cmd+S` writes without a question. If the disk changed again, the conflict bar shows.
 	- Redo marks the text as saved only if the disk still holds that version.

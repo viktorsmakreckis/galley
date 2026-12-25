@@ -300,7 +300,7 @@ final class FileSystemTests: XCTestCase {
         XCTAssertEqual(diskSHA, extV4.identity.sha256)
         XCTAssertEqual(diskText, "# V4 reload target\n")
 
-        let reloaded = try await io.reloadFromDisk(url: fileURL)
+        let reloaded = try await io.load(url: fileURL)
         XCTAssertEqual(reloaded.text, "# V4 reload target\n")
         XCTAssertEqual(
             io.syncState(for: fileURL),
