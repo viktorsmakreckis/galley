@@ -397,6 +397,9 @@ public enum AtomicFileWriter: Sendable {
             throw AtomicFileWriterError.readOnly(path: path, reason: isLocked ? .locked : .permissions)
         case ENOENT:
             throw AtomicFileWriterError.targetMissing(path: path)
+        case ELOOP:
+            // `path` is where all links have ended, so this one is new.
+            throw AtomicFileWriterError.linkChanged(path: path)
         case let code:
             throw AtomicFileWriterError.posixError(operation: "open", code: code, path: path)
         }

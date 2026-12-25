@@ -155,6 +155,18 @@ final class SaveDurabilityTests: XCTestCase {
         ) { XCTAssertEqual($0 as? AtomicFileWriterError, .targetChanged(path: file.path)) }
         XCTAssertEqual(try text(file), "theirs")
 
+        // Before the first look, a link takes its place.
+        let real = try makeFile("real.md", "real")
+        let knownBefore = ReplaceableFile(path: file.path)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: real)
+        XCTAssertThrowsError(try AtomicFileWriter.writeInPlace(Data("mine".utf8), to: file, replacing: knownBefore)) {
+            XCTAssertEqual($0 as? AtomicFileWriterError, .linkChanged(path: file.path))
+        }
+        XCTAssertEqual(try text(real), "real")
+        try FileManager.default.removeItem(at: file)
+        try Data("theirs".utf8).write(to: file)
+
         let deleteIt = { (_: FileIdentity) in try! FileManager.default.removeItem(at: file) }
         XCTAssertThrowsError(
             try AtomicFileWriter.writeInPlace(Data("mine".utf8), to: file, beforeWriting: deleteIt)
