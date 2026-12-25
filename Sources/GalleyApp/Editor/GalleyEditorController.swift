@@ -2002,6 +2002,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.didChangeText()
         textView.clearSelectionAnchor()
         setSelection(selection)
+        if editorUndoManager.isUndoing || editorUndoManager.isRedoing {
+            // Or the page would go on to the heading, away from what comes back.
+            stopJump()
+        }
         scrollIntoView(edit.selection?.after ?? edit.editedRange)
         restoredTyping = nil
     }

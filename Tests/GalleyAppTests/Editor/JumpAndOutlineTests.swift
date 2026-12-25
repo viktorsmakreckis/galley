@@ -294,6 +294,30 @@ final class JumpAndOutlineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(reader.height(of: reader.symbols[15])), stopped, accuracy: 0.5)
     }
 
+    func testUndoDuringAJumpShowsTheUndoneChange() throws {
+        for isTyped in [true, false] {
+            let reader = try open(Self.harbours(20), animated: true)
+            let start = NSRange(location: 3, length: 0)
+            reader.editor.setSelection(start)
+            if isTyped {
+                reader.type("abc")
+            } else {
+                let place = try XCTUnwrap(UTF16Range(nsRange: start))
+                reader.editor.applyMarkdownEdit(
+                    MarkdownEditPlan(replacementRange: place, replacementText: "abc", newSelection: place),
+                    actionName: "Test"
+                )
+                reader.finishEvent()
+            }
+            reader.click(15)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+            XCTAssertTrue(reader.editor.isJumping)
+            reader.undo()
+            reader.waitForJump()
+            XCTAssertEqual(reader.lines.first?.number, 1, isTyped ? "typed" : "a step of its own")
+        }
+    }
+
     func testTheFindBarDoesNotStopAJump() throws {
         let reader = try open(Self.harbours(20), animated: true)
         reader.click(15)
