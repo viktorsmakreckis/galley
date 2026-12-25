@@ -225,6 +225,8 @@ public final class PanelSearchTextField: NSTextField, NSTextFieldDelegate {
     }
 
     public static func configureFieldEditor(_ editor: NSTextView) {
+        // What is typed in a field can end up in any file.
+        KilledText.willLeaveDamagedFile()
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.isAutomaticTextReplacementEnabled = false

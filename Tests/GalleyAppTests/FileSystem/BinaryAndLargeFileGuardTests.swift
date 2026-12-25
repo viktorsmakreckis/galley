@@ -221,6 +221,29 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.errors.count, 0)
     }
 
+    /// The question about unsaved edits comes first, and another app writes on meanwhile.
+    func testAFileThatGrowsVeryLargeDuringTheQuestionAboutUnsavedEdits() throws {
+        for answersLater in [false, true] {
+            for agreesToOpen in [false, true] {
+                questions = []
+                agrees = agreesToOpen
+                let desk = try makeGuardedDesk(["notes/small.log": "one\n"])
+                desk.type("mine ")
+                var answer: ((UnsavedChangesChoice) -> Void)?
+                desk.controller.askAboutUnsavedChanges = { [self] _, _, completion in
+                    try? makeLarge(desk.url("notes/small.log"), byteCount: limit + 1)
+                    if answersLater { answer = completion } else { completion(.discard) }
+                }
+                try desk.controller.openFile(atRelativePath: "small.log")
+                answer?(.discard)
+                XCTAssertEqual(questions.map(\.byteCount), [Int64(limit + 1)])
+                XCTAssertEqual(desk.openFiles, [agreesToOpen ? "small.log" : "a.md"])
+                XCTAssertEqual(desk.text.hasPrefix("mine "), !agreesToOpen)
+                XCTAssertEqual(desk.errors.count, 0, "\(desk.errors)")
+            }
+        }
+    }
+
     func testAFileThatWasOpenedAloneFollowsLinksByTheSameRule() throws {
         let desk = try makeDesk(["b.md": "[p](notes/tool) [l](notes/big.log)\n"])
         try program.write(to: desk.url("notes/tool"))
@@ -255,6 +278,18 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.text, "")
         XCTAssertEqual(desk.errors.count, 0)
         XCTAssertEqual(questions, [])
+    }
+
+    func testAFolderStartsWithTheOnlyFileThatCanBeShown() throws {
+        let desk = try makeDesk(["notes/z.txt": "text\n"])
+        for number in 0..<60 {
+            try program.write(to: desk.url("notes/\(number).md"))
+            try program.write(to: desk.url("notes/\(number).txt"))
+        }
+        try desk.controller.openWorkspace(at: desk.root)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        XCTAssertEqual(desk.openFiles, ["z.txt"])
+        XCTAssertEqual(desk.errors.count, 0)
     }
 
     func testARelaunchShowsAPageAndAsksNothing() async throws {
@@ -384,6 +419,29 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         }
     }
 
+    func testTheQuestionNamesTheSizeOfAFileThatGrewWhileItWasRead() async throws {
+        let desk = try makeDesk(["notes/a.log": ""])
+        let url = desk.url("notes/a.log")
+        let start = Data(repeating: 0x61, count: limit)
+        let size = Int64(limit + 3 * 1024 * 1024)
+        var questions = 0
+        for round in 0..<40 {
+            try start.write(to: url)
+            let writer = Task.detached {
+                usleep(UInt32(round * 50))
+                truncate(url.path, off_t(size))
+            }
+            do {
+                _ = try GalleyEditorController.read(url)
+            } catch CoordinatedDocumentIOError.largeNonMarkdownFile(_, let byteCount) {
+                XCTAssertEqual(byteCount, size, "round \(round)")
+                questions += 1
+            }
+            _ = await writer.value
+        }
+        XCTAssertGreaterThan(questions, 0)
+    }
+
     func testALogThatGrowsVeryLargeSaysThatThePageIsOld() async throws {
         for alone in [false, true] {
             let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
@@ -392,7 +450,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
             try await waitFor([.newer], on: desk, "no sign")
             XCTAssertEqual(desk.text, "one\n")
             let bar = newerBar(desk)
-            XCTAssertEqual(bar.label.stringValue, "Another app changed this file, and the page shows the version from before.")
+            XCTAssertEqual(bar.label.stringValue, "This file has changed, and the page shows the version from before.")
             XCTAssertEqual(bar.accessibilityLabel(), bar.label.stringValue)
             XCTAssertEqual(bar.buttons.map(\.title), ["Reload from Disk"])
 
@@ -637,6 +695,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(bars(desk), [])
         desk.press("1")
         try await waitFor([.newer], on: desk, "saved in the other one")
+        XCTAssertFalse(newerBar(desk).label.stringValue.contains("Another app"))
         try XCTUnwrap(newerBar(desk).buttons.first).performClick(nil)
         try await waitFor([], on: desk)
         XCTAssertTrue(desk.text.hasPrefix("mine "))

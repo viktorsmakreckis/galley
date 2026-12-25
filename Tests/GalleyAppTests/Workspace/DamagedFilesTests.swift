@@ -97,6 +97,21 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         }
     }
 
+    func testAnEditThatLeavesAsManyDamagedBytesAsLettersKeepsTheEncoding() async throws {
+        let desk = try await open(bytes("Rīga, Ērgļi ¿¡\n"))
+        XCTAssertTrue(encoding(desk).hasPrefix("UTF-8"))
+        select("Ērgļi", desk)
+        desk.typeKeys("ā")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), bytes("Rīga, ā ¿¡\n"))
+
+        let next = try makeDesk()
+        try onDisk(desk).write(to: next.url("notes/a.md"))
+        _ = try next.controller.openStandaloneFile(at: next.url("notes/a.md"))
+        XCTAssertTrue(encoding(next).hasPrefix("UTF-8"))
+        XCTAssertEqual(next.text, "Rīga, ā \(standIn)\u{10FF81}\n")
+    }
+
     func testReloadsAndUndoKeepTheBytesOfTheirVersion() async throws {
         let damaged = bytes(latvian + "¿ one\n")
         // Its last character is no stand-in.
@@ -263,6 +278,125 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(editor.text, "a \(standIn) ba \(standIn) b")
     }
 
+    private func kill(in editor: EditorHarness, before word: String = "\u{10FFFF}end") {
+        editor.textView.setSelectedRange(NSRange(location: editor.range(word).location, length: 0))
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        XCTAssertFalse(editor.text.contains(standIn))
+    }
+
+    /// Returns what Ctrl+Y has inserted at the end of the text.
+    private func yank(in editor: EditorHarness) -> String {
+        let length = (editor.text as NSString).length
+        editor.textView.setSelectedRange(NSRange(location: length, length: 0))
+        editor.textView.doCommand(by: #selector(NSResponder.yank(_:)))
+        return (editor.text as NSString).substring(from: length)
+    }
+
+    func testKilledTextIsAByteOnlyInDamagedFiles() {
+        let damaged = openEditor(damaged: "a ¿end")
+        kill(in: damaged)
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+        XCTAssertEqual(yank(in: damaged), standIn + "end", "the byte moves, also after a visit to another file")
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+
+        let healthy = openEditor("a \(standIn)end")
+        kill(in: healthy)
+        XCTAssertEqual(yank(in: openEditor(damaged: "¿ plain")), "\u{FFFD}end")
+        XCTAssertEqual(yank(in: healthy), standIn + "end", "a character like any other")
+        XCTAssertEqual(yank(in: openEditor("plain")), standIn + "end")
+    }
+
+    /// AppKit joins them, and Ctrl+Y brings all of it back.
+    func testKillingSeveralTimesInARow() {
+        let editor = openEditor(damaged: "a ¿end\nnext")
+        kill(in: editor)
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        XCTAssertEqual(yank(in: editor), standIn + "end\nnext")
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end\nnext")
+    }
+
+    /// Some of these change what Ctrl+Y inserts, and some don't. That is for AppKit to say.
+    func testDeletingInAHealthyFileAfterAKillInADamagedOne() {
+        let commands = [
+            "deleteWordForward:", "deleteWordBackward:", "deleteToEndOfLine:", "deleteToBeginningOfLine:",
+            "deleteToEndOfParagraph:", "deleteToBeginningOfParagraph:", "deleteToMark:", "deleteForward:", "deleteBackward:"
+        ]
+        for command in commands {
+            for selected in [0, 3] {
+                kill(in: openEditor(damaged: "a ¿end"))
+                let healthy = openEditor("one two three")
+                healthy.textView.setSelectedRange(NSRange(location: 4, length: selected))
+                healthy.textView.doCommand(by: Selector(command))
+                XCTAssertFalse(yank(in: healthy).contains(standIn), "\(command) \(selected)")
+
+                // The other way round, and the character of the healthy file must not become a byte.
+                kill(in: openEditor("a \(standIn)end"))
+                let damaged = openEditor(damaged: "¿\n\none two three")
+                damaged.textView.setSelectedRange(NSRange(location: damaged.range("two").location, length: selected))
+                damaged.textView.doCommand(by: Selector(command))
+                XCTAssertFalse(yank(in: damaged).contains(standIn), "\(command) \(selected)")
+            }
+        }
+        // And the byte itself, deleted like a word.
+        for command in ["deleteWordForward:", "deleteToEndOfLine:"] {
+            kill(in: openEditor("plain"), before: "plain")
+            let damaged = openEditor(damaged: "a ¿end")
+            damaged.textView.setSelectedRange(NSRange(location: damaged.range(standIn).location, length: 0))
+            damaged.textView.doCommand(by: Selector(command))
+            XCTAssertFalse(yank(in: openEditor("plain")).contains(standIn), command)
+        }
+    }
+
+    func testKilledTextInTheFieldsOfTheFindBar() throws {
+        for (killed, inserted) in [(openEditor(damaged: "a ¿end"), "\u{FFFD}end"), (openEditor("a \(standIn)end"), standIn + "end")] {
+            kill(in: killed)
+            let editor = openEditor("plain text")
+            editor.openFind("plain", replacement: "")
+            let replacement = try XCTUnwrap(editor.bar.replacementField.currentEditor() as? NSTextView)
+            replacement.doCommand(by: #selector(NSResponder.yank(_:)))
+            XCTAssertEqual(editor.bar.replacement, inserted)
+            editor.find.findBarReplaceAll(editor.bar)
+            XCTAssertEqual(editor.text, inserted + " text")
+
+            editor.window.makeFirstResponder(editor.bar.queryField)
+            let query = try XCTUnwrap(editor.bar.queryField.currentEditor() as? NSTextView)
+            query.selectAll(nil)
+            query.doCommand(by: #selector(NSResponder.yank(_:)))
+            XCTAssertEqual(editor.bar.query, inserted)
+        }
+    }
+
+    /// With real key events, down to the bytes on the disk.
+    func testOptionDeleteBetweenCtrlKAndCtrlY() async throws {
+        let desk = try await open(bytes(latvian + "a ¿end\n"))
+        func press(_ character: String, _ modifier: NSEvent.ModifierFlags, _ plain: String, _ code: UInt16) {
+            let window = desk.controller.window!
+            window.makeFirstResponder(desk.editor.textView)
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(
+                    NSEvent.keyEvent(
+                        with: kind, location: .zero, modifierFlags: modifier, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: character,
+                        charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code
+                    )!
+                )
+            }
+            RunLoop.current.run(until: Date())
+        }
+        desk.editor.setSelection(NSRange(location: (desk.text as NSString).range(of: standIn).location, length: 0))
+        press("\u{0B}", .control, "k", 40)
+        XCTAssertFalse(desk.text.contains(standIn))
+        try await save(desk)
+        try Data("one two three\n".utf8).write(to: desk.url("notes/b.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.editor.setSelection(NSRange(location: 7, length: 0))
+        press("\u{7F}", .option, "\u{7F}", 51)
+        press("\u{19}", .control, "y", 16)
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk, "notes/b.md"), Data("one \u{FFFD}end three\n".utf8))
+    }
+
     // MARK: - Into the document
 
     /// Such a character of another app must not become a byte.
@@ -292,6 +426,16 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         let found = try DocumentSearchEngine.search("\u{FFFD}", in: buffer).get()
         XCTAssertEqual(found.map(\.range.nsRange), [editor.range(standIn), editor.range("\u{10FF81}")])
         XCTAssertEqual(try DocumentSearchEngine.search("CAF\u{FFFD} b", in: buffer).get().count, 1)
+
+        // With such a byte selected, Cmd+F looks for what the page shows.
+        editor.textView.setSelectedRange(editor.range("caf\(standIn)"))
+        editor.find.open()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.bar.query, "caf\u{FFFD}")
+        XCTAssertEqual(editor.count, "1 of 1")
+        editor.find.close()
+        editor.bar.query = ""
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 0))
 
         editor.openFind("end", replacement: "e\u{10FF80}")
         editor.find.findBarReplaceAll(editor.bar)
@@ -340,6 +484,23 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
     }
 
+    func testUndoOfAReloadFromBeforeAConversionBringsTheEncodingBack() async throws {
+        let desk = try await open(windowsFile, watches: true)
+        try (Data("new ".utf8) + windowsFile).write(to: desk.url("notes/a.md"), options: .atomic)
+        try await waitUntil("not reloaded") { desk.text == "new " + self.windowsText }
+        desk.type("😀")
+        desk.agreesToConvert = true
+        try await save(desk)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        undo(desk)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        undo(desk)
+        XCTAssertEqual(desk.text, windowsText)
+        XCTAssertEqual(encoding(desk), "Windows-1252")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), windowsFile)
+    }
+
     func testAConversionThatFailsChangesNothing() async throws {
         let desk = try await open(windowsFile)
         desk.type("😀")
@@ -376,6 +537,24 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.text, "😀" + windowsText)
         XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
         XCTAssertEqual((desk.errors as? [SaveFailure])?.map(\.reason), [.changedOnDisk])
+    }
+
+    func testAFileThatBecomesAProgramDuringTheQuestionIsNoticed() async throws {
+        let desk = try await open(windowsFile, watches: true)
+        desk.type("😀")
+        var answers: [(Bool) -> Void] = []
+        desk.controller.askToConvert = { _, _, completion in answers.append(completion) }
+        desk.press("s")
+        try await waitUntil { answers.count == 1 }
+        try Data([0x7F, 0x45, 0x4C, 0x46, 0, 0, 0, 1]).write(to: desk.url("notes/a.md"), options: .atomic)
+        // Longer than the watcher needs.
+        try await Task.sleep(for: .milliseconds(900))
+        answers[0](false)
+        try await waitForSaves(desk)
+        let bar = (desk.editor.scrollView as! GalleyEditorScrollView).newerVersionBannerView
+        try await waitUntil("no bar") { !bar.isHidden }
+        XCTAssertEqual(desk.text, "😀" + windowsText)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
     }
 
     func testAQuitGoesOnAfterTheConversion() async throws {
@@ -438,6 +617,38 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(try onDisk(desk), windowsFile)
         XCTAssertEqual(try onDisk(desk, "notes/new.md"), convertedFile)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    /// The document gets its next file while the question is about the one before, and that file has newer text.
+    func testAYesConvertsNoFileButTheOneInTheQuestion() async throws {
+        for startsWithSaveAs in [true, false] {
+            let desk = try await open(windowsFile)
+            var questions: [(name: String, answer: (Bool) -> Void)] = []
+            desk.controller.askToConvert = { _, failure, answer in questions.append((failure.fileName, answer)) }
+            let name = startsWithSaveAs ? "x.md" : "a.md"
+            let first = makeSlow(desk.url("notes/" + name))
+            if startsWithSaveAs { saveCopy(desk, to: "notes/x.md") } else { desk.press("s") }
+            try await waitUntil { first.isHoldingASave }
+            desk.type("😀")
+            desk.press("s")
+            undo(desk)
+            let second = makeSlow(desk.url("notes/y.md"))
+            saveCopy(desk, to: "notes/y.md")
+            try await waitUntil { second.isHoldingASave }
+            first.letGo()
+            try await waitUntil { questions.map(\.name) == [name] }
+            second.letGo()
+            try await waitUntil { desk.openFiles == ["y.md"] }
+
+            questions[0].answer(true)
+            try await waitForSaves(desk)
+            XCTAssertEqual(questions.count, 1)
+            XCTAssertEqual(try onDisk(desk, "notes/" + name), windowsFile)
+            XCTAssertEqual(try onDisk(desk, "notes/y.md"), windowsFile)
+            XCTAssertEqual(desk.text, windowsText)
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
     }
 
     func testSaveAsConvertsOnlyTheNewFile() async throws {

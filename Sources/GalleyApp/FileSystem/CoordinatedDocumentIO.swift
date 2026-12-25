@@ -747,10 +747,12 @@ public final class CoordinatedDocumentIO: Sendable {
             if bytesRead > 0 {
                 bytes.append(contentsOf: chunk[0..<bytesRead])
                 // Another app can still be writing, so the answer from above may be out of date by now.
+                var now = stat()
+                let size = Darwin.fstat(fd, &now) == 0 ? Int(now.st_size) : 0
                 try TextFileCheck.check(
                     head: bytes.prefix(TextFileCheck.headLength),
                     path: readPath,
-                    byteCount: Int64(bytes.count),
+                    byteCount: Int64(max(size, bytes.count)),
                     allowsLargeFile: allowsLargeFile
                 )
             } else if bytesRead == 0 {

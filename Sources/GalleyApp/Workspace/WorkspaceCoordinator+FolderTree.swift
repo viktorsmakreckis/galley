@@ -89,7 +89,11 @@ extension WorkspaceCoordinator {
         guard session.activeFileURL == nil, session.holdsNoText, !session.isBeingSaved else {
             return
         }
-        for fileURL in StartupTarget.initialFiles(in: tree).prefix(20) {
+        // A look at a file takes no time, except on a slow disk, and a folder can hold thousands of programs.
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        var triedFiles = 0
+        for fileURL in StartupTarget.initialFiles(in: tree, while: { triedFiles < 20 || ContinuousClock.now < deadline }) {
+            triedFiles += 1
             do {
                 try loadFile(fileURL, into: session, stack: stack)
                 sessionDidChange()

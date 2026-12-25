@@ -75,16 +75,18 @@ final class DamagedBytesAndEncodingTests: XCTestCase {
         }
     }
 
-    func testAFileNeedsMoreCharactersThanDamagedBytes() throws {
+    func testAFileNeedsAsManyCharactersAsDamagedBytes() throws {
         let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
         let files: [(file: Data, encoding: TextEncoding)] = [
-            (Data("āē".utf8) + [0xFF], .utf8),
-            (Data("ā".utf8) + [0xFF], .windows1252),
-            (Data("āē".utf8) + [0xFF, 0xFF], .windows1252),
+            (Data("# Rīga ".utf8) + [0xFF], .utf8),
+            (Data("ā".utf8) + [0xFF, 0xFF], .windows1252),
+            (Data("āē".utf8) + [0xFF, 0xFF], .utf8),
+            (Data("āē".utf8) + [0xFF, 0xFF, 0xFF], .windows1252),
             (Data("āēī".utf8) + [0xFF, 0xFF], .utf8),
             (Data("plain".utf8) + [0xE9], .windows1252),
             (Data(mark) + Data("ā".utf8) + [0xFF], .utf8),
-            (Data(mark) + [0xFF], .windows1252)
+            (Data(mark) + [0xFF], .utf8),
+            (Data(mark) + [0xFF, 0xFF], .windows1252)
         ]
         for (file, encoding) in files {
             let metadata = FileCodec.decode(file).metadata
