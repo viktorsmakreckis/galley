@@ -56,12 +56,16 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
         }
     }
 
+    /// Asks the disk about a file that was opened alone.
     public var watchRootURL: URL? {
         switch self {
         case .directory(let rootURL):
             return rootURL
         case .standaloneFile(let fileURL):
-            return fileURL.deletingLastPathComponent()
+            // Only the folder of a link tells when the link itself is moved or deleted.
+            var info = stat()
+            let isLink = lstat(fileURL.path(percentEncoded: false), &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+            return isLink ? fileURL.deletingLastPathComponent() : fileURL
         case .scratch:
             return nil
         }
@@ -223,6 +227,9 @@ public struct UnavailableItem: LocalizedError, Sendable, Equatable {
         case diskNotAnswering
         case noPermission
         case notAFile
+        case notText
+        /// Opens when the user agrees.
+        case tooLarge(byteCount: Int64)
         case unknown
     }
 
@@ -241,6 +248,10 @@ public struct UnavailableItem: LocalizedError, Sendable, Equatable {
             self.init(path: path, code: ENOENT)
         case CoordinatedDocumentIOError.notRegularFile(let path):
             self.init(path: path, reason: .notAFile)
+        case CoordinatedDocumentIOError.binaryFile(let path):
+            self.init(path: path, reason: .notText)
+        case CoordinatedDocumentIOError.largeNonMarkdownFile(let path, let byteCount):
+            self.init(path: path, reason: .tooLarge(byteCount: byteCount))
         case CoordinatedDocumentIOError.invalidFileURL(let url):
             self.init(path: url.path, reason: .notAFile)
         case CoordinatedDocumentIOError.posixError(_, let code, let path),
@@ -288,18 +299,33 @@ public struct UnavailableItem: LocalizedError, Sendable, Equatable {
         (path as NSString).lastPathComponent
     }
 
+    /// A name can have 255 characters.
+    var shortName: String {
+        LinkAddress.shortened(name, limit: 80)
+    }
+
     /// Nothing is at the path. A disk that doesn't answer is no reason to say so.
     var isNowhere: Bool {
         switch reason {
         case .gone, .diskNotConnected:
             return true
-        case .diskNotAnswering, .noPermission, .notAFile, .unknown:
+        case .diskNotAnswering, .noPermission, .notAFile, .notText, .tooLarge, .unknown:
             return false
         }
     }
 
+    var isTooLarge: Bool {
+        if case .tooLarge = reason {
+            return true
+        }
+        return false
+    }
+
     public var title: String {
-        isNowhere ? "“\(name)” can’t be found" : "“\(name)” can’t be opened"
+        if isTooLarge {
+            return "“\(shortName)” wasn’t opened"
+        }
+        return isNowhere ? "“\(shortName)” can’t be found" : "“\(shortName)” can’t be opened"
     }
 
     public var explanation: String {
@@ -315,6 +341,11 @@ public struct UnavailableItem: LocalizedError, Sendable, Equatable {
                 + "or in System Settings under Privacy & Security."
         case .notAFile:
             return "It isn’t a file Galley can open."
+        case .notText:
+            return "It isn’t a text file."
+        case .tooLarge(let byteCount):
+            let size = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
+            return "It is \(size). Galley may not respond for a while when it opens a file this large."
         case .unknown:
             return "Galley couldn’t read it."
         }
@@ -356,28 +387,30 @@ public struct PendingSessionRestoreState: Sendable, Equatable {
     }
 }
 
-/// What the disk has for a Workspace that isn't in memory. A slow disk can take long to answer, so any thread may read it.
+/// What the disk has for a Workspace that isn't in memory, without the tree of a folder. A slow disk can take long to
+/// answer, so any thread may read it.
 struct WorkspaceContents: Sendable {
     var kind: WorkspaceKind
-    var worktree: WorktreeSnapshot?
     var gitBranch: String?
-    /// `nil` for a folder without files, or when it is missing.
+    /// `nil` when it is missing, and for a folder whose tree has to tell which file comes first.
     var file: DocumentSnapshot?
     var missing: MissingPart?
 
-    static func read(_ persisted: PersistedWorkspace, as kind: WorkspaceKind) -> WorkspaceContents {
+    static func read(
+        _ persisted: PersistedWorkspace,
+        as kind: WorkspaceKind,
+        allowsLargeFile: Bool = false
+    ) -> WorkspaceContents {
         var contents = WorkspaceContents(kind: kindOnDisk(atPath: persisted.rootPath) ?? kind)
         switch contents.kind {
         case .directory(let rootURL):
             do {
-                let worktree = try WorktreeWalker.walk(rootURL: rootURL)
-                contents.worktree = worktree
-                contents.gitBranch = StatusStripModel.readGitBranch(
-                    workspaceRootURL: URL(fileURLWithPath: worktree.rootPath, isDirectory: true)
-                )
-                let openFile = persisted.activeFile.flatMap { $0.path == persisted.rootPath ? nil : $0.url }
-                if let fileURL = openFile ?? StartupTarget.selectInitialFile(in: worktree) {
-                    contents.readFile(at: fileURL, orMissing: MissingPart.openFile)
+                let root = try WorktreeWalker.readableRoot(rootURL)
+                contents.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: root)
+                if let openFile = persisted.activeFile, openFile.path != persisted.rootPath {
+                    contents.readFile(at: openFile.url, allowsLargeFile: allowsLargeFile, orMissing: MissingPart.openFile)
+                } else {
+                    contents.file = StartupTarget.readReadme(in: root)
                 }
             } catch {
                 contents.missing = .workspace(
@@ -385,16 +418,20 @@ struct WorkspaceContents: Sendable {
                 )
             }
         case .standaloneFile(let fileURL):
-            contents.readFile(at: fileURL, orMissing: MissingPart.workspace)
+            contents.readFile(at: fileURL, allowsLargeFile: allowsLargeFile, orMissing: MissingPart.workspace)
         case .scratch:
             break
         }
         return contents
     }
 
-    private mutating func readFile(at fileURL: URL, orMissing missing: (UnavailableItem) -> MissingPart) {
+    private mutating func readFile(
+        at fileURL: URL,
+        allowsLargeFile: Bool,
+        orMissing missing: (UnavailableItem) -> MissingPart
+    ) {
         do {
-            file = try GalleyEditorController.read(fileURL)
+            file = try GalleyEditorController.read(fileURL, allowsLargeFile: allowsLargeFile)
         } catch {
             self.missing = missing(UnavailableItem(error) ?? UnavailableItem(path: fileURL.path, reason: .unknown))
         }

@@ -566,9 +566,15 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public var openExternalURL: (URL) -> Bool = { url in
         NSWorkspace.shared.urlForApplication(toOpen: url) != nil && NSWorkspace.shared.open(url)
     }
+    /// `nil` when no app takes the URL.
+    public var nameOfAppOpening: @MainActor (URL) -> String? = ExternalLinkPrompt.nameOfApp
+    public var askAboutExternalLink: ExternalLinkPrompt.Ask = ExternalLinkPrompt.showSheet
     public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
     public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
     public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
+    public var askAboutLargeFile: LargeFilePrompt = UnopenedFilePrompts.showLargeFileSheet
+    public var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var askToConvert: ConversionPrompt = SavePrompts.showConversionSheet
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -635,6 +641,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     internal let chromeRootView: ChromeRootView
+    var largeFilesInQuestion: Set<String> = []
     private(set) lazy var fileLifecycle = FileLifecycleCoordinator(controller: self)
 
     /// The empty editor on screen when nothing is open, and under the page about a missing Workspace.
@@ -774,17 +781,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         switch target {
         case .workspace(let directoryURL, let initialFileURL):
-            try openWorkspace(
-                at: directoryURL,
-                initialFileURL: initialFileURL,
-                chromeMode: targetMode
-            )
+            try askingAboutLargeFile { [weak self] allowsLargeFile in
+                _ = try self?.openWorkspace(
+                    at: directoryURL,
+                    initialFileURL: initialFileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    chromeMode: targetMode
+                )
+            }
 
         case .standaloneFile(let fileURL):
-            try openStandaloneFile(
-                at: fileURL,
-                chromeMode: targetMode
-            )
+            try askingAboutLargeFile { [weak self] allowsLargeFile in
+                _ = try self?.openStandaloneFile(
+                    at: fileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    chromeMode: targetMode
+                )
+            }
 
         case .scratchDocument:
             openScratchDocument(
@@ -799,6 +812,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func openWorkspace(
         at directoryURL: URL,
         initialFileURL: URL? = nil,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .technicalIDE
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
@@ -808,6 +822,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             let outcome = try workspaceCoordinator.openDirectoryWorkspace(
                 at: directoryURL,
                 initialFileURL: initialFileURL,
+                allowsLargeFile: allowsLargeFile,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
                 reusableEmptyStack: placeholder
@@ -831,6 +846,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     @discardableResult
     public func openStandaloneFile(
         at fileURL: URL,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .monospaceWriter
     ) throws -> WorkspaceSession {
         syncActiveSessionChromeState()
@@ -839,6 +855,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         do {
             let outcome = try workspaceCoordinator.openStandaloneFileWorkspace(
                 at: fileURL,
+                allowsLargeFile: allowsLargeFile,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
                 reusableEmptyStack: placeholder
@@ -854,8 +871,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    /// `onOpened` runs before this returns, unless the open document has unsaved edits. Then it runs
-    /// after the user answers, and not at all when they cancel.
+    /// `onOpened` runs before this returns, unless the file is very large or the open document has unsaved edits. Then
+    /// it runs after the user answers, and not at all when they cancel.
     public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
         if let rootURL = activeWorkspace?.workspaceRootURL,
            let relativePath = relativePath(for: fileURL, under: rootURL)
@@ -869,8 +886,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             )
             return
         }
-        _ = try openStandaloneFile(at: fileURL, chromeMode: nil)
-        onOpened()
+        try askingAboutLargeFile { [weak self] allowsLargeFile in
+            _ = try self?.openStandaloneFile(at: fileURL, allowsLargeFile: allowsLargeFile, chromeMode: nil)
+            onOpened()
+        }
     }
 
     public func openFile(atRelativePath relativePath: String) throws {
@@ -904,16 +923,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         guard let session = activeWorkspace else {
             return
         }
-        let loadNow = { [weak self] in
+        let loadNow = { [weak self] (allowsLargeFile: Bool) in
             guard let self, session === self.activeWorkspace else {
                 return
             }
             if let stack = session.warmStack {
-                try self.workspaceCoordinator.openFile(fileURL, in: session, stack: stack)
+                try self.workspaceCoordinator.openFile(
+                    fileURL,
+                    allowsLargeFile: allowsLargeFile,
+                    in: session,
+                    stack: stack
+                )
                 self.applyLoadedFileStateFromSession(session)
+                self.focusEditor()
             } else {
                 try self.workspaceCoordinator.openFile(
                     fileURL,
+                    allowsLargeFile: allowsLargeFile,
                     inPlaceOfMissingFileIn: session,
                     stageFrame: self.currentStageFrame
                 ) { self.mountWorkspace($0, stack: $1) }
@@ -932,26 +958,33 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
             return
         }
-        var failure: (any Error)?
-        var isWaiting = false
-        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
-            do {
-                try loadNow()
-            } catch where isWaiting {
-                self?.onError?(error)
-            } catch {
-                failure = error
+        try askingAboutLargeFile { [weak self] allowsLargeFile in
+            guard let self, session === activeWorkspace else {
+                return
             }
-        }
-        isWaiting = true
-        if let failure {
-            throw failure
+            // First, so that nobody is asked about unsaved edits for a file that doesn't open.
+            try TextFileCheck.check(fileURL, allowsLargeFile: allowsLargeFile)
+            var failure: (any Error)?
+            var isWaiting = false
+            fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+                do {
+                    try loadNow(allowsLargeFile)
+                } catch where isWaiting {
+                    self?.onError?(error)
+                } catch {
+                    failure = error
+                }
+            }
+            isWaiting = true
+            if let failure {
+                throw failure
+            }
         }
     }
 
-    private func followLink(to target: ResolvedLinkTarget) {
+    private func follow(_ link: ResolvedLink) {
         do {
-            switch target {
+            switch link.target {
             case .documentAnchor(let slug):
                 try jumpToAnchor(slug)
             case .relativeFile(let path, let anchor):
@@ -959,9 +992,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             case .externalURL(let url) where url.isFileURL:
                 try openLinkedFile(path: url.path(percentEncoded: false), anchor: url.fragment(percentEncoded: false))
             case .externalURL(let url):
-                guard openExternalURL(url) else {
-                    throw LinkFollowError.cannotOpen(url)
-                }
+                try openOutsideGalley(url, displayText: link.displayText)
             }
         } catch {
             onError?(error)
@@ -1341,6 +1372,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         askAboutUnsavedChanges = { _, _, answer in answer(.discard) }
         askWhereToSave = { _, _, answer in answer(nil) }
         askAboutLink = { _, _, answer in answer(false) }
+        askAboutLargeFile = { _, _, answer in answer(true) }
+        askToConvert = { _, _, answer in answer(false) }
     }
 
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
@@ -1761,13 +1794,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         CATransaction.commit()
     }
 
-    /// The button on the page. Selecting the Workspace again does the same.
+    /// The button on the page. Selecting the Workspace again does the same, but opens no very large file.
     private func lookForMissingWorkspace() {
-        guard let session = activeWorkspace, session.missing != nil else {
+        guard let session = activeWorkspace, let missing = session.missing else {
             return
         }
         missingView.startWaiting()
-        workspaceCoordinator.tryAgain(session)
+        workspaceCoordinator.tryAgain(session, allowsLargeFile: missing.item.isTooLarge)
     }
 
     private func missingWorkspaceWasRead(_ session: WorkspaceSession, _ contents: WorkspaceContents) {
@@ -1778,6 +1811,36 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncCursorAndStatusFromActiveSession()
         if let missing = session.missing {
             missingView.announce("\(missing.item.title). \(missing.item.explanation)")
+        }
+    }
+
+    /// The folder was locked, or it went away before its tree was read.
+    private func treeWasUnreadable(_ error: WorktreeError, in session: WorkspaceSession) {
+        defer { readEndedWithoutTree(in: session) }
+        let item = UnavailableItem(error)
+        if let item, session.worktreeSnapshot == nil, workspaceCoordinator.canBecomeMissing(session) {
+            let isActive = session === activeWorkspace
+            if isActive {
+                unbindActiveEditor()
+                mountedWorkspaceId = nil
+            }
+            workspaceCoordinator.becomeMissing(session, item)
+            if isActive {
+                mountWorkspace(session, stack: nil)
+            }
+            return
+        }
+        // The bar about the open file says that a folder is gone.
+        if case .rootNotFound = error {
+            return
+        }
+        onError?(item ?? error)
+    }
+
+    private func readEndedWithoutTree(in session: WorkspaceSession) {
+        if session === activeWorkspace {
+            syncSidebarIfVisible()
+            panelCoordinator.folderReadEnded()
         }
     }
 
@@ -1807,6 +1870,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             }
             workspaceCoordinator.showNoFile(in: session, stack: stack)
             applyLoadedFileStateFromSession(session)
+            focusEditor()
         }
     }
 
@@ -1826,7 +1890,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncVisibleOutlineViewsIfNeeded(force: true)
         syncChromeModels(refreshDirtyWindow: true)
         lineNumberGutterView.needsDisplay = true
-        focusEditor()
     }
 
     private func syncCursorAndStatusFromActiveSession() {
@@ -1843,6 +1906,14 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private func syncSidebarIfVisible() {
         guard layoutState.visibility.showsSidebar else {
             return
+        }
+        switch activeWorkspace?.folderTree {
+        case .reading:
+            worktreeSidebarView.missingTree = .reading
+        case .unreadable(let item):
+            worktreeSidebarView.missingTree = .unreadable(item.title)
+        case .unknown, .read, nil:
+            worktreeSidebarView.missingTree = .noFolder
         }
         if worktreeSidebarView.snapshot != worktreeSnapshot
             || worktreeSidebarView.activeRelativePath != activeRelativePath
@@ -1887,6 +1958,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         workspaceCoordinator.onMissingWorkspaceRead = { [weak self] session, contents in
             self?.missingWorkspaceWasRead(session, contents)
         }
+        workspaceCoordinator.onFolderMissing = { [weak self] session in
+            self?.readEndedWithoutTree(in: session)
+        }
         workspaceCoordinator.onFileMoved = { [weak self] session in
             self?.fileWasMoved(in: session)
         }
@@ -1908,9 +1982,16 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 {
                     self.worktreeSnapshot = session.worktreeSnapshot
                     self.gitBranch = session.gitBranch
+                    if self.activeFileURL == nil, session.missing == nil, session.activeFileURL != nil {
+                        self.applyLoadedFileStateFromSession(session)
+                    }
                     self.syncSidebarIfVisible()
                     self.syncStatusStrip()
+                    self.panelCoordinator.folderReadEnded()
                 }
+            }
+            if case .treeUnreadable(let error) = event, let session = self.workspaceCoordinator.workspace(for: workspaceId) {
+                self.treeWasUnreadable(error, in: session)
             }
         }
 
@@ -2008,6 +2089,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onReloadError = nil
         editorController.onCloseRequested = nil
         editorController.textView.onFollowLink = nil
+        editorController.textView.addressOfLink = nil
         editorController.onDidScroll = nil
     }
 
@@ -2038,18 +2120,21 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         routeSaveRequests(of: editor)
 
         editor.onReloadError = { [weak self, weak editor] error in
-            guard let self, editor === self.editorController else {
+            guard let self, let editor, editor === self.editorController else {
                 return
             }
-            self.onError?(error)
+            self.reloadFailed(error, in: editor)
         }
 
         editor.onCloseRequested = { [weak self] in
             self?.closeDeletedFile()
         }
 
-        editor.textView.onFollowLink = { [weak self] target in
-            self?.followLink(to: target)
+        editor.textView.onFollowLink = { [weak self] link in
+            self?.follow(link)
+        }
+        editor.textView.addressOfLink = { [weak self] target in
+            self?.address(of: target) ?? ""
         }
 
         editor.onDidScroll = { [weak self, weak editor] in

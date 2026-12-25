@@ -170,6 +170,7 @@ public enum DocumentReloadOutcome: Sendable, Equatable {
 
 public enum WorktreeWatcherEvent: Sendable, Equatable {
     case worktreeUpdated(snapshot: WorktreeSnapshot, changedPaths: [String])
+    case treeUnreadable(WorktreeError)
     case documentReloaded(url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)
     case documentMissing(url: URL)
     case watcherError(String)
@@ -180,9 +181,21 @@ public enum CoordinatedDocumentIOError: Error, Sendable, Equatable {
     case coordinationFailed(path: String, message: String)
     case fileNotFound(path: String)
     case notRegularFile(path: String)
+    case binaryFile(path: String)
+    case largeNonMarkdownFile(path: String, byteCount: Int64)
     case posixError(operation: String, code: Int32, path: String)
     case codecError(FileCodecError)
     case atomicWriteError(AtomicFileWriterError)
+
+    /// Galley can read the file, but doesn't show it by itself.
+    var isAboutContent: Bool {
+        switch self {
+        case .binaryFile, .largeNonMarkdownFile:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 public enum WorktreeWatcherError: Error, Sendable, Equatable {

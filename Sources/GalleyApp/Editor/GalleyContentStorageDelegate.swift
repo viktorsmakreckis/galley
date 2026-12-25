@@ -58,7 +58,10 @@ public final class GalleyContentStorageDelegate: NSObject, NSTextContentStorageD
             return nil
         }
 
-        let rawText = backingString.substring(with: range)
+        var rawText = backingString.substring(with: range)
+        if documentState.metadata.hasDamagedBytes {
+            rawText = DamagedByte.drawn(in: rawText)
+        }
         let plan = documentState.plan(covering: paragraphUTF16)
         let paragraphLine = documentState.engine.bridge.lineIndex(for: paragraphUTF16.lowerBound)
 

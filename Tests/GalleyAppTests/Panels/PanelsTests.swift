@@ -386,6 +386,7 @@ final class PanelsTests: XCTestCase {
         )
 
         _ = try controller.openWorkspace(at: repoDir, initialFileURL: archURL)
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         let textView = controller.editorController.textView
         window.makeFirstResponder(textView)
 
@@ -644,6 +645,7 @@ final class PanelsTests: XCTestCase {
 
         let (controller, _, sessionFileURL) = try makeWindowAndCoordinator(initialMode: .technicalIDE)
         let session = try controller.openWorkspace(at: repoDir, initialFileURL: rootReadme)
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         let panelCoordinator = controller.panelCoordinator
         let switcher = panelCoordinator.quickSwitcherPanel
 
@@ -1006,6 +1008,7 @@ final class PanelsTests: XCTestCase {
 
         let sessionA = try controller.openWorkspace(at: repoA, initialFileURL: fileA)
         let sessionB = try controller.openWorkspace(at: repoB, initialFileURL: fileB)
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         let snapshotB = try XCTUnwrap(controller.worktreeSnapshot)
 
         let index1 = panelCoordinator.searchStore.index(for: sessionB.id, snapshot: snapshotB)

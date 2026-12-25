@@ -81,6 +81,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertText(desk, files["notes/a.md"]!)
         XCTAssertEqual(desk.editor.textView.selectedRange().location, 10)
         XCTAssertEqual(desk.controller.layoutState.mode, .technicalIDE)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md"])
     }
 
@@ -148,6 +149,8 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertPage(desk, about: "a.md")
         XCTAssertTrue(page(desk).closeButton.isHidden)
         XCTAssertFalse(desk.controller.chromeRootView.sidebarContainerView.isHidden)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        assertPage(desk, about: "a.md")
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["b.md"])
         XCTAssertNil(desk.controller.worktreeSidebarView.activeRelativePath)
         XCTAssertFalse(desk.controller.statusStripView.showsFileDetails)
@@ -171,7 +174,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         try await waitUntil { self.page(desk).isHidden }
         assertText(desk, files["notes/a.md"]!)
         XCTAssertEqual(desk.editor.textView.selectedRange().location, 10)
-        XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { desk.controller.worktreeSidebarView.snapshot?.relativePaths == ["a.md", "b.md"] }
     }
 
     /// Its file is gone, but the text isn't.
@@ -208,6 +211,39 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         for command in [CommandId.closeWorkspace, .nextWorkspace, .selectWorkspace1, .newFile, .openFile] {
             XCTAssertTrue(desk.coordinator.validateCommand(command), command.rawValue)
         }
+    }
+
+    // MARK: - Its files
+
+    func testAMissingFolderIsNotBeingRead() throws {
+        let desk = try makeRestoredDesk { try self.hide("notes", on: $0) }
+        assertPage(desk, about: "notes")
+        XCTAssertEqual(emptyQuickSwitcher(desk), "No files in workspace")
+    }
+
+    func testTheFilesComeBackWithAFolderThatWentAwayAfterItsOpenFile() async throws {
+        let desk = try makeDesk(files, watches: true)
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/b.md"))
+        try await letTheWatchersStart(desk)
+        try desk.controller.saveSession()
+        try FileManager.default.removeItem(at: desk.url("notes/b.md"))
+        try desk.controller.restoreSession()
+        assertPage(desk, about: "b.md")
+        try await waitUntil("no files") { desk.controller.worktreeSnapshot?.relativePaths == ["a.md"] }
+
+        try hide("notes", on: desk)
+        try await giveWrongFollowUpsTime()
+        page(desk).tryAgainButton.performClick(nil)
+        try await waitUntil("no page") { self.page(desk).titleLabel.stringValue == "“notes” can’t be found" }
+        XCTAssertNil(desk.controller.worktreeSnapshot)
+        XCTAssertEqual(emptyQuickSwitcher(desk), "No files in workspace")
+        desk.controller.panelCoordinator.dismissActivePanel(restoreFocus: false)
+
+        try putBack("notes", on: desk)
+        try await giveWrongFollowUpsTime()
+        page(desk).tryAgainButton.performClick(nil)
+        try await waitUntil("the files never came back") { desk.controller.worktreeSnapshot?.relativePaths == ["a.md"] }
+        assertPage(desk, about: "b.md")
     }
 
     // MARK: - Reasons
@@ -318,6 +354,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
 
         XCTAssertEqual(desk.controller.workspaces.map(\.name), ["c.md", "notes"])
         assertText(desk, "my note")
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md", "new.md"])
         XCTAssertEqual(desk.controller.worktreeSidebarView.activeRelativePath, "new.md")
         let folder = CanonicalFilePath(url: desk.root)
@@ -359,6 +396,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         let desk = try makeDesk(files)
         let delegate = try launch(["--open", desk.root.path], on: desk)
         let controller = try XCTUnwrap(delegate.windowController)
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: desk.url("notes/b.md").path)
         controller.worktreeSidebarView.onSelectFile?("b.md")
         let sheet = try XCTUnwrap(controller.window?.attachedSheet)

@@ -13,6 +13,8 @@ public struct ResolvedLink: Sendable, Equatable {
     /// The whole link in the source, brackets and destination included.
     public let range: UTF16Range
     public let target: ResolvedLinkTarget
+    /// What the page shows for the link, without marks.
+    public let displayText: String
 }
 
 public enum LinkTargetResolver {
@@ -41,7 +43,8 @@ public enum LinkTargetResolver {
                    let target = target(forDestination: destination),
                    let range = engine.bridge.utf16Range(for: SyntaxNode.byteRange(of: node), in: engine.buffer)
                 {
-                    innermost = ResolvedLink(range: range, target: target)
+                    let text = displayText(of: node, in: engine, included: included)
+                    innermost = ResolvedLink(range: range, target: target, displayText: text)
                 }
                 return true
             }
@@ -116,7 +119,7 @@ public enum LinkTargetResolver {
             || SyntaxNode.isType(node, "collapsed_reference_link")
             || SyntaxNode.isType(node, "shortcut_link")
         {
-            guard let label = child("link_label") ?? child("link_text") else {
+            guard let label = LinkMarkup.label(ofReference: node) else {
                 return nil
             }
             return references.definition(forLabel: text(of: label))?.destination
@@ -130,8 +133,57 @@ public enum LinkTargetResolver {
         return nil
     }
 
-    private static func externalURL(_ string: String) -> ResolvedLinkTarget? {
-        URL(string: string).map(ResolvedLinkTarget.externalURL)
+    private static func displayText(of link: TSNode, in engine: DualGrammarEngine, included: [UTF8ByteRange]) -> String {
+        guard let text = SyntaxNode.namedChildren(of: link).first(where: { SyntaxNode.isType($0, "link_text") }) else {
+            return String(LinkMarkup.text(of: link, in: engine.buffer, within: included).dropFirst().dropLast())
+        }
+        return visibleText(of: text, in: engine, included: included)
+    }
+
+    private static func visibleText(of node: TSNode, in engine: DualGrammarEngine, included: [UTF8ByteRange]) -> String {
+        var visible = ""
+        var position = Int(ts_node_start_byte(node))
+        func addText(upTo end: Int) {
+            if position < end {
+                visible += LinkMarkup.text(from: position, to: end, in: engine.buffer, within: included)
+            }
+        }
+        for child in SyntaxNode.namedChildren(of: node) {
+            addText(upTo: Int(ts_node_start_byte(child)))
+            position = Int(ts_node_end_byte(child))
+            if SyntaxNode.isType(child, "image") {
+                let description = SyntaxNode.namedChildren(of: child).first { SyntaxNode.isType($0, "image_description") }
+                visible += description.map { visibleText(of: $0, in: engine, included: included) } ?? ""
+            } else if SyntaxNode.isType(child, "backslash_escape")
+                || SyntaxNode.isType(child, "entity_reference")
+                || SyntaxNode.isType(child, "numeric_character_reference")
+            {
+                visible += LinkMarkup.unescape(LinkMarkup.text(of: child, in: engine.buffer, within: included))
+            } else if !SyntaxNode.isType(child, "emphasis_delimiter"), !SyntaxNode.isType(child, "code_span_delimiter"),
+                      !SyntaxNode.isType(child, "html_tag")
+            {
+                visible += visibleText(of: child, in: engine, included: included)
+            }
+        }
+        addText(upTo: Int(ts_node_end_byte(node)))
+        return visible
+    }
+
+    private static func externalURL(_ address: String) -> ResolvedLinkTarget? {
+        URL(string: withTwoSlashes(address)).map(ResolvedLinkTarget.externalURL)
+    }
+
+    /// Browsers find the host after any number of slashes and backslashes, also none. Written as `https://`, everyone
+    /// reads the same host: the tip, the question and the app that opens the address.
+    private static func withTwoSlashes(_ address: String) -> String {
+        guard let scheme = address.range(of: "^https?:", options: [.regularExpression, .caseInsensitive]) else {
+            return address
+        }
+        // Not by `Character`, because a mark after a slash would make another character of it.
+        let rest = address.unicodeScalars[scheme.upperBound...].drop {
+            "/\\".unicodeScalars.contains($0) || $0.properties.isWhitespace || $0.properties.isDefaultIgnorableCodePoint
+        }
+        return address[scheme] + "//" + String(rest)
     }
 
     /// CommonMark's scheme rule: a letter, then 1 to 31 letters, digits, `+`, `.` or `-`, then `:`.

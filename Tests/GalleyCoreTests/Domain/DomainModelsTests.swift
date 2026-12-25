@@ -46,8 +46,9 @@ final class DomainModelsTests: XCTestCase {
         XCTAssertEqual(TextEncoding.utf8.displayName, "UTF-8")
         XCTAssertEqual(TextEncoding.utf16LittleEndian.displayName, "UTF-16 LE")
         XCTAssertEqual(TextEncoding.utf16BigEndian.displayName, "UTF-16 BE")
+        XCTAssertEqual(TextEncoding.windows1252.displayName, "Windows-1252")
         XCTAssertEqual(TextEncoding.isoLatin1.displayName, "ISO Latin 1")
-        XCTAssertEqual(TextEncoding.allCases.count, 4)
+        XCTAssertEqual(TextEncoding.allCases.count, 5)
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

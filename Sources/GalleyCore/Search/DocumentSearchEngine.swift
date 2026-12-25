@@ -361,7 +361,8 @@ private struct LiteralQuery {
             accepted.append(lanes)
 
             if offsetsAreFixed {
-                let encodings = variants.map { Array(String($0).utf8) }
+                let onThePage = scalar == "\u{FFFD}" ? [DamagedByte.standIns.lowerBound, DamagedByte.standIns.upperBound] : []
+                let encodings = (variants + onThePage).map { Array(String($0).utf8) }
                 let shortest = encodings.map(\.count).min()!
                 for offset in 0..<shortest {
                     filters.append(ByteFilter(accepting: encodings.map { $0[offset] }))
@@ -408,7 +409,9 @@ private struct LiteralQuery {
                 return nil
             }
             let (scalar, length) = text.scalar(at: position)
-            guard any(variants .== SIMD4(repeating: scalar)) else {
+            // The page shows `\u{FFFD}` for a damaged byte, so that finds it.
+            let isDamagedByte = scalar >= DamagedByte.standIns.lowerBound.value && variants[0] == 0xFFFD
+            guard any(variants .== SIMD4(repeating: scalar)) || isDamagedByte else {
                 return nil
             }
             position += length

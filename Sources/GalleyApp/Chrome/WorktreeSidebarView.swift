@@ -139,10 +139,18 @@ private final class SidebarItemCellView: NSTableCellView {
     }
 
     func configure(node: WorktreeNode, isActive: Bool) {
-        isDirectoryItem = node.isDirectory
+        isDirectoryItem = node.kind != .file
         nameLabel.stringValue = node.name
+        nameLabel.toolTip = nil
+        nameLabel.setAccessibilityLabel(nil)
 
-        if node.isDirectory {
+        if case .directorySymlink(let target) = node.kind {
+            glyphView.isHidden = true
+            glyphView.glyphKind = .none
+            nameLabel.attributedStringValue = Self.linkTitle(name: node.name, target: target)
+            nameLabel.toolTip = "Link to \(target)"
+            nameLabel.setAccessibilityLabel("\(node.name), link to \(target)")
+        } else if node.isDirectory {
             glyphView.isHidden = true
             glyphView.glyphKind = .none
             nameLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
@@ -158,6 +166,26 @@ private final class SidebarItemCellView: NSTableCellView {
         }
 
         needsLayout = true
+    }
+
+    private static func linkTitle(name: String, target: String) -> NSAttributedString {
+        let title = NSMutableAttributedString(
+            string: name,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: ChromePalette.primaryText
+            ]
+        )
+        title.append(
+            NSAttributedString(
+                string: "  → \(target)",
+                attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: ChromePalette.mutedText]
+            )
+        )
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
+        return title
     }
 
     override func layout() {
@@ -206,6 +234,13 @@ private final class WorktreeOutlineView: NSOutlineView {
     }
 }
 
+/// Why the sidebar has no tree.
+enum MissingTree: Equatable {
+    case noFolder
+    case reading
+    case unreadable(String)
+}
+
 @MainActor
 public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private static let cellIdentifier = NSUserInterfaceItemIdentifier("WorktreeSidebarCell")
@@ -213,6 +248,13 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
     public var onSelectFile: ((String) -> Void)?
     public private(set) var snapshot: WorktreeSnapshot?
     public private(set) var activeRelativePath: String?
+    var missingTree = MissingTree.noFolder {
+        didSet {
+            if missingTree != oldValue {
+                updateEmptyState()
+            }
+        }
+    }
     public let outlineView: NSOutlineView
 
     private let headerLabel: NSTextField
@@ -232,9 +274,11 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         let empty = NSTextField(labelWithString: "No folder open")
         empty.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         empty.textColor = ChromePalette.dimText
+        empty.lineBreakMode = .byTruncatingTail
 
         let outline = WorktreeOutlineView(frame: .zero)
         outline.headerView = nil
+        outline.autoresizesOutlineColumn = false
         outline.style = .plain
         outline.backgroundColor = .clear
         outline.rowHeight = 24
@@ -337,7 +381,11 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
         var lookup: [String: OutlineNodeItem] = [:]
         if let snapshot {
-            rootItems = snapshot.root.children.compactMap { buildItem(from: $0, into: &lookup) }
+            var foldersWithFiles: Set<String> = []
+            Self.collectFoldersWithFiles(in: snapshot.root, into: &foldersWithFiles)
+            rootItems = snapshot.root.children.compactMap {
+                buildItem(from: $0, foldersWithFiles: foldersWithFiles, into: &lookup)
+            }
         } else {
             rootItems = []
         }
@@ -386,11 +434,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         guard let item = itemsByRelativePath[relativePath] else {
             return false
         }
-        if item.node.isDirectory {
-            toggleExpansion(of: item)
-            return true
-        }
-        onSelectFile?(relativePath)
+        activate(item)
         return true
     }
 
@@ -472,7 +516,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
             cell = SidebarItemCellView(frame: .zero)
             cell.identifier = Self.cellIdentifier
         }
-        let isActive = !nodeItem.node.isDirectory && nodeItem.node.relativePath == activeRelativePath
+        let isActive = nodeItem.node.kind == .file && nodeItem.node.relativePath == activeRelativePath
         cell.configure(node: nodeItem.node, isActive: isActive)
         return cell
     }
@@ -516,15 +560,38 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         guard row >= 0, let item = treeOutlineView.item(atRow: row) as? OutlineNodeItem else {
             return
         }
-        if item.node.isDirectory {
-            toggleExpansion(of: item)
-        } else {
-            onSelectFile?(item.node.relativePath)
+        activate(item)
+        if case .directorySymlink = item.node.kind {
+            return
         }
         // The file may not have opened, or only opens after an answer about unsaved edits.
         isApplyingSelectionProgrammatically = true
         selectActiveFileRow()
         isApplyingSelectionProgrammatically = false
+    }
+
+    private func activate(_ item: OutlineNodeItem) {
+        switch item.node.kind {
+        case .file:
+            onSelectFile?(item.node.relativePath)
+        case .directory:
+            toggleExpansion(of: item)
+        case .directorySymlink(let target):
+            showFolder(target)
+        }
+    }
+
+    /// Opens the folder a link stands for, and selects it.
+    private func showFolder(_ relativePath: String) {
+        guard let item = itemsByRelativePath[relativePath] else {
+            return
+        }
+        recordAncestorsExpanded(forRelativePath: relativePath)
+        expandedDirectoryPaths.insert(relativePath)
+        restoreExpandedDirectories()
+        let row = treeOutlineView.row(forItem: item)
+        treeOutlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        treeOutlineView.scrollRowToVisible(row)
     }
 
     private func toggleExpansion(of item: OutlineNodeItem) {
@@ -537,12 +604,40 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
         }
     }
 
+    /// Without links. Returns whether `node` has a file that is shown.
+    @discardableResult
+    private static func collectFoldersWithFiles(in node: WorktreeNode, into folders: inout Set<String>) -> Bool {
+        var hasFiles = false
+        for child in node.children {
+            let isShown = child.isDirectory
+                ? collectFoldersWithFiles(in: child, into: &folders)
+                : child.kind == .file && WorktreeSidebarFilter.isDisplayableFile(name: child.name)
+            hasFiles = hasFiles || isShown
+        }
+        if hasFiles {
+            folders.insert(node.relativePath)
+        }
+        return hasFiles
+    }
+
     private func buildItem(
         from node: WorktreeNode,
+        foldersWithFiles: Set<String>,
         into lookup: inout [String: OutlineNodeItem]
     ) -> OutlineNodeItem? {
+        if case .directorySymlink(let target) = node.kind {
+            // A click has to lead to a row.
+            guard foldersWithFiles.contains(target) else {
+                return nil
+            }
+            let item = OutlineNodeItem(node: node, children: [])
+            lookup[node.relativePath] = item
+            return item
+        }
         if node.isDirectory {
-            let childItems = node.children.compactMap { buildItem(from: $0, into: &lookup) }
+            let childItems = node.children.compactMap {
+                buildItem(from: $0, foldersWithFiles: foldersWithFiles, into: &lookup)
+            }
             guard !childItems.isEmpty else {
                 return nil
             }
@@ -611,16 +706,29 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
             return
         }
         if let cell = treeOutlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarItemCellView {
-            let isActive = !item.node.isDirectory && item.node.relativePath == activeRelativePath
+            let isActive = item.node.kind == .file && item.node.relativePath == activeRelativePath
             cell.configure(node: item.node, isActive: isActive)
         }
     }
 
     private func updateEmptyState() {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(showReading), object: nil)
+        emptyLabel.toolTip = nil
         if snapshot == nil {
-            emptyLabel.stringValue = "No folder open"
+            switch missingTree {
+            case .noFolder:
+                emptyLabel.stringValue = "No folder open"
+            case .reading:
+                // Most folders are read before anyone could read this.
+                emptyLabel.stringValue = ""
+                perform(#selector(showReading), with: nil, afterDelay: 0.5)
+            case .unreadable(let title):
+                emptyLabel.stringValue = title
+                emptyLabel.toolTip = title
+            }
             emptyLabel.isHidden = false
             scrollView.isHidden = true
+            needsLayout = true
         } else if rootItems.isEmpty {
             emptyLabel.stringValue = "Empty workspace"
             emptyLabel.isHidden = false
@@ -629,5 +737,10 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
             emptyLabel.isHidden = true
             scrollView.isHidden = false
         }
+    }
+
+    @objc private func showReading() {
+        emptyLabel.stringValue = "Reading the folder…"
+        needsLayout = true
     }
 }

@@ -209,11 +209,11 @@ final class FindEditorTests: XCTestCase {
         let table = "| Name | Link |\n| --- | --- |\n| cell | [site](https://hidden.example) |\n"
         let editor = openEditor("Intro\n\nSome **bold** text and [a link](https://hidden.example/path).\n\n\(table)\nEnd\n")
         editor.openFind("hidden.example")
-        XCTAssertEqual(editor.count, "1 of 2")
+        XCTAssertEqual(editor.count, "1 of 2, 2 hidden")
         XCTAssertTrue(editor.currentMatchIsVisible, "in a link's address")
         editor.press(.enter)
         editor.waitForScrolling()
-        XCTAssertEqual(editor.count, "2 of 2")
+        XCTAssertEqual(editor.count, "2 of 2, 2 hidden")
         XCTAssertTrue(editor.currentMatchIsVisible, "in a link's address in a table")
 
         editor.bar.query = ""
@@ -664,6 +664,232 @@ final class FindEditorTests: XCTestCase {
         _ = try await editor.controller.saveDocument()
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "one\r\ntwo\r\nthree\r\nfour\r\n")
         editor.controller.stopWatching()
+    }
+
+    // MARK: Replacing what the page hides
+
+    /// `cat` stands 3 times in the text and 4 times in addresses and titles.
+    private let linked = "cat [cat](https://cat.example/a \"cat\")\n\n![pic](cat.png) and cat\n\n[b](cat)\n"
+    private var linkedInText: String { "cow [cow](https://cat.example/a \"cat\")\n\n![pic](cat.png) and cow\n\n[b](cat)\n" }
+
+    private func askAboutLinks(_ text: String? = nil) -> EditorHarness {
+        let editor = openEditor(text ?? linked)
+        editor.openFind("cat", replacement: "cow")
+        editor.bar.replaceAllButton.performClick(nil)
+        editor.finishEvent()
+        return editor
+    }
+
+    private func titles(_ editor: EditorHarness) -> [String] {
+        [editor.bar.replaceButton.title, editor.bar.replaceAllButton.title]
+    }
+
+    private let question = ["Replace 3 in Text", "Replace All 7"]
+    private let noQuestion = ["Replace", "Replace All"]
+
+    func testTheReadoutCountsHiddenMatches() {
+        let editor = openEditor(linked)
+        editor.openFind("cat")
+        XCTAssertEqual(editor.count, "1 of 7, 4 hidden")
+        editor.press(.enter)
+        editor.press(.enter)
+        XCTAssertEqual(editor.count, "3 of 7, 4 hidden", "it still steps to a match in an address")
+        XCTAssertTrue(editor.currentMatchIsVisible)
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 0, length: 0))
+        XCTAssertEqual(editor.count, "7 matches, 4 hidden")
+        editor.type("[x](cat) ")
+        editor.waitForSearch()
+        XCTAssertEqual(editor.count, "8 matches, 5 hidden")
+    }
+
+    /// To parse every link again at each pause takes long, and in a long document it leaves gaps in the memory.
+    func testAPauseWhileTypingParsesOnlyTheEditedParagraph() {
+        let editor = openEditor((1...50).map { "Line \($0) has [a cat](cat).\n\n" }.joined())
+        editor.openFind("cat")
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50)
+        editor.window.makeFirstResponder(editor.textView)
+        for _ in 0..<2 {
+            editor.type("a cat ")
+            editor.waitForSearch()
+            XCTAssertEqual(editor.find.classifier?.parsedCount, 1)
+        }
+        XCTAssertEqual(editor.count, "101 matches, 50 hidden", "the first letter took the place of the selected match")
+        editor.find.close()
+        editor.find.open()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a closed bar keeps nothing in memory")
+        editor.find.documentWillUnload()
+        editor.find.documentWasReplaced()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a text that goes away keeps nothing either")
+    }
+
+    func testReplaceAllAsksBeforeItChangesHiddenMatches() {
+        let editor = askAboutLinks()
+        XCTAssertEqual(editor.text, linked)
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+        XCTAssertEqual(titles(editor), question)
+        XCTAssertEqual(editor.count, "1 of 7, 4 hidden")
+        XCTAssertEqual(editor.bar.announcement, "1 of 7, 4 hidden. Replace 3 in Text, or Replace All 7.")
+        XCTAssertEqual(editor.bar.replaceButton.accessibilityTitle(), "Replace 3 in Text")
+    }
+
+    func testEachAnswerIsOneUndoStep() {
+        let everything = linked.replacingOccurrences(of: "cat", with: "cow")
+        for (answer, expected, count) in [
+            (\FindBarView.replaceButton, linkedInText, "3 replaced"), (\.replaceAllButton, everything, "7 replaced")
+        ] {
+            let editor = openEditor(linked + String(repeating: "\nline\n", count: 300))
+            let tail = String(editor.text.dropFirst(linked.count))
+            editor.openFind("cat", replacement: "cow")
+            editor.window.makeFirstResponder(editor.textView)
+            editor.select(NSRange(location: linked.utf16.count + 400, length: 3))
+            editor.controller.jump(to: editor.selection, placing: .center)
+            editor.waitForScrolling()
+            let selected = editor.selection
+            let scrollY = editor.scrollY
+            XCTAssertGreaterThan(scrollY, 100)
+            editor.bar.replaceAllButton.performClick(nil)
+            XCTAssertEqual(editor.text, linked + tail, count)
+            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01)
+            editor.bar[keyPath: answer].performClick(nil)
+            editor.finishEvent()
+            editor.layout()
+            XCTAssertEqual(editor.text, expected + tail)
+            XCTAssertEqual(editor.count, count)
+            XCTAssertEqual(titles(editor), noQuestion)
+            XCTAssertEqual(editor.selection, selected, "every word is as long as before")
+            editor.undo()
+            XCTAssertEqual(editor.text, linked + tail)
+            XCTAssertEqual(editor.selection, selected)
+            XCTAssertEqual(editor.scrollY, scrollY, accuracy: 0.01)
+            XCTAssertFalse(editor.textView.undoManager!.canUndo, "one step")
+            editor.redo()
+            XCTAssertEqual(editor.text, expected + tail)
+        }
+    }
+
+    func testReplacingInTextKeepsASelectedAddressSelected() {
+        let editor = openEditor("cat [b](cat) cat\n")
+        editor.openFind("cat", replacement: "horse")
+        editor.press(.shiftEnter)
+        editor.press(.shiftEnter)
+        XCTAssertEqual(editor.marked, "cat [b](‹cat›) cat\n")
+        editor.bar.replaceAllButton.performClick(nil)
+        editor.bar.replaceButton.performClick(nil)
+        XCTAssertEqual(editor.marked, "horse [b](‹cat›) horse\n")
+    }
+
+    func testMatchesOfOneKindAreReplacedAtOnce() {
+        for text in ["cat cat [b](c)\n", "[b](cat) ![c](cat.png)\n", "[cat]\n\n[cat]: cat\n"] {
+            XCTAssertEqual(askAboutLinks(text).text, text.replacingOccurrences(of: "cat", with: "cow"))
+        }
+    }
+
+    func testTheQuestionEndsWhenAnythingChanges() {
+        let changes: [(String, (EditorHarness) -> Void)] = [
+            ("the replacement", { $0.typeInField("s") }),
+            ("the query", { $0.window.makeFirstResponder($0.bar.queryField); $0.typeInField("cat") }),
+            ("an option", { $0.bar.caseButton.performClick(nil) }),
+            ("the text", { $0.textView.insertText("a", replacementRange: NSRange(location: 0, length: 0)) }),
+            ("the replace row", { $0.bar.replaceRowButton.performClick(nil) }),
+            ("Esc", { $0.press(.escape) }),
+            ("Esc on a button", { $0.window.makeFirstResponder($0.bar.replaceButton); $0.press(.escape) })
+        ]
+        for (name, change) in changes {
+            let editor = askAboutLinks()
+            XCTAssertEqual(titles(editor), question)
+            change(editor)
+            XCTAssertEqual(titles(editor), noQuestion, name)
+            XCTAssertTrue(editor.bar.replaceButton.keyEquivalent.isEmpty, name)
+            XCTAssertTrue(editor.find.isOpen, name)
+        }
+        let editor = askAboutLinks()
+        editor.bar.doneButton.performClick(nil)
+        XCTAssertFalse(editor.find.isOpen, "Done closes at once")
+        XCTAssertEqual(titles(editor), noQuestion)
+    }
+
+    func testReturnGivesTheDefaultAnswerFromEitherFieldAndFromTheButton() {
+        for index in 0..<3 {
+            let editor = askAboutLinks()
+            let controls: [NSView] = [editor.bar.queryField, editor.bar.replacementField, editor.bar.replaceButton]
+            editor.window.makeFirstResponder(controls[index])
+            editor.press(.enter)
+            XCTAssertEqual(editor.text, linkedInText, "control \(index)")
+        }
+        let editor = askAboutLinks()
+        editor.window.makeFirstResponder(editor.textView)
+        editor.select(NSRange(location: 0, length: 0))
+        editor.press(.enter)
+        XCTAssertEqual(editor.text, "\n" + linked, "in the text Return is a new line")
+    }
+
+    func testAHeldReturnStopsAtItsAnswer() {
+        for index in 0..<3 {
+            let editor = askAboutLinks()
+            let controls: [NSView] = [editor.bar.queryField, editor.bar.replacementField, editor.bar.replaceButton]
+            editor.window.makeFirstResponder(controls[index])
+            editor.press(.enter)
+            for _ in 0..<4 {
+                editor.press(.enter, isRepeat: true)
+            }
+            XCTAssertEqual(editor.text, linkedInText, "control \(index)")
+            XCTAssertEqual(titles(editor), noQuestion)
+        }
+        let editor = openEditor("cat cat cat cat\n")
+        editor.openFind("cat", replacement: "cow")
+        editor.window.makeFirstResponder(editor.bar.replacementField)
+        editor.press(.enter)
+        editor.press(.enter, isRepeat: true)
+        editor.press(.enter, isRepeat: true)
+        XCTAssertEqual(editor.text, "cow cow cow cat\n", "without a question a held Return replaces one by one")
+    }
+
+    /// AppKit gives a button the space bar only while the Mac has keyboard navigation turned on, so this presses it.
+    func testAPressByKeyboardMovesTheFocusToTheDefaultAnswer() {
+        let editor = openEditor(linked)
+        editor.openFind("cat", replacement: "cow")
+        editor.window.makeFirstResponder(editor.bar.replaceAllButton)
+        editor.bar.replaceAllButton.performClick(nil)
+        XCTAssertEqual(editor.text, linked)
+        XCTAssertEqual(titles(editor), question)
+        XCTAssertTrue(editor.window.firstResponder === editor.bar.replaceButton)
+        editor.press(.enter)
+        XCTAssertEqual(editor.text, linkedInText)
+    }
+
+    func testADoubleClickOnReplaceAllOnlyAsks() {
+        let editor = askAboutLinks()
+        for button in [editor.bar.replaceButton, editor.bar.replaceAllButton] {
+            let place = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(
+                    with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: editor.window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1
+                )!
+            }
+            // It waits in the queue, because a button that takes the click tracks the mouse until it sees one.
+            NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+            button.mouseDown(with: mouse(.leftMouseDown))
+            _ = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true)
+            XCTAssertEqual(editor.text, linked)
+            XCTAssertEqual(titles(editor), question)
+        }
+    }
+
+    func testReplaceAllWaitsUntilTheAddressesAreKnown() {
+        let text = String(repeating: linked + "\n", count: 3_000)
+        let editor = openEditor(text)
+        editor.find.open(showingReplace: true)
+        editor.bar.replacementField.stringValue = "cow"
+        editor.typeInField("cat")
+        editor.bar.replaceAllButton.performClick(nil)
+        XCTAssertEqual(editor.text, text)
+        editor.waitForSearch()
+        XCTAssertEqual(editor.text, text)
+        XCTAssertEqual(titles(editor), ["Replace 9,000 in Text", "Replace All 21,000"])
     }
 
     // MARK: Status

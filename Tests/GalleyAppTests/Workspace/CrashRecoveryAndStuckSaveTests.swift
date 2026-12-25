@@ -71,7 +71,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         return (next, left)
     }
 
-    private func bar(_ desk: Desk) -> RecoveryBannerView {
+    private func bar(_ desk: Desk) -> NoticeBannerView {
         (desk.editor.scrollView as! GalleyEditorScrollView).recoveryBannerView
     }
 
@@ -225,7 +225,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         let folderWorkspace = next.controller.workspaces[0]
         XCTAssertEqual(folderWorkspace.kind.canonicalRootPath, desk.controller.workspaces[0].kind.canonicalRootPath)
         XCTAssertEqual(folderWorkspace.id, desk.controller.workspaces[0].id)
-        XCTAssertEqual(folderWorkspace.worktreeSnapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { folderWorkspace.worktreeSnapshot?.relativePaths == ["a.md", "b.md"] }
         XCTAssertEqual(folderWorkspace.activeRelativePath, "b.md")
         XCTAssertEqual(try desk.contents("notes/b.md"), "# B\n")
 
@@ -254,6 +254,24 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "once # A\n")
         XCTAssertTrue(bar(second).isHidden)
         try await waitUntil { self.names(in: left) == [] }
+    }
+
+    func testDamagedBytesComeBackAfterACrash() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk([:], in: folder)
+        let everyBadByte = Data(UInt8(0x80)...0xFF)
+        let file = Data(String(repeating: "ā", count: 200).utf8) + Data("\r\nold\n".utf8) + everyBadByte + Data("\n".utf8)
+        try file.write(to: desk.url("notes/a.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.editor.setSelection((desk.text as NSString).range(of: "old"))
+        desk.typeKeys("new")
+        let (next, _) = try await crashAndRestart(desk, folder, expecting: [desk.text])
+        XCTAssertEqual(next.text, desk.text)
+        next.press("s")
+        try await waitForSaves(next)
+        let expected = Data(String(repeating: "ā", count: 200).utf8) + Data("\r\nnew\n".utf8) + everyBadByte + Data("\n".utf8)
+        XCTAssertEqual(try Data(contentsOf: desk.url("notes/a.md")), expected)
+        XCTAssertTrue(next.errors.isEmpty, "\(next.errors)")
     }
 
     func testKeepOnlyClosesTheBar() async throws {
@@ -360,7 +378,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         try next.controller.restoreSession()
         XCTAssertEqual(next.controller.workspaces.map(\.kind.canonicalRootPath), [session.kind.canonicalRootPath])
         XCTAssertEqual(next.controller.workspaces.map(\.id), [session.id])
-        XCTAssertEqual(next.controller.worktreeSnapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { next.controller.worktreeSnapshot?.relativePaths == ["a.md", "b.md"] }
         XCTAssertEqual(next.text, "x# A\n")
     }
 
@@ -614,6 +632,30 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
                 try write("theirs\n", to: "notes/a.md", on: desk)
                 try await waitUntil("\(name): not watched") { next.text == "theirs\n" }
             }
+        }
+    }
+
+    func testTextWhoseFolderIsGoneWaitsForNoFiles() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/b.md"))
+        desk.type("x")
+        try await waitUntil("not written") { !self.texts(in: folder).isEmpty }
+        // The first is as quick as usual. The other answers after the window is there.
+        for delay in [0.0, 0.5] {
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["x# B\n"], watches: true) { next in
+                try? FileManager.default.moveItem(at: desk.root, to: desk.url("away"))
+                next.controller.workspaceCoordinator.readContents = { workspace, kind in
+                    Thread.sleep(forTimeInterval: delay)
+                    return WorkspaceContents.read(workspace, as: kind)
+                }
+            }
+            XCTAssertEqual(next.text, "x# B\n")
+            try await waitUntil("no bar") { next.editor.isFileMissing }
+            let words = views(NSTextField.self, in: next.controller.window).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+            XCTAssertTrue(words.contains("“notes” can’t be found"), "\(words)")
+            XCTAssertNil(emptyQuickSwitcher(next), "it waits for files")
+            try FileManager.default.moveItem(at: desk.url("away"), to: desk.root)
         }
     }
 

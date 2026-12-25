@@ -33,7 +33,6 @@ public final class EditorDocumentState {
     private static let recenterOverscanLines = 60
     private static let scrollOverscanLines = 40
     private static let scrollEdgeThresholdLines = 15
-    private static let longestWholeTable = 128
 
     public private(set) var engine: DualGrammarEngine
     public internal(set) var metadata: DocumentMetadata
@@ -43,6 +42,7 @@ public final class EditorDocumentState {
             guard chromeMode != oldValue else {
                 return
             }
+            tableColumnWidthsCache.removeAll()
             dropWhatWasDerived()
             rebuildCurrentPlan()
         }
@@ -73,7 +73,11 @@ public final class EditorDocumentState {
     }
 
     private var lastCachedTableContainerWidth: CGFloat = 640
-    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: (snapshot: PipeTableLayoutSnapshot, isWhole: Bool)] = [:]
+    /// The rows in the lines of the current plan.
+    private var pipeTableLayoutCache: [PipeTableLayoutCacheKey: PipeTableLayoutSnapshot] = [:]
+    /// By the place of the measured rows. Only an edit in them or another mode takes it out. The widths are those that the
+    /// text wants, so a window of another width needs no new ones.
+    private(set) var tableColumnWidthsCache: [UTF16Range: MeasuredTableColumns] = [:]
     private var cachedFullAccessibilityProjection: StrippedProseProjection?
     private var cachedFullAccessibilitySelection: UTF16Range?
     private var cachedFullAccessibilityChromeMode: EditorChromeMode?
@@ -94,12 +98,14 @@ public final class EditorDocumentState {
 
         self.engine = initialEngine
         self.metadata = metadata
-        self.linkReferences = LinkReferenceDefinitionIndex(engine: initialEngine)
+        let references = LinkReferenceDefinitionIndex(engine: initialEngine)
+        self.linkReferences = references
         self.chromeMode = chromeMode
         self.activeSelection = initialSelection
         self.viewportLineRange = initialLines
         self.currentPlan = ConcealmentPlan.build(
             engine: initialEngine,
+            references: references,
             lineRange: initialLines,
             selection: initialSelection,
             chromeMode: chromeMode
@@ -122,6 +128,7 @@ public final class EditorDocumentState {
             upper: Self.initialViewportLines,
             lineCount: engine.bridge.lineCount
         )
+        tableColumnWidthsCache.removeAll()
         dropWhatWasDerived()
         rebuildCurrentPlan()
     }
@@ -137,7 +144,7 @@ public final class EditorDocumentState {
         if currentPlan.viewportUTF16Range.lowerBound == .zero,
            currentPlan.viewportUTF16Range.upperBound.rawValue == totalUTF16
         {
-            return currentPlan.strippedProse
+            return shown(currentPlan.strippedProse)
         }
 
         if let cached = cachedFullAccessibilityProjection,
@@ -149,15 +156,31 @@ public final class EditorDocumentState {
 
         let fullPlan = ConcealmentPlan.build(
             engine: engine,
+            references: linkReferences,
             viewport: nil,
             selection: activeSelection,
             openTableRow: openTableRow,
             chromeMode: chromeMode
         )
-        cachedFullAccessibilityProjection = fullPlan.strippedProse
+        let projection = shown(fullPlan.strippedProse)
+        cachedFullAccessibilityProjection = projection
         cachedFullAccessibilitySelection = activeSelection
         cachedFullAccessibilityChromeMode = chromeMode
-        return fullPlan.strippedProse
+        return projection
+    }
+
+    /// VoiceOver reads what is on the page.
+    private func shown(_ projection: StrippedProseProjection) -> StrippedProseProjection {
+        guard metadata.hasDamagedBytes else {
+            return projection
+        }
+        return StrippedProseProjection(
+            sourceRange: projection.sourceRange,
+            proseText: DamagedByte.drawn(in: projection.proseText),
+            proseUTF16Length: projection.proseUTF16Length,
+            hiddenRanges: projection.hiddenRanges,
+            segments: projection.segments
+        )
     }
 
     public func plan(covering utf16Range: UTF16Range) -> ConcealmentPlan {
@@ -375,6 +398,7 @@ public final class EditorDocumentState {
         newSelection: UTF16Range?
     ) -> [NSRange] {
         let oldTotalUTF16 = engine.bridge.utf16CodeUnitCount
+        let oldLineCount = engine.bridge.lineCount
         let clampedOldLower = min(oldUTF16Range.lowerBound.rawValue, oldTotalUTF16)
         let clampedOldUpper = min(max(clampedOldLower, oldUTF16Range.upperBound.rawValue), oldTotalUTF16)
         guard let safeLower = UTF16CodeUnitOffset(exact: clampedOldLower),
@@ -411,7 +435,17 @@ public final class EditorDocumentState {
         ) else {
             return []
         }
-        linkReferences.update(after: editResult, in: engine)
+        let changedLabels = linkReferences.update(after: editResult, in: engine)
+
+        let deltaUTF16 = replacement.utf16.count - safeOldRange.length
+        let columnsBefore = tableColumnWidthsCache
+        tableColumnWidthsCache = [:]
+        for (rows, columns) in columnsBefore where rows.upperBound != safeOldRange.lowerBound {
+            if let shifted = shift(rows, past: safeOldRange, delta: deltaUTF16) {
+                tableColumnWidthsCache[shifted] = columns
+            }
+        }
+        let changedLinks = textChanged(byDefinitionsOf: changedLabels)
 
         let newLineCount = engine.bridge.lineCount
         viewportLineRange = Self.clampedLineRange(
@@ -422,8 +456,7 @@ public final class EditorDocumentState {
 
         let clampedSelection = clampSelection(newSelection)
         if case .at(let offset) = openTableRow {
-            let delta = replacement.utf16.count - safeOldRange.length
-            openTableRow = remapRange(UTF16Range(emptyAt: offset), past: safeOldRange, delta: delta).map { .at($0.lowerBound) } ?? .none
+            openTableRow = remapRange(UTF16Range(emptyAt: offset), past: safeOldRange, delta: deltaUTF16).map { .at($0.lowerBound) } ?? .none
         }
         activeSelection = clampedSelection
         openTableRow = tableRowToOpen(for: clampedSelection)
@@ -442,8 +475,7 @@ public final class EditorDocumentState {
         rebuildCurrentPlan()
         let newPlan = currentPlan
 
-        let deltaUTF16 = replacement.utf16.count - safeOldRange.length
-        var extraDirtyRanges = leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
+        var extraDirtyRanges = changedLinks + leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
             remapRange($0, past: safeOldRange, delta: deltaUTF16)
         }
         // The caret has left for the place of the edit. An edit in the item itself does not change its look.
@@ -539,8 +571,16 @@ public final class EditorDocumentState {
                 }
             }
             for newTable in newPlan.pipeTables where !shiftedOldPipeTables.contains(newTable) {
-                // One cell can change the column widths of every row.
-                if linesMeasuredTogether(newTable) != nil {
+                let oldTable = oldPlan.pipeTables.first {
+                    remapRange($0.fullRange, past: safeOldRange, delta: deltaUTF16)?.lowerBound == newTable.fullRange.lowerBound
+                }
+                let oldColumns = oldTable.flatMap(rangeOfMeasuredRows).flatMap { columnsBefore[$0] }
+                let newColumns = columns(of: newTable, in: newPlan, theme: .theme(for: chromeMode))
+                // Another width or alignment changes every row, and so does a new row, because it moves the stripes.
+                if oldLineCount != newLineCount
+                    || oldTable?.columnAlignments != newTable.columnAlignments
+                    || oldColumns?.isSame(as: newColumns) != true
+                {
                     extraDirtyRanges.append(newTable.fullRange)
                 } else if let clipped = clip(newTable.fullRange, to: newPlan.viewportUTF16Range) {
                     extraDirtyRanges.append(clipped)
@@ -713,6 +753,20 @@ public final class EditorDocumentState {
         return coalescedParagraphNSRanges(for: extraDirtyRanges)
     }
 
+    /// The text that looks different now that `labels` have a definition, or have none any more. Brackets show or hide
+    /// there, also far from the edit. A finished table row shows its words without them, so its columns can change too.
+    private func textChanged(byDefinitionsOf labels: Set<String>) -> [UTF16Range] {
+        LinkReferenceUse.all(of: labels, in: engine).map { use in
+            guard let table = use.table,
+                  let measured = tableColumnWidthsCache.keys.first(where: { clip(use.text, to: $0) == use.text })
+            else {
+                return use.text
+            }
+            tableColumnWidthsCache[measured] = nil
+            return table
+        }
+    }
+
     public func fragmentDecoration(
         forParagraphRange range: UTF16Range,
         theme: GalleyEditorTheme,
@@ -857,47 +911,57 @@ public final class EditorDocumentState {
             blockquoteDepth: clampedDepth
         )
         if let cached = pipeTableLayoutCache[key] {
-            return cached.snapshot.rowsByLine[line]
+            return cached.rowsByLine[line]
         }
-        let whole = planOfWholeTable(table) ?? (table, plan)
         let snapshot = PipeTableLayoutEngine.buildSnapshot(
-            table: whole.table,
-            plan: whole.plan,
+            table: table,
+            columns: columns(of: table, in: plan, theme: theme),
+            plan: plan,
             engine: engine,
             theme: theme,
             containerWidth: containerWidth,
             blockquoteDepth: clampedDepth
         )
-        pipeTableLayoutCache[key] = (snapshot, linesMeasuredTogether(table) != nil)
+        pipeTableLayoutCache[key] = snapshot
         return snapshot.rowsByLine[line]
     }
 
-    /// The plan hides Markdown marks only in its own lines. A table that reaches past them would get other column
-    /// widths than its rows further on, so it needs a plan of its own. Longer tables would make every key press slow.
-    private func planOfWholeTable(_ table: PipeTableDescriptor) -> (table: PipeTableDescriptor, plan: ConcealmentPlan)? {
-        guard let lines = linesMeasuredTogether(table),
-              lines.lowerBound < viewportLineRange.lowerBound || lines.upperBound > viewportLineRange.upperBound
-        else {
-            return nil
+    private func columns(
+        of table: PipeTableDescriptor,
+        in plan: ConcealmentPlan,
+        theme: GalleyEditorTheme
+    ) -> MeasuredTableColumns {
+        let rows = rangeOfMeasuredRows(in: table)
+        if let measured = tableColumnWidthsCache[rows] {
+            return measured
         }
-        let plan = ConcealmentPlan.build(
-            engine: engine,
-            lineRange: lines,
-            selection: activeSelection,
-            openTableRow: openTableRow,
-            chromeMode: chromeMode
+        var measuring = (table: table, plan: plan)
+        if clip(rows, to: plan.viewportUTF16Range) != rows,
+           let first = engine.bridge.lineIndex(for: rows.lowerBound),
+           let last = engine.bridge.lineIndex(for: rows.upperBound)
+        {
+            let wider = ConcealmentPlan.build(
+                engine: engine,
+                references: linkReferences,
+                lineRange: first...last,
+                selection: activeSelection,
+                openTableRow: openTableRow,
+                chromeMode: chromeMode
+            )
+            if let same = wider.pipeTables.first(where: { $0.fullRange == table.fullRange }) {
+                measuring = (same, wider)
+            }
+        }
+        let measured = PipeTableLayoutEngine.measureColumns(
+            of: measuring.table, plan: measuring.plan, engine: engine, theme: theme
         )
-        return plan.pipeTables.first { $0.fullRange == table.fullRange }.map { ($0, plan) }
+        tableColumnWidthsCache[rows] = measured
+        return measured
     }
 
-    private func linesMeasuredTogether(_ table: PipeTableDescriptor) -> ClosedRange<DocumentLineIndex>? {
-        guard let first = engine.bridge.lineIndex(for: table.fullRange.lowerBound),
-              let last = table.fullRange.upperBound.advanced(by: -1).flatMap({ engine.bridge.lineIndex(for: $0) }),
-              last.rawValue - first.rawValue < Self.longestWholeTable
-        else {
-            return nil
-        }
-        return first...last
+    private func rangeOfMeasuredRows(in table: PipeTableDescriptor) -> UTF16Range {
+        let end = table.rows.prefix(PipeTableDescriptor.measuredRowCount).last?.range.upperBound
+        return end.flatMap { UTF16Range(lowerBound: table.fullRange.lowerBound, upperBound: $0) } ?? table.fullRange
     }
 
     private func resolveBlockSurface(
@@ -1069,17 +1133,16 @@ public final class EditorDocumentState {
 
     /// Call this when the text, the caret or the mode has changed.
     private func dropWhatWasDerived() {
-        pipeTableLayoutCache.removeAll(keepingCapacity: true)
         cachedFullAccessibilityProjection = nil
         cachedFullAccessibilitySelection = nil
         cachedFullAccessibilityChromeMode = nil
     }
 
     private func rebuildCurrentPlan() {
-        // A table measured as a whole stays the same when only the lines of the plan change.
-        pipeTableLayoutCache = pipeTableLayoutCache.filter(\.value.isWhole)
+        pipeTableLayoutCache.removeAll(keepingCapacity: true)
         currentPlan = ConcealmentPlan.build(
             engine: engine,
+            references: linkReferences,
             lineRange: viewportLineRange,
             selection: activeSelection,
             openTableRow: openTableRow,

@@ -121,6 +121,21 @@ public struct PipeTableLayoutSnapshot: @unchecked Sendable, Equatable {
     }
 }
 
+/// How wide the text of each column wants to be. The first rows of the table decide, whatever is on screen.
+final class MeasuredTableColumns {
+    let headerWidths: [CGFloat]
+    let preferredWidths: [CGFloat]
+
+    init(headerWidths: [CGFloat], preferredWidths: [CGFloat]) {
+        self.headerWidths = headerWidths
+        self.preferredWidths = preferredWidths
+    }
+
+    func isSame(as other: MeasuredTableColumns) -> Bool {
+        headerWidths == other.headerWidths && preferredWidths == other.preferredWidths
+    }
+}
+
 struct PipeTableHit: Equatable {
     /// Where a caret goes.
     let nearestOffset: Int
@@ -146,8 +161,86 @@ public enum PipeTableLayoutEngine {
         let proseToSourceUTF16Offsets: [Int]
     }
 
-    public static func buildSnapshot(
+    /// Builds the text of cells as a finished row shows it, also for the row that is open.
+    private struct CellBuilder {
+        let table: PipeTableDescriptor
+        let engine: DualGrammarEngine
+        let theme: GalleyEditorTheme
+        let columnCount: Int
+        let firstBodyLine: Int
+        let hiddenSpans: [UTF16Range]
+        let inlineSemantics: [SemanticSpan]
+        let paragraphStyles: [NSParagraphStyle]
+
+        init(table: PipeTableDescriptor, plan: ConcealmentPlan, engine: DualGrammarEngine, theme: GalleyEditorTheme) {
+            self.table = table
+            self.engine = engine
+            self.theme = theme
+            columnCount = max(1, table.columnCount)
+            let lastHeaderRange = table.delimiterRowRange ?? table.headerRowRange
+            firstBodyLine = (engine.bridge.lineIndex(for: lastHeaderRange.lowerBound)?.rawValue ?? 0) + 1
+            hiddenSpans = collectTableHiddenSpans(in: table.fullRange, plan: plan)
+            inlineSemantics = collectTableInlineSemantics(in: table.fullRange, plan: plan)
+            paragraphStyles = buildColumnParagraphStyles(columnCount: columnCount, alignments: table.columnAlignments)
+        }
+
+        func cells(of row: PipeTableRowDescriptor) -> [PreparedCell] {
+            let isHeader = row.kind == .header
+            let isAltRow = (row.line.rawValue - firstBodyLine) % 2 == 1
+            return (0..<columnCount).map { column in
+                let contentRange = column < row.cells.count
+                    ? row.cells[column].contentRange
+                    : UTF16Range(emptyAt: row.range.upperBound)
+                let built = buildCellAttributedString(
+                    contentRange: contentRange,
+                    isHeader: isHeader,
+                    codeFill: isHeader
+                        ? theme.tableHeaderCodeBackgroundColor
+                        : isAltRow ? theme.tableAltRowCodeBackgroundColor : theme.tableCodeBackgroundColor,
+                    paragraphStyle: paragraphStyles[column],
+                    hiddenSpans: hiddenSpans,
+                    inlineSemantics: inlineSemantics,
+                    engine: engine,
+                    theme: theme
+                )
+                return PreparedCell(
+                    columnIndex: column,
+                    alignment: column < table.columnAlignments.count ? table.columnAlignments[column] : .none,
+                    sourceContentRange: contentRange,
+                    displayAttributedString: built.attributedString,
+                    proseToSourceUTF16Offsets: built.proseToSource
+                )
+            }
+        }
+    }
+
+    /// `plan` has to cover the measured rows, because it hides Markdown marks only in its own lines.
+    static func measureColumns(
+        of table: PipeTableDescriptor,
+        plan: ConcealmentPlan,
+        engine: DualGrammarEngine,
+        theme: GalleyEditorTheme
+    ) -> MeasuredTableColumns {
+        let builder = CellBuilder(table: table, plan: plan, engine: engine, theme: theme)
+        let padding = 2 * theme.tableCellHorizontalPadding + 2
+        var headerWidths = [CGFloat](repeating: padding, count: builder.columnCount)
+        var preferredWidths = headerWidths
+        for row in table.rows.prefix(PipeTableDescriptor.measuredRowCount) where row.kind != .delimiter {
+            for cell in builder.cells(of: row) {
+                let width = measureNaturalWidth(of: cell.displayAttributedString) + padding
+                if row.kind == .header {
+                    headerWidths[cell.columnIndex] = max(headerWidths[cell.columnIndex], width)
+                }
+                preferredWidths[cell.columnIndex] = max(preferredWidths[cell.columnIndex], width)
+            }
+        }
+        return MeasuredTableColumns(headerWidths: headerWidths, preferredWidths: preferredWidths)
+    }
+
+    /// The rows in the lines of `plan`. A longer word in one of them wraps in its column.
+    static func buildSnapshot(
         table: PipeTableDescriptor,
+        columns: MeasuredTableColumns,
         plan: ConcealmentPlan,
         engine: DualGrammarEngine,
         theme: GalleyEditorTheme,
@@ -156,7 +249,6 @@ public enum PipeTableLayoutEngine {
     ) -> PipeTableLayoutSnapshot {
         let blockquoteOffset = CGFloat(max(0, blockquoteDepth)) * theme.blockquoteIndent
         let tableWidth = max(120, floor(containerWidth - blockquoteOffset))
-        let columnCount = max(1, table.columnCount)
         let padX = theme.tableCellHorizontalPadding
 
         let tableStartLine = engine.bridge.lineIndex(for: table.fullRange.lowerBound) ?? .zero
@@ -164,89 +256,24 @@ public enum PipeTableLayoutEngine {
             ? table.fullRange.lowerBound
             : (table.fullRange.upperBound.advanced(by: -1) ?? table.fullRange.lowerBound)
         let tableEndLine = engine.bridge.lineIndex(for: tableLastOffset) ?? tableStartLine
-
-        let headerLine = engine.bridge.lineIndex(for: table.headerRowRange.lowerBound) ?? tableStartLine
-        let delimiterLine = table.delimiterRowRange.flatMap { engine.bridge.lineIndex(for: $0.lowerBound) }
-        let firstBodyLineRaw = (delimiterLine?.rawValue ?? headerLine.rawValue) + 1
         let delimiterRowIsActive = table.rows.first(where: { $0.kind == .delimiter })?.isActive ?? false
 
-        let hiddenSpans = collectTableHiddenSpans(in: table.fullRange, plan: plan)
-        let inlineSemantics = collectTableInlineSemantics(in: table.fullRange, plan: plan)
-        let paragraphStyles = buildColumnParagraphStyles(
-            columnCount: columnCount,
-            alignments: table.columnAlignments
-        )
-
-        var preparedByLine: [DocumentLineIndex: [PreparedCell]] = [:]
-        preparedByLine.reserveCapacity(table.rows.count)
-
-        let minPaddedWidth = 2 * padX + 2
-        var headerWidths = [CGFloat](repeating: minPaddedWidth, count: columnCount)
-        var preferredWidths = [CGFloat](repeating: minPaddedWidth, count: columnCount)
-
-        for row in table.rows where row.kind != .delimiter {
-            let isHeader = row.kind == .header
-            let isAltRow = (row.line.rawValue - firstBodyLineRaw) % 2 == 1
-            var preparedCells: [PreparedCell] = []
-            preparedCells.reserveCapacity(columnCount)
-
-            for colIndex in 0..<columnCount {
-                let alignment: PipeTableColumnAlignment = colIndex < table.columnAlignments.count
-                    ? table.columnAlignments[colIndex]
-                    : .none
-                let contentRange: UTF16Range
-                if colIndex < row.cells.count {
-                    contentRange = row.cells[colIndex].contentRange
-                } else {
-                    contentRange = UTF16Range(emptyAt: row.range.upperBound)
-                }
-
-                let built = buildCellAttributedString(
-                    contentRange: contentRange,
-                    isHeader: isHeader,
-                    codeFill: isHeader
-                        ? theme.tableHeaderCodeBackgroundColor
-                        : isAltRow ? theme.tableAltRowCodeBackgroundColor : theme.tableCodeBackgroundColor,
-                    paragraphStyle: paragraphStyles[colIndex],
-                    hiddenSpans: hiddenSpans,
-                    inlineSemantics: inlineSemantics,
-                    engine: engine,
-                    theme: theme
-                )
-                let naturalWidth = measureNaturalWidth(of: built.attributedString)
-                let paddedWidth = naturalWidth + 2 * padX + 2
-                if isHeader {
-                    headerWidths[colIndex] = max(headerWidths[colIndex], paddedWidth)
-                }
-                preferredWidths[colIndex] = max(preferredWidths[colIndex], paddedWidth)
-
-                preparedCells.append(
-                    PreparedCell(
-                        columnIndex: colIndex,
-                        alignment: alignment,
-                        sourceContentRange: contentRange,
-                        displayAttributedString: built.attributedString,
-                        proseToSourceUTF16Offsets: built.proseToSource
-                    )
-                )
-            }
-            preparedByLine[row.line] = preparedCells
-        }
-
+        let builder = CellBuilder(table: table, plan: plan, engine: engine, theme: theme)
         let columnWidths = allocateColumnWidths(
-            columnCount: columnCount,
+            columnCount: builder.columnCount,
             tableWidth: tableWidth,
-            headerWidths: headerWidths,
-            preferredWidths: preferredWidths
+            headerWidths: columns.headerWidths,
+            preferredWidths: columns.preferredWidths
         )
 
         let headerSingleLineHeight = singleLineHeight(for: theme.tableHeaderFont)
         let bodySingleLineHeight = singleLineHeight(for: theme.tableBodyFont)
 
         var rowsByLine: [DocumentLineIndex: PipeTableRowRenderModel] = [:]
-        rowsByLine.reserveCapacity(table.rows.count)
 
-        for row in table.rows {
+        for row in table.rows where row.range.upperBound >= plan.viewportUTF16Range.lowerBound
+            && row.range.lowerBound < plan.viewportUTF16Range.upperBound
+        {
             let position = edgePosition(
                 line: row.line,
                 firstLine: tableStartLine,
@@ -273,10 +300,10 @@ public enum PipeTableLayoutEngine {
 
             case .header, .body:
                 let isHeader = row.kind == .header
-                let bodyIndex = isHeader ? -1 : max(0, row.line.rawValue - firstBodyLineRaw)
+                let bodyIndex = isHeader ? -1 : max(0, row.line.rawValue - builder.firstBodyLine)
                 let padY = isHeader ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
                 let minLineHeight = isHeader ? headerSingleLineHeight : bodySingleLineHeight
-                let preparedCells = preparedByLine[row.line] ?? []
+                let preparedCells = builder.cells(of: row)
 
                 var measuredCells: [PipeTableCellRenderModel] = []
                 measuredCells.reserveCapacity(preparedCells.count)
@@ -306,7 +333,7 @@ public enum PipeTableLayoutEngine {
                 let rowHeight = ceil(maxCellHeight + 2 * padY)
                 let font = isHeader ? theme.tableHeaderFont : theme.tableBodyFont
                 let collapsedFirstLineHeight = min(rowHeight, max(1.0, ceil(padY + font.ascender)))
-                let hasRenderedRowAbove = !isHeader && (bodyIndex > 0 || delimiterRowIsActive || delimiterLine == nil)
+                let hasRenderedRowAbove = !isHeader && (bodyIndex > 0 || delimiterRowIsActive || table.delimiterRowRange == nil)
 
                 rowsByLine[row.line] = PipeTableRowRenderModel(
                     line: row.line,
@@ -1426,7 +1453,7 @@ public enum PipeTableLayoutEngine {
             )
         }
 
-        let rawNS = rawText as NSString
+        let rawNS = DamagedByte.drawn(in: rawText) as NSString
         let rawLength = rawNS.length
         let cellStart = contentRange.lowerBound.rawValue
         let cellEnd = contentRange.upperBound.rawValue

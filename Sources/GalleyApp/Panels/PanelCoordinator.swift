@@ -148,22 +148,8 @@ public final class PanelCoordinator: NSObject, GalleyPaletteFocusSource {
             quickSwitcherPanel.configureSearchSource(
                 .directIndex(index: overrideIndex, frecency: frecency, visitMetadata: metadata)
             )
-        } else if let workspaceId = controller.activeWorkspaceId,
-                  let snapshot = controller.worktreeSnapshot
-        {
-            quickSwitcherPanel.configureSearchSource(
-                .workspace(workspaceId: workspaceId, snapshot: snapshot)
-            )
-        } else if let fileURL = controller.activeFileURL {
-            let singleIndex = FuzzyIndex(paths: [fileURL.lastPathComponent])
-            let workspaceId = controller.activeWorkspaceId
-            let frecency = workspaceId.map { searchStore.frecencyTracker(for: $0) } ?? FrecencyTracker()
-            let metadata = workspaceId.map { searchStore.visitMetadata(for: $0) } ?? [:]
-            quickSwitcherPanel.configureSearchSource(
-                .directIndex(index: singleIndex, frecency: frecency, visitMetadata: metadata)
-            )
         } else {
-            quickSwitcherPanel.configureSearchSource(.none)
+            quickSwitcherPanel.configureSearchSource(filesOfWorkspace(in: controller))
         }
 
         sessionState = .open(kind: .quickSwitcher, priorFocus: priorFocus)
@@ -271,6 +257,36 @@ public final class PanelCoordinator: NSObject, GalleyPaletteFocusSource {
 
     public func invalidateSearchIndex(for workspaceId: WorkspaceID) {
         searchStore.invalidate(workspaceId: workspaceId)
+    }
+
+    /// For a Quick Switcher that was opened before the folder was read.
+    func folderReadEnded() {
+        guard case .open(.quickSwitcher, _) = sessionState,
+              case .unreadFolder = quickSwitcherPanel.searchSource,
+              let windowController
+        else {
+            return
+        }
+        quickSwitcherPanel.configureSearchSource(filesOfWorkspace(in: windowController))
+        quickSwitcherPanel.updateQuery(quickSwitcherPanel.searchField.stringValue)
+    }
+
+    private func filesOfWorkspace(in controller: MainWindowController) -> QuickSwitcherPanel.SearchSource {
+        if let workspaceId = controller.activeWorkspaceId, let snapshot = controller.worktreeSnapshot {
+            return .workspace(workspaceId: workspaceId, snapshot: snapshot)
+        }
+        if controller.activeWorkspace?.isReadingTree == true {
+            return .unreadFolder
+        }
+        guard let fileURL = controller.activeFileURL else {
+            return .none
+        }
+        let workspaceId = controller.activeWorkspaceId
+        return .directIndex(
+            index: FuzzyIndex(paths: [fileURL.lastPathComponent]),
+            frecency: workspaceId.map { searchStore.frecencyTracker(for: $0) } ?? FrecencyTracker(),
+            visitMetadata: workspaceId.map { searchStore.visitMetadata(for: $0) } ?? [:]
+        )
     }
 
     public func removeWorkspaceState(for workspaceId: WorkspaceID) {

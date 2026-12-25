@@ -97,6 +97,7 @@ final class MissingWorkspaceView: NSView {
         } else {
             closeAction.isHidden = false
         }
+        tryAgainAction.title = missing.item.isTooLarge ? "Open" : "Try Again"
         titleLabel.stringValue = missing.item.title
         pathLabel.stringValue = missing.item.path
         reasonLabel.stringValue = missing.item.explanation

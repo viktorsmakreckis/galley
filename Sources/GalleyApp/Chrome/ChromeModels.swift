@@ -93,34 +93,33 @@ public enum StartupTarget: Sendable, Equatable {
         return .standaloneFile(fileURL: targetURL)
     }
 
+    /// `README.md` in the top folder, in the spelling the disk has. It can be read before the tree is known.
+    static func readReadme(in rootURL: URL) -> DocumentSnapshot? {
+        for spelling in ["README.md", "Readme.md", "readme.md"] {
+            let url = rootURL.appendingPathComponent(spelling, isDirectory: false)
+            if let name = try? url.resourceValues(forKeys: [.nameKey]).name {
+                return try? GalleyEditorController.read(rootURL.appendingPathComponent(name, isDirectory: false))
+            }
+        }
+        return nil
+    }
+
     public static func selectInitialFile(in snapshot: WorktreeSnapshot) -> URL? {
-        guard !snapshot.relativePaths.isEmpty else {
-            return nil
-        }
+        initialFiles(in: snapshot).first { _ in true }
+    }
 
+    /// The best one first. A file can come more than once.
+    static func initialFiles(in snapshot: WorktreeSnapshot) -> some Sequence<URL> {
         let rootURL = URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
-
-        if let topLevelReadme = snapshot.relativePaths.first(where: { relPath in
-            !relPath.contains("/") && relPath.lowercased() == "readme.md"
-        }) {
-            return rootURL.appendingPathComponent(topLevelReadme)
-        }
-
-        if let firstMarkdown = snapshot.relativePaths.first(where: { relPath in
-            let lower = relPath.lowercased()
-            return lower.hasSuffix(".md") || lower.hasSuffix(".markdown")
-        }) {
-            return rootURL.appendingPathComponent(firstMarkdown)
-        }
-
-        if let firstDisplayable = snapshot.relativePaths.first(where: { relPath in
-            let fileName = (relPath as NSString).lastPathComponent
-            return WorktreeSidebarFilter.isDisplayableFile(name: fileName)
-        }) {
-            return rootURL.appendingPathComponent(firstDisplayable)
-        }
-
-        return rootURL.appendingPathComponent(snapshot.relativePaths[0])
+        let kinds: [(String) -> Bool] = [
+            { !$0.contains("/") && $0.lowercased() == "readme.md" },
+            { path in [".md", ".markdown"].contains { path.lowercased().hasSuffix($0) } },
+            { WorktreeSidebarFilter.isDisplayableFile(name: ($0 as NSString).lastPathComponent) },
+            { _ in true }
+        ]
+        return kinds.lazy
+            .flatMap { isKind in snapshot.relativePaths.lazy.filter(isKind) }
+            .map { rootURL.appendingPathComponent($0) }
     }
 
     private static func isDirectory(atPath path: String) -> Bool {

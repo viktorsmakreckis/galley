@@ -32,6 +32,7 @@ final class V11OraclesTests: XCTestCase {
             initialFileURL: folder.appendingPathComponent(file),
             chromeMode: mode
         )
+        app.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         app.window.makeFirstResponder(app.controller.editorController.textView)
         app.refreshLayout()
         return app

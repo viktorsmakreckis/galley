@@ -28,6 +28,7 @@ extension WorkspaceCoordinator {
             else {
                 continue
             }
+            session.treeIsBeingRead()
             let kind = session.kind
             let readContents = readContents
             DispatchQueue.global(qos: .userInitiated).async(group: reads) { [weak self] in
@@ -59,6 +60,7 @@ extension WorkspaceCoordinator {
         let session = place.session ?? WorkspaceSession(id: place.id, kind: place.kind, residency: .warm(stack))
         session.kind = place.kind
         session.residency = .warm(stack)
+        session.awaitsFirstFile = false
         warmCache.insert(stack, for: session.id)
         if place.session == nil {
             workspaces.append(session)
@@ -124,12 +126,11 @@ extension WorkspaceCoordinator {
         guard let contents, workspace(for: session.id) === session else {
             return
         }
-        if let worktree = contents.worktree {
-            handleWatcherEvent(.worktreeUpdated(snapshot: worktree, changedPaths: []), forWorkspaceId: session.id)
-        }
         // A save finds out about the version on disk by itself, and what was read before it is out of date.
         let isUpToDate = !session.isBeingSaved && session.editorInMemory?.holdsRecovered(copy) == true
-        let isNowhere = contents.missing?.item.isNowhere == true
+        let item = contents.missing?.item
+        let isNowhere = item?.isNowhere == true
+        let isNotShown = item?.isTooLarge == true || item?.reason == .notText
         if let file = contents.file {
             if session.warmStack == nil {
                 catchUp(session)
@@ -138,13 +139,18 @@ extension WorkspaceCoordinator {
             }
         } else if isUpToDate, isNowhere {
             session.editorInMemory?.fileWentMissing()
+        } else if isNotShown {
+            session.warmStack == nil ? catchUp(session) : session.editorInMemory?.lookForNewerVersion()
         }
-        if autoWatchFiles, let watchRoot = session.kind.watchRootURL,
-           contents.worktree != nil || contents.file != nil
-           || isNowhere && FileManager.default.fileExists(atPath: watchRoot.path)
-        {
-            startWatchingIfNeeded(session: session, rootURL: watchRoot)
-            watchLinkedFile(of: session)
+        if case .workspace(let item) = contents.missing, !isNotShown {
+            let folder = session.workspaceRootURL ?? session.activeFileURL?.deletingLastPathComponent()
+            guard isNowhere, folder.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else {
+                session.folderIsMissing(item)
+                onFolderMissing?(session)
+                return
+            }
         }
+        startWatching(session)
+        watchLinkedFile(of: session)
     }
 }

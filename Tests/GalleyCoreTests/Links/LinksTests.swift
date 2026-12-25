@@ -200,6 +200,52 @@ final class LinksTests: XCTestCase {
         XCTAssertEqual(target(), .relativeFile(path: "two.md", anchor: nil))
     }
 
+    func testAnEditTellsWhichLabelsBecameLinksOrStoppedBeing() throws {
+        var document = Document("[a]\n\n[A]: one.md\n[a]: two.md\n\n[^1]: note\n")
+        func replace(_ old: String, with new: String) throws -> Set<String> {
+            let current = document.engine.buffer.fullString()
+            let range = try XCTUnwrap(UTF16Range(nsRange: range(of: old, in: current)))
+            let result = try XCTUnwrap(document.engine.applyEdit(utf16Range: range, replacement: new))
+            return document.references.update(after: result, in: document.engine)
+        }
+        XCTAssertNil(document.references.definition(forLabel: "^1"), "a footnote is no link")
+        XCTAssertEqual(try replace("one", with: "uno"), [], "the same label with another address")
+        XCTAssertEqual(try replace("[A]: uno.md\n", with: ""), [], "the second definition takes over")
+        XCTAssertEqual(try replace("[a]: t", with: "[ab]: t"), ["a", "ab"])
+        XCTAssertEqual(try replace("[ab]: two.md\n", with: ""), ["ab"])
+        XCTAssertEqual(try replace("[a]\n", with: "[a] more\n"), [])
+        XCTAssertEqual(try replace("[^1]", with: "[1]"), ["1"])
+    }
+
+    func testUsesOfALabelAreFoundInTheWholeDocument() throws {
+        let text = """
+        See [Foo Bar], [x][foo
+        bar] and ![p][FOO  bar].
+
+        > Quoted [text
+        > goes on][foo
+        > bar] here
+
+        | H | I |
+        | - | - |
+        | [foo bar] | [foo] |
+
+        `[foo bar]` \\[foo bar] and [foo baz]
+
+        ```
+        [foo bar]
+        ```
+
+        [foo bar]: f.md
+        """
+        let engine = DualGrammarEngine(text)
+        XCTAssertEqual(LinkReferenceUse.all(of: [], in: engine), [])
+        let uses = LinkReferenceUse.all(of: ["foo bar"], in: engine)
+        func source(_ range: UTF16Range) -> String { (text as NSString).substring(with: range.nsRange) }
+        XCTAssertEqual(uses.map { String(source($0.text).prefix(12)) }, ["See [Foo Bar", "Quoted [text", "[foo bar] ", "`[foo bar]` "])
+        XCTAssertEqual(uses.map { $0.table.map(source)?.prefix(5) }, [nil, nil, "| H |", nil])
+    }
+
     func testPastingADefinitionOverATitleKeepsTheOneItBelongedTo() throws {
         for newline in ["\n", "\r\n"] {
             let text = ["[guide]: docs/guide.md", "  \"The Guide\"", ""].joined(separator: newline)

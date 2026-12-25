@@ -88,21 +88,37 @@ final class FindBarBannerTests: XCTestCase {
             let editor = openEditor("word word\n", width: width)
             editor.find.open(showingReplace: true)
             editor.typeInField("word")
-            let bar = editor.bar
-            let controls: [NSView] = [
-                bar.replaceRowButton, bar.queryField.superview!, bar.caseButton, bar.wholeWordButton,
-                bar.regularExpressionButton, bar.previousButton, bar.nextButton, bar.doneButton,
-                bar.replacementField.superview!, bar.replaceButton, bar.replaceAllButton
-            ]
-            let frames = controls.map { $0.convert($0.bounds, to: bar) }
-            for (index, frame) in frames.enumerated() {
-                XCTAssertTrue(bar.bounds.contains(frame), "control \(index) at \(width)")
-                for other in frames[(index + 1)...] {
-                    XCTAssertFalse(frame.intersects(other), "control \(index) overlaps at \(width)")
+            checkThatEveryControlFits(in: editor, "\(width)")
+            let height = editor.bar.frame.height
+            for (inText, all) in [(8, 65), (1_234, 2_345), (206_896, 221_881)] {
+                editor.bar.question = ReplaceAllQuestion(inText: inText, all: all)
+                editor.layout()
+                checkThatEveryControlFits(in: editor, "\(width), asking about \(all)")
+                XCTAssertEqual(editor.bar.frame.height, height, "the question moves nothing below the bar")
+                for button in [editor.bar.replaceButton, editor.bar.replaceAllButton] {
+                    XCTAssertGreaterThanOrEqual(
+                        button.frame.width, button.attributedTitle.size().width, "\(button.title) at \(width)"
+                    )
                 }
             }
-            XCTAssertGreaterThan(bar.queryField.frame.width, 100, "\(width)")
         }
+    }
+
+    private func checkThatEveryControlFits(in editor: EditorHarness, _ what: String) {
+        let bar = editor.bar
+        let controls: [NSView] = [
+            bar.replaceRowButton, bar.queryField.superview!, bar.caseButton, bar.wholeWordButton,
+            bar.regularExpressionButton, bar.previousButton, bar.nextButton, bar.doneButton,
+            bar.replacementField.superview!, bar.replaceButton, bar.replaceAllButton
+        ]
+        let frames = controls.map { $0.convert($0.bounds, to: bar) }
+        for (index, frame) in frames.enumerated() {
+            XCTAssertTrue(bar.bounds.contains(frame), "control \(index), \(what)")
+            for other in frames[(index + 1)...] {
+                XCTAssertFalse(frame.intersects(other), "control \(index) overlaps, \(what)")
+            }
+        }
+        XCTAssertGreaterThan(bar.queryField.frame.width, 100, what)
     }
 
     func testTheFocusedFieldAndTheSwitchesThatAreOnStandOut() {

@@ -46,8 +46,34 @@ public typealias LinkPrompt = @MainActor (
     _ completion: @escaping (Bool) -> Void
 ) -> Void
 
+/// Completes with `true` when the user wants the file in UTF-8 from now on.
+typealias ConversionPrompt = @MainActor (
+    _ controller: MainWindowController,
+    _ failure: SaveFailure,
+    _ completion: @escaping (Bool) -> Void
+) -> Void
+
 @MainActor
 enum SavePrompts {
+    /// Comes in the middle of a save, so with another sheet in the way it waits for its turn.
+    static func showConversionSheet(
+        in controller: MainWindowController,
+        failure: SaveFailure,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = controller.window else {
+            completion(false)
+            return
+        }
+        let alert = NSAlert(error: failure)
+        alert.addButton(withTitle: "Convert to UTF-8")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            alert.window.orderOut(nil)
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+
     static func showLinkSheet(
         in controller: MainWindowController,
         question: LinkQuestion,
@@ -184,7 +210,7 @@ enum SavePrompts {
         return [type, .text]
     }
 
-    private static func windowReadyForSheet(of controller: MainWindowController) -> NSWindow? {
+    static func windowReadyForSheet(of controller: MainWindowController) -> NSWindow? {
         guard let window = controller.window, window.attachedSheet == nil else {
             return nil
         }

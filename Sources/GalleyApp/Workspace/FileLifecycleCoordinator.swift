@@ -481,21 +481,24 @@ final class FileLifecycleCoordinator {
         let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
         document.unfinishedSaves += 1
         let earlierSave = path.flatMap { document.lastSaves[$0] }
-        let save = Task { @MainActor in
-            await earlierSave?.value
-            // Meanwhile the user may have saved the text in another place, and it goes on from there. Then a save to the
-            // file from before writes nothing. It would take the text for that of the new file.
+        // While this one waits, the user may have saved the text in another place, and it goes on from there. Then a save
+        // to the file from before writes nothing. It would take the text for that of the new file.
+        let isWanted = {
             let isForAnotherFile = chosenURL == nil && replaceable != nil
                 && editor.currentFileURL != ownFile && ownFile.map(editor.isCurrentFile) == false
-            let isWanted = !isForAnotherFile && saveAs.map(document.isOnItsWay) ?? true
+            return !isForAnotherFile && saveAs.map(document.isOnItsWay) ?? true
+        }
+        let save = Task { @MainActor in
+            await earlierSave?.value
             var wentWell = true
-            if isWanted {
+            if isWanted() {
                 wentWell = await self.writeNow(
                     document,
                     to: chosenURL,
                     isCopy: isCopy,
                     saveAs: saveAs,
-                    replacing: replaceable
+                    replacing: replaceable,
+                    isWanted: isWanted
                 )
             }
             if let workspaceCoordinator = self.controller?.workspaceCoordinator,
@@ -532,7 +535,9 @@ final class FileLifecycleCoordinator {
         to chosenURL: URL?,
         isCopy: Bool,
         saveAs: Int?,
-        replacing replaceable: ReplaceableFile?
+        replacing replaceable: ReplaceableFile?,
+        convertingTo encoding: TextEncoding? = nil,
+        isWanted: () -> Bool
     ) async -> Bool {
         guard let workspaceCoordinator = controller?.workspaceCoordinator,
               let session = workspaceCoordinator.workspace(holding: document),
@@ -571,7 +576,7 @@ final class FileLifecycleCoordinator {
             guard !isCopy else {
                 _ = try await workspaceCoordinator.documentIO.saveDocument(
                     text: editor.textView.galleyTextStorage.string,
-                    metadata: editor.documentState.metadata,
+                    metadata: editor.documentState.metadata.converted(to: encoding),
                     to: fileURL,
                     replacing: replaceable,
                     keepingText: keepText
@@ -585,6 +590,7 @@ final class FileLifecycleCoordinator {
                 as: chosenURL,
                 number: saveAs ?? editor.nextSaveNumber(),
                 replacing: replaceable,
+                convertingTo: encoding,
                 keepingText: keepText
             )
             document.writtenVersions[path] = written.identity.sha256
@@ -604,11 +610,46 @@ final class FileLifecycleCoordinator {
             let isTextKept = workspaceCoordinator.workspace(holding: document)?.isDirty == true
             let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error, isTextKept: isTextKept)
             if failure != document.lastSaveFailure {
-                report(failure, about: document)
+                if case .unsupportedCharacter = failure.reason, isWanted() {
+                    if await isConversionWanted(after: failure) {
+                        guard isWanted() else {
+                            return true
+                        }
+                        return await writeNow(
+                            document,
+                            to: chosenURL,
+                            isCopy: isCopy,
+                            saveAs: saveAs,
+                            replacing: replaceable,
+                            convertingTo: .utf8,
+                            isWanted: isWanted
+                        )
+                    }
+                } else {
+                    report(failure, about: document)
+                }
             }
             document.lastSaveFailure = failure
             return false
         }
+    }
+
+    /// Until the answer, the save counts as not finished. So a quit or a close that waits for it goes on afterwards.
+    private func isConversionWanted(after failure: SaveFailure) async -> Bool {
+        guard let controller else {
+            return false
+        }
+        let waiting = wait
+        let closeSheet = waiting?.closeSheet
+        waiting?.closeSheet = nil
+        closeSheet?()
+        let isWanted = await withCheckedContinuation { continuation in
+            controller.askToConvert(controller, failure) { continuation.resume(returning: $0) }
+        }
+        if let waiting, closeSheet != nil {
+            showSheet(for: waiting)
+        }
+        return isWanted
     }
 
     /// A write into the file itself can stop halfway. Then this copy has the text.

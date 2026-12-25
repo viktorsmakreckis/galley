@@ -310,7 +310,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     private var inputCoordinator: GalleyInputCoordinator?
     private var pendingOpenURL: URL?
     private var isQuitWaiting = false
-    private var saveFailuresOnScreen: [SaveFailure] = []
+    private var messagesOnScreen: [String] = []
     var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
@@ -553,6 +553,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             fflush(stdout)
         }
 
+        if configuration.isProbe || configuration.screenshotPath != nil {
+            controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        }
+
         var probeFailed = false
         if configuration.liveProbe {
             probeFailed = !runEditorLiveProbe(on: controller.editorController, window: window)
@@ -684,17 +688,19 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         }
     }
 
-    /// A save that fails again while its alert is still open doesn't get a second one.
+    /// What fails again in the same way while its alert is still open doesn't get a second one.
     private func show(_ error: any Error, on window: NSWindow) {
-        let failure = error as? SaveFailure
-        if let failure {
-            guard !saveFailuresOnScreen.contains(failure) else {
-                return
-            }
-            saveFailuresOnScreen.append(failure)
+        let (alert, fileToShow) = UnopenedFilePrompts.makeAlert(about: error)
+        let message = alert.messageText + "\n" + alert.informativeText
+        guard !messagesOnScreen.contains(message) else {
+            return
         }
-        NSAlert(error: UnavailableItem(error) ?? error).beginSheetModal(for: window) { [weak self] _ in
-            self?.saveFailuresOnScreen.removeAll { $0 == failure }
+        messagesOnScreen.append(message)
+        alert.beginSheetModal(for: window) { [weak self] response in
+            self?.messagesOnScreen.removeAll { $0 == message }
+            if let fileToShow, response == .alertSecondButtonReturn {
+                self?.windowController?.showInFinder(fileToShow)
+            }
         }
     }
 

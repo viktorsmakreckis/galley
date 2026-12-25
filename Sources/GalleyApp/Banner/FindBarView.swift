@@ -4,7 +4,7 @@ import GalleyCore
 public enum FindBarStatus: Equatable {
     case empty
     case searching
-    case matches(current: Int?, total: Int)
+    case matches(current: Int?, total: Int, hidden: Int = 0)
     case replaced(Int, remaining: Int)
     case failed(DocumentSearchFailure)
 
@@ -12,15 +12,23 @@ public enum FindBarStatus: Equatable {
         switch self {
         case .empty: ""
         case .searching: "Searching…"
-        case .matches(_, total: 0): "No matches"
-        case .matches(let current?, let total): "\(current.formatted()) of \(total.formatted())"
-        case .matches(nil, total: 1): "1 match"
-        case .matches(nil, let total): "\(total.formatted()) matches"
+        case .matches(_, total: 0, _): "No matches"
+        case .matches(let current, let total, let hidden) where hidden > 0:
+            "\(FindBarStatus.matches(current: current, total: total).text), \(hidden.formatted()) hidden"
+        case .matches(let current?, let total, _): "\(current.formatted()) of \(total.formatted())"
+        case .matches(nil, total: 1, _): "1 match"
+        case .matches(nil, let total, _): "\(total.formatted()) matches"
         case .replaced(let count, _): "\(count.formatted()) replaced"
         case .failed(.invalidPattern): "Invalid pattern"
         case .failed: "Pattern too complex"
         }
     }
+}
+
+/// What Replace All asks when some matches are in the text and others in addresses that the page hides.
+struct ReplaceAllQuestion: Equatable {
+    let inText: Int
+    let all: Int
 }
 
 @MainActor
@@ -45,8 +53,8 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     public let previousButton: NSButton
     public let nextButton: NSButton
     public let replaceRowButton: NSButton
-    public let replaceButton: NSButton
-    public let replaceAllButton: NSButton
+    let replaceButton: BannerActionButton
+    let replaceAllButton: BannerActionButton
     public let doneButton: NSButton
 
     weak var delegate: (any FindBarViewDelegate)?
@@ -84,6 +92,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         replacementBox = FindBarFieldBox(field: replacementField, symbol: "arrow.2.squarepath")
         super.init(frame: .zero)
 
+        replaceAllButton.ignoresRepeatedPresses = true
         wantsLayer = true
         card.wantsLayer = true
         card.layer?.cornerRadius = 8
@@ -168,6 +177,17 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
             }
         }
     }
+
+    /// While it is set, the two replace buttons are its two answers.
+    var question: ReplaceAllQuestion? {
+        didSet {
+            if question != oldValue {
+                applyQuestion()
+            }
+        }
+    }
+
+    private var pressWasAnAnswer = false
 
     var hasMarkedText: Bool {
         fieldEditor?.hasMarkedText() ?? false
@@ -266,19 +286,25 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         place(done, from: doneX)
 
         nextRow()
-        replacementBox.frame = NSRect(x: fieldX, y: y, width: max(0, fieldRight - fieldX), height: Self.rowHeight)
+        var replaceButtons: [(NSView, CGFloat)] = [replaceButton, replaceAllButton].map { ($0, titleWidth($0)) }
+        // Two long titles need more than the space below the switches, and in a narrow bar more than one row has.
+        let excess = max(0, width(replaceButtons) - (right - Self.innerInset))
+        replaceButtons = replaceButtons.map { ($0.0, $0.1 - excess / 2) }
+        let replaceX = min(isCompact ? fieldX : togglesX, right - width(replaceButtons))
+        let replacementRight = isCompact ? right : replaceX - Self.gap
+        replacementBox.frame = NSRect(x: fieldX, y: y, width: max(0, replacementRight - fieldX), height: Self.rowHeight)
         if isCompact {
             nextRow()
         }
-        place(
-            [(replaceButton, titleWidth(replaceButton)), (replaceAllButton, titleWidth(replaceAllButton))],
-            from: isCompact ? fieldX : togglesX
-        )
+        place(replaceButtons, from: replaceX)
     }
 
     private func applyReplaceRowVisibility() {
-        if !showsReplaceRow, fieldEditor?.isDescendant(of: replacementField) == true {
-            focusQuery()
+        if !showsReplaceRow {
+            question = nil
+            if fieldEditor?.isDescendant(of: replacementField) == true {
+                focusQuery()
+            }
         }
         for view in [replacementBox, replaceButton, replaceAllButton] {
             view.isHidden = !showsReplaceRow
@@ -302,6 +328,31 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         }
     }
 
+    private func applyQuestion() {
+        replaceButton.title = question.map { "Replace \($0.inText.formatted()) in Text" } ?? "Replace"
+        replaceAllButton.title = question.map { "Replace All \($0.all.formatted())" } ?? "Replace All"
+        replaceButton.style = question == nil ? .secondarySlate : .primaryAmber
+        replaceButton.keyEquivalent = question == nil ? "" : "\r"
+        replaceButton.ignoresRepeatedPresses = question != nil
+        needsLayout = true
+        guard question != nil else {
+            return
+        }
+        // Another press of the same key must not choose the answer that changes what nobody sees.
+        if window?.firstResponder === replaceAllButton {
+            window?.makeFirstResponder(replaceButton)
+        }
+        NSAccessibility.post(
+            element: window ?? self,
+            notification: .announcementRequested,
+            userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
+    }
+
+    var announcement: String {
+        "\(status.text). \(replaceButton.title), or \(replaceAllButton.title)."
+    }
+
     private func applyStatus() {
         statusLabel.stringValue = status.text
         if case .failed = status {
@@ -310,7 +361,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
             statusLabel.textColor = ChromePalette.mutedText
         }
         let hasMatches = switch status {
-        case .matches(_, let count), .replaced(_, remaining: let count): count > 0
+        case .matches(_, let count, _), .replaced(_, remaining: let count): count > 0
         case .empty, .searching, .failed: false
         }
         for button in [previousButton, nextButton, replaceButton, replaceAllButton] {
@@ -334,6 +385,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
     // MARK: Fields
 
     public func controlTextDidChange(_ notification: Notification) {
+        question = nil
         guard notification.object as? NSTextField === queryField, !hasMarkedText else {
             return
         }
@@ -351,21 +403,39 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         case #selector(insertNewline(_:)):
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 delegate?.findBar(self, step: .backward)
-            } else if control === replacementField {
-                delegate?.findBarReplace(self)
+            } else if control === replacementField || question != nil {
+                replace(control)
             } else {
                 delegate?.findBar(self, step: .forward)
             }
             return true
         case #selector(cancelOperation(_:)):
-            delegate?.findBarClose(self)
+            escape()
             return true
         default:
             return false
         }
     }
 
+    /// Esc takes the question back first and closes the bar when there is none.
+    private func escape() {
+        if question == nil {
+            delegate?.findBarClose(self)
+        } else {
+            question = nil
+        }
+    }
+
     // MARK: Buttons
+
+    /// A button passes on the keys it has no use for, and AppKit makes no command of them.
+    public override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == "\u{1B}" {
+            escape()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     @objc private func changeOptions(_ sender: Any?) {
         delegate?.findBarQueryDidChange(self)
@@ -379,7 +449,14 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         delegate?.findBar(self, step: .backward)
     }
 
+    /// The repeats of a key that answered the question do nothing. They would go on to replace the hidden matches, which
+    /// the answer left alone.
     @objc private func replace(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        if event?.type == .keyDown, event?.isARepeat == true, pressWasAnAnswer {
+            return
+        }
+        pressWasAnAnswer = question != nil
         delegate?.findBarReplace(self)
     }
 

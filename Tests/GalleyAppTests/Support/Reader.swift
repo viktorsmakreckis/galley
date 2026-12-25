@@ -22,6 +22,8 @@ final class Reader {
     var pageHeight: CGFloat { clipView.bounds.height }
     /// A whole point on the screen of a CI machine, and half of one on a Retina screen.
     var pixel: CGFloat { 1 / window.backingScaleFactor }
+    /// How far a line can move without the app. On macOS 26, AppKit puts the page on a whole pixel when the text gets taller.
+    var rounding: CGFloat { max(0.5, pixel) + 0.01 }
     private var clipView: NSClipView { editor.scrollView.contentView }
 
     convenience init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {

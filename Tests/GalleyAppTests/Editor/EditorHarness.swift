@@ -58,7 +58,7 @@ final class EditorHarness {
         window.orderBack(nil)
         window.makeFirstResponder(controller.textView)
         controller.loadDocument(text: text, stabilize: true)
-        textView.onFollowLink = { [unowned self] in followed.append($0) }
+        textView.onFollowLink = { [unowned self] in followed.append($0.target) }
         textView.typingClock = { [unowned self] in typingTime }
         layout()
     }
@@ -224,9 +224,13 @@ final class EditorHarness {
         case escape
     }
 
+    func press(_ key: Key) {
+        press(key, isRepeat: false)
+    }
+
     /// Sends a real key press through the window, so it reaches the focused view by way of its input context.
     /// It goes through the queue first, because that is what sets `NSApp.currentEvent`.
-    func press(_ key: Key) {
+    func press(_ key: Key, isRepeat: Bool) {
         let (characters, keyCode): (String, UInt16) = switch key {
         case .enter, .shiftEnter, .controlEnter: ("\r", 36)
         case .tab: ("\t", 48)
@@ -247,7 +251,7 @@ final class EditorHarness {
             context: nil,
             characters: characters,
             charactersIgnoringModifiers: characters,
-            isARepeat: false,
+            isARepeat: isRepeat,
             keyCode: keyCode
         )!
         NSApp.postEvent(event, atStart: true)

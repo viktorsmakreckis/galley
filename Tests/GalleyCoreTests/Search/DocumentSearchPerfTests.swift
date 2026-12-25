@@ -102,4 +102,32 @@ final class DocumentSearchPerfTests: XCTestCase {
         print(summary.formattedSummary)
         XCTAssertEqual(summary.errorCount, 0)
     }
+
+    func testHiddenMatchesOf50kLines() throws {
+        let buffer = try loadHostile50k()
+        let engine = DualGrammarEngine(utf8Bytes: buffer.bytes(in: buffer.fullRange)!)
+        let matches = try DocumentSearchEngine.search("e", in: buffer).get()
+        let classifier = try XCTUnwrap(HiddenMatchClassifier(.init(engine)))
+        let source = BenchRunner.run(name: "HiddenMatches snapshot, main thread", warmup: 1, trials: 5) {
+            _ = HiddenMatchClassifier.Source(engine)
+            return BenchTrialOutcome(workItems: 1, checksum: 0)
+        }
+        let once = BenchRunner.run(name: "HiddenMatches once per text, background", warmup: 1, trials: 5) {
+            _ = HiddenMatchClassifier(.init(engine))
+            return BenchTrialOutcome(workItems: 1, checksum: 0)
+        }
+        let afterAnEdit = BenchRunner.run(name: "HiddenMatches after an edit, background", warmup: 1, trials: 5) {
+            _ = HiddenMatchClassifier(.init(engine), reusing: classifier)
+            return BenchTrialOutcome(workItems: 1, checksum: 0)
+        }
+        let perKey = BenchRunner.run(name: "HiddenMatches per key, main thread", warmup: 1, trials: 5) {
+            BenchTrialOutcome(workItems: matches.count, checksum: UInt64(classifier.hiddenCount(in: matches)))
+        }
+        for summary in [source, once, afterAnEdit, perKey] {
+            print(summary.formattedSummary)
+            XCTAssertEqual(summary.errorCount, 0)
+        }
+        print("HiddenMatches \(classifier.hiddenCount(in: matches)) of \(matches.count)")
+        XCTAssertLessThanOrEqual(perKey.p99Milliseconds, Self.literalBudgetMilliseconds)
+    }
 }

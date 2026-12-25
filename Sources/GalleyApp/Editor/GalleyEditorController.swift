@@ -137,8 +137,18 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public private(set) var syncPhase: EditorSyncPhase = .idle
     public private(set) var currentFileURL: URL?
     public private(set) var bufferSyncState: BufferSyncState? {
-        didSet { onUnsavedTextChange?(isDirty == false) }
+        didSet {
+            onUnsavedTextChange?(isDirty == false)
+            if isDirty == true, !editorScrollView.newerVersionBannerView.isHidden {
+                // Now there are two versions to choose from.
+                lookForNewerVersion()
+            }
+        }
     }
+    /// The document that is being compared with its file, by `documentLoadGeneration`.
+    private var documentBeingCompared: UInt64?
+    private var needsAnotherLook = false
+    private var filesBeingSaved: [URL] = []
     public private(set) var conflictBannerState: ConflictBannerState = .hidden
     /// The file was deleted, or moved to where Galley doesn't follow it. The text on screen can be the last copy.
     public private(set) var isFileMissing = false {
@@ -287,8 +297,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         scroll.fileDeletedBannerView.onClose = { [weak self] in
             self?.onCloseRequested?()
         }
-        scroll.recoveryBannerView.onAction = { [weak self] action in
-            self?.handleRecoveryAction(action)
+        for bar in [scroll.recoveryBannerView, scroll.newerVersionBannerView] {
+            bar.onAction = { [weak self] action in
+                self?.handleNoticeAction(action)
+            }
         }
         scroll.shouldAllowTextMutatingCommand = { [weak self] in
             guard let self else {
@@ -591,6 +603,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         as newURL: URL?,
         number: Int,
         replacing replaceable: ReplaceableFile?,
+        convertingTo encoding: TextEncoding? = nil,
         keepingText keepText: CoordinatedDocumentIO.KeepText?
     ) async throws -> AtomicWriteResult {
         guard let fileURL = newURL ?? currentFileURL else {
@@ -606,10 +619,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let textToSave = textView.galleyTextStorage.string
         let bufferToSave = documentState.engine.buffer
-        let metadataToSave = documentState.metadata
+        let metadataBefore = documentState.metadata
+        // The document only gets another encoding together with its file. After a failed save it is what it was.
+        let metadataToSave = metadataBefore.converted(to: encoding)
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
+        filesBeingSaved.append(fileURL)
+        defer {
+            if let index = filesBeingSaved.firstIndex(of: fileURL) {
+                filesBeingSaved.remove(at: index)
+            }
+            lookForNewerVersion()
+        }
         // A save that takes long can end when the document has another file.
         func isStillOpen() -> Bool {
             documentLoadGeneration == capturedLoadGeneration && currentFileURL == capturedFileURL
@@ -632,7 +654,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             guard case .atomicWriteError(.targetChanged) = error, isOwnFile, isStillOpen() else {
                 throw error
             }
-            let newerVersion = try await documentIO.load(url: fileURL)
+            // Unsaved text only gets the bar that asks which version to keep. Anything else would put the file on the page.
+            let newerVersion = try await documentIO.load(url: fileURL, allowsLargeFile: isDirty == true)
             guard isStillOpen(), !isLeavingFile else {
                 throw error
             }
@@ -655,7 +678,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             lastSaveAs = number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
-        if documentState.metadata == metadataToSave {
+        if documentState.metadata == metadataBefore {
             documentState.metadata = savedMetadata
         }
 
@@ -826,6 +849,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let banner = editorScrollView.fileDeletedBannerView
         let showBanner = {
             banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil
+            if isMissing {
+                self.editorScrollView.newerVersionBannerView.apply(nil)
+            }
             // “Discard” has nothing to go back to now. When the file is the same one again, the question is too.
             self.editorScrollView.recoveryBannerView.isHidden = isMissing || self.recoveryNotice == nil
         }
@@ -841,11 +867,99 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private func hideBanners() {
         setConflictBannerState(.hidden)
         setFileMissing(false)
+        showNewerVersionNotice(false)
+    }
+
+    // MARK: - A newer version that isn't on the page
+
+    /// Says so when the file holds a version that Galley doesn't show by itself. With unsaved edits, the conflict banner
+    /// comes up instead, unless that version is no text.
+    func lookForNewerVersion() {
+        guard documentBeingCompared != documentLoadGeneration else {
+            needsAnotherLook = true
+            return
+        }
+        needsAnotherLook = false
+        guard let fileURL = currentFileURL, let bufferSyncState, !bufferSyncState.hasConflict, !isFileMissing,
+              // The page doesn't know its own version until the save ends. Then this runs again.
+              !filesBeingSaved.contains(where: isCurrentFile)
+        else {
+            return
+        }
+        let document = documentLoadGeneration
+        documentBeingCompared = document
+        Task { @MainActor [weak self] in
+            await self?.compare(with: fileURL, knowing: bufferSyncState.knownDiskSHA256)
+            guard let self, documentBeingCompared == document else {
+                return
+            }
+            documentBeingCompared = nil
+            if needsAnotherLook {
+                lookForNewerVersion()
+            }
+        }
+    }
+
+    private func compare(with fileURL: URL, knowing sha256: Data) async {
+        let document = documentLoadGeneration
+        func isUpToDate() -> Bool {
+            guard documentLoadGeneration == document else {
+                return false
+            }
+            guard currentFileURL == fileURL, bufferSyncState?.knownDiskSHA256 == sha256,
+                  bufferSyncState?.hasConflict == false, !isFileMissing, !filesBeingSaved.contains(where: isCurrentFile)
+            else {
+                needsAnotherLook = true
+                return false
+            }
+            return true
+        }
+
+        let reason = await documentIO.reasonNotToShow(fileURL, unlessItIs: sha256)
+        guard isUpToDate() else {
+            return
+        }
+        guard case .largeNonMarkdownFile = reason, isDirty == true, scrollView.documentView != nil else {
+            // “Not saved” matters more, and that text is no version from before.
+            showNewerVersionNotice(reason != nil && recoveryNotice != .unsavedText)
+            return
+        }
+        let snapshot = try? await documentIO.load(url: fileURL, track: false, allowsLargeFile: true)
+        guard isUpToDate() else {
+            return
+        }
+        guard isDirty == true, scrollView.documentView != nil else {
+            needsAnotherLook = true
+            return
+        }
+        guard let snapshot else {
+            showNewerVersionNotice(true)
+            return
+        }
+        if recoveryNotice == .unsavedText {
+            compareRecoveredText(with: snapshot)
+        } else {
+            showVersionOnDisk(snapshot)
+        }
+    }
+
+    private func showNewerVersionNotice(_ isShown: Bool) {
+        let banner = editorScrollView.newerVersionBannerView
+        guard banner.isHidden == isShown else {
+            return
+        }
+        let change = { banner.apply(isShown ? .newerVersionNotShown : nil) }
+        // Another workspace can have the memory of this one, as for `setFileMissing`.
+        if scrollView.documentView == nil {
+            change()
+        } else {
+            keepingTextInPlace(change)
+        }
     }
 
     public func handleWatcherEvent(_ event: WorktreeWatcherEvent) {
         switch event {
-        case .worktreeUpdated:
+        case .worktreeUpdated, .treeUnreadable:
             return
         case .documentMissing:
             // `WorkspaceCoordinator` looks for the file. It knows which places belong to the workspace.
@@ -863,7 +977,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
             switch outcome {
             case .echoIgnored:
-                return
+                lookForNewerVersion()
 
             case .autoReloaded(let snapshot):
                 // The user can have reloaded this version while the watcher was still reading it.
@@ -1080,7 +1194,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Text that is typed while the disk takes its time stays. The banner then asks again, about the version just read.
     @discardableResult
-    public func reloadFromDisk() async throws -> DocumentSnapshot {
+    public func reloadFromDisk(allowsLargeFile: Bool = false) async throws -> DocumentSnapshot {
         guard let fileURL = currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
@@ -1094,7 +1208,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
 
-        let snapshot = try await documentIO.load(url: fileURL, track: false)
+        let snapshot = try await documentIO.load(url: fileURL, track: false, allowsLargeFile: allowsLargeFile)
         guard documentLoadGeneration == capturedLoadGeneration,
               reloadRequest == capturedRequest,
               isCurrentFile(fileURL),
@@ -1280,9 +1394,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                     guard box.isCurrent(generation: generation) else {
                         return
                     }
-                    if let evaluated = try? await io.evaluateExternalChange(at: fileURL),
-                       evaluated.outcome != .echoIgnored
-                    {
+                    if let evaluated = try? await io.evaluateExternalChange(at: fileURL) {
                         await MainActor.run { [weak self] in
                             guard let self, box.isCurrent(generation: generation) else {
                                 return
@@ -1347,7 +1459,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
         if let evaluated = try? await io.evaluateExternalChange(at: fileURL),
-           evaluated.outcome != .echoIgnored,
            box.isCurrent(generation: generation)
         {
             handleWatcherEvent(
@@ -1405,6 +1516,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             if endsRecovery {
                 showRecoveryNotice(nil)
             }
+            if newState.isVisible {
+                showNewerVersionNotice(false)
+            }
         }
         if newState.isVisible {
             banner.layoutSubtreeIfNeeded()
@@ -1414,16 +1528,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     private func handleBannerAction(_ action: ConflictBannerAction) {
         switch action {
         case .reloadFromDisk:
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    return
-                }
-                do {
-                    _ = try await self.reloadFromDisk()
-                } catch {
-                    self.onReloadError?(error)
-                }
-            }
+            startReload()
         case .keepMyEdits:
             keepMyEdits()
         case .viewDiff:
@@ -1431,13 +1536,26 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
     }
 
+    private func startReload(allowsLargeFile: Bool = false) {
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            do {
+                _ = try await self.reloadFromDisk(allowsLargeFile: allowsLargeFile)
+            } catch {
+                self.onReloadError?(error)
+            }
+        }
+    }
+
     // MARK: - Recovery
 
-    var recoveryNotice: RecoveryNotice? {
+    var recoveryNotice: BannerNotice? {
         editorScrollView.recoveryBannerView.notice
     }
 
-    func showRecoveryNotice(_ notice: RecoveryNotice?) {
+    func showRecoveryNotice(_ notice: BannerNotice?) {
         guard notice != recoveryNotice else {
             return
         }
@@ -1502,10 +1620,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onSyncStateChange?(state)
     }
 
-    private func handleRecoveryAction(_ action: RecoveryBannerAction) {
+    private func handleNoticeAction(_ action: BannerNoticeAction) {
         switch action {
         case .keep:
             showRecoveryNotice(nil)
+            lookForNewerVersion()
         case .discard where currentFileURL != nil:
             handleBannerAction(.reloadFromDisk)
         case .discard:
@@ -1521,6 +1640,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             showRecoveryNotice(nil)
         case .openThemAgain:
             onOpenThemAgain?()
+        case .reloadFromDisk:
+            // The bar is about a file that isn't shown by itself, so the click is the answer.
+            startReload(allowsLargeFile: true)
         }
     }
 
@@ -1643,7 +1765,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return NSRange(location: start, length: end - start)
     }
 
-    nonisolated static func read(_ url: URL) throws -> DocumentSnapshot {
+    nonisolated static func read(_ url: URL, allowsLargeFile: Bool = false) throws -> DocumentSnapshot {
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }
@@ -1668,6 +1790,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw CoordinatedDocumentIOError.notRegularFile(path: readPath)
         }
+        try TextFileCheck.check(fd, path: readPath, byteCount: Int64(st.st_size), allowsLargeFile: allowsLargeFile)
 
         var bytes: [UInt8] = []
         if st.st_size > 0 && st.st_size <= 256 * 1024 * 1024 {
@@ -2689,6 +2812,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let savedSelection = textView.selectedRange()
         let savedScrollY = scrollView.contentView.bounds.origin.y
+        let page = scrollView.contentView.frame
+        let typedRowTop = typedRow.flatMap { page.minY <= $0.text.y && $0.text.y < page.maxY ? $0.top : nil }
 
         textView.keepingPage {
             let previousPhase = syncPhase
@@ -2732,7 +2857,28 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
             restoreScrollY(savedScrollY)
         }
+        // New column widths can wrap the rows above the caret in another way. The typed row can wrap too, and then its
+        // text stands a little higher in it. So its top edge stays where it was, not its text.
+        if let typedRowTop, let row = typedRow, abs(row.top - typedRowTop) > 0.01 {
+            keepingText(at: ReadingPosition(character: row.text.character, y: row.text.y + typedRowTop - row.top)) {}
+        }
         textView.setNeedsDisplay(textView.visibleRect)
+    }
+
+    /// The line of the caret and the top edge of its table row. `nil` outside a table.
+    private var typedRow: (text: ReadingPosition, top: CGFloat)? {
+        let caret = textView.selectedRange().location
+        let layoutManager = textView.galleyTextLayoutManager
+        guard let location = makeTextRange(for: NSRange(location: caret, length: 0))?.location,
+              let row = layoutManager.textLayoutFragment(for: location) as? GalleyLayoutFragment,
+              case .pipeTable = row.decoration.blockSurface,
+              // Lays out the row, which can give it another fragment.
+              let y = y(ofLineWith: caret),
+              let top = layoutManager.textLayoutFragment(for: location)?.layoutFragmentFrame.minY
+        else {
+            return nil
+        }
+        return (ReadingPosition(character: caret, y: y), screenY(ofContainerY: top))
     }
 
     private func enqueuePostEditDirtyRanges(_ ranges: [NSRange]) {
@@ -2891,6 +3037,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func handleViewportBoundsDidChange() {
+        textView.pageDidScroll()
         forgetPlaceIfTheReaderScrolled()
         syncViewportLineRangeFromLayout()
         guard syncPhase == .idle, !isJumping, !isKeepingTextInPlace else {

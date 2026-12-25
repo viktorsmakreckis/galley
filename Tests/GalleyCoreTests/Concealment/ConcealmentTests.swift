@@ -29,6 +29,8 @@ final class ConcealmentTests: XCTestCase {
         [full][ref] [collapsed][] ![alt](https://example.com/i.png) ![refimg][ref] ![colimg][]
 
         [ref]: https://example.com
+        [collapsed]: https://example.com
+        [colimg]: https://example.com/i.png
         """
         let engine = DualGrammarEngine(markdown, stabilize: false)
         let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
@@ -80,6 +82,59 @@ final class ConcealmentTests: XCTestCase {
         let expectedProseFirstLine = "star under bold strong strike single code double `tick`  link titled angle full collapsed alt refimg colimg"
         let actualProseFirstLine = plan.strippedProse.proseText.components(separatedBy: "\n").first
         XCTAssertEqual(actualProseFirstLine, expectedProseFirstLine)
+    }
+
+    /// What the first line shows, and the parts of it that look like links or pictures.
+    private func firstLine(of markdown: String) -> (shown: String, links: [String]) {
+        let engine = DualGrammarEngine(markdown)
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+        let end = (markdown as NSString).lineRange(for: NSRange(location: 0, length: 0)).length
+        let links = plan.semanticSpans.filter { [.link, .image].contains($0.kind) && $0.range.upperBound.rawValue <= end }
+        XCTAssertEqual(
+            plan,
+            ConcealmentPlan.build(
+                engine: engine, references: LinkReferenceDefinitionIndex(engine: engine), selection: nil, chromeMode: .technicalIDE
+            )
+        )
+        return (
+            plan.strippedProse.proseText.components(separatedBy: "\n")[0],
+            links.map { sliceUTF16(markdown, range: $0.range) }
+        )
+    }
+
+    func testBracketsShowUnlessTheirDefinitionExists() {
+        let definitions = "\n\n[j]: j.md\n[Two  Words]: <t w.md>\n[x]: x.md\n[^1]: note\n"
+        let cases: [(source: String, shown: String, links: [String])] = [
+            ("matrix[i][j]", "matrixi", ["i"]),
+            ("matrix[i][k]", "matrix[i][k]", []),
+            ("matrix[j][i]", "matrix[j][i]", []),
+            ("a[i][k] = b[k][i] and c[0][]", "a[i][k] = b[k][i] and c[0][]", []),
+            ("[j] [J][] [t][two\twords] [Two Words]", "j J t Two Words", ["j", "J", "t", "Two Words"]),
+            ("![pic][j] ![j][] ![j]", "pic j j", ["pic", "j", "j"]),
+            ("![pic][k] ![k][] ![k]", "![pic][k] ![k][] ![k]", []),
+            ("[j] (see) and [k](k.md)", "j (see) and k", ["j", "k"]),
+            ("[k] (see) [a **b** `c`][k]", "[k] (see) [a b c][k]", []),
+            ("[^1] and [ ] and [!NOTE] and []", "[^1] and [ ] and [!NOTE] and []", []),
+            ("`[j]` \\[j] \\[j][j]", "[j] [j] [j]j", ["j"])
+        ]
+        for (source, shown, links) in cases {
+            let line = firstLine(of: source + definitions)
+            XCTAssertEqual(line.shown, shown, source)
+            XCTAssertEqual(line.links, links, source)
+            if !links.contains("k") {
+                let undefined = firstLine(of: source + "\n\n```\n[j]: j.md\n[k]: k.md\n```\n")
+                XCTAssertEqual(undefined.links, [], "a definition in code defines nothing: \(source)")
+            }
+        }
+        XCTAssertEqual(firstLine(of: "matrix[i][j]\n").shown, "matrix[i][j]")
+        XCTAssertEqual(firstLine(of: "[j]\n\n> - [j]: j.md\n").shown, "j", "a definition in a list in a quote counts")
+    }
+
+    func testTaskBoxesStayTaskBoxesWhenTheirLetterHasADefinition() {
+        let engine = DualGrammarEngine("- [x] done\n- [ ] open\n1. [X] three\n\n[x]: x.md\n")
+        let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+        XCTAssertEqual(plan.taskCheckboxes.map(\.isChecked), [true, false, true])
+        XCTAssertFalse(plan.semanticSpans.contains { $0.kind == .link })
     }
 
     func testNonConcealedConstructsAndEscapesArePreserved() throws {
