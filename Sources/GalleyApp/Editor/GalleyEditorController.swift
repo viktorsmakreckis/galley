@@ -2597,6 +2597,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     ) {
         MainActor.assumeIsolated {
             textView.galleyTextLayoutManager.hasChanged = true
+            if editedMask.contains(.editedCharacters) {
+                textView.galleyTextLayoutManager.lastEdit = editedRange.location
+            }
             handleDidProcessEditing(
                 editedMask: editedMask,
                 editedRange: editedRange

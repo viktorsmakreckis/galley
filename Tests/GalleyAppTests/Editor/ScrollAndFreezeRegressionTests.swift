@@ -640,6 +640,26 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         assertLooksLikeTheShortOne("after a click")
     }
 
+    /// The first key after a scroll brings the page back to the caret. It laid out all lines of the document on the way.
+    func testAKeyFarFromThePageLaysOutOnlyTheTextNearTheCaret() throws {
+        let document = try documentOfManyBlocks(lines: 4_000)
+        defer { try? FileManager.default.removeItem(at: document.file) }
+        for (pier, part) in [("Pier 60", 0.7), ("Pier 140", 0.3), ("Pier 120", 0.4)] as [(String, CGFloat)] {
+            let reader = try Reader(document.file, mode: .technicalIDE)
+            let counter = LayoutCounter(reader)
+            defer { withExtendedLifetime(counter) { reader.close() } }
+            // The line below the heading. A letter in a code fence would change all the text after it.
+            let caret = try XCTUnwrap(document.lines.firstIndex(of: "## \(pier)")) + 2
+            let start = document.lines.prefix(caret).reduce(0) { $0 + $1.utf16.count + 1 }
+            reader.editor.setSelection(NSRange(location: start, length: 0))
+            reader.jump(to: part)
+            let scrolled = counter.count
+            reader.type("a")
+            XCTAssertLessThan(counter.count - scrolled, 1_000, "lines, for \(pier)")
+            XCTAssertTrue(reader.lines.contains { $0.number == caret + 1 }, "page \(reader.lines.first?.number ?? 0)")
+        }
+    }
+
     // MARK: - Replace All
 
     func testReplaceAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {

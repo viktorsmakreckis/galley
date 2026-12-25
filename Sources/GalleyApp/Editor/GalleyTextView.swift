@@ -769,6 +769,7 @@ public final class GalleyTextView: NSTextView {
             rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
+        galleyTextLayoutManager.lastEdit = nil
         onDidLayOut?()
     }
 
@@ -1506,6 +1507,8 @@ public final class GalleyTextLayoutManager: NSTextLayoutManager {
     /// Laying out everything for each step of a drag would be slow.
     var isInLiveResize = false
     private var lastPage: (any NSTextLocation)?
+    /// Where the text changed after the last layout pass. AppKit goes there from a page far away.
+    var lastEdit: Int?
 
     public override func ensureLayout(for bounds: CGRect) {
         let length = offset(from: documentRange.location, to: documentRange.endLocation)
@@ -1554,16 +1557,21 @@ public final class GalleyTextLayoutManager: NSTextLayoutManager {
         return hasGaps
     }
 
-    /// Goes up or down from the last page, which also lays out what was just edited there. A line further off is not
-    /// worth the walk.
+    /// Goes up or down from the last edit or the last page, which also lays out what was just edited there. A line further
+    /// off is not worth the walk.
     private func laidOutLine(at y: CGFloat) -> (any NSTextLocation)? {
-        guard let lastPage, lastPage.compare(documentRange.endLocation) == .orderedAscending else {
+        lastEdit.flatMap { location(documentRange.location, offsetBy: $0) }.flatMap { laidOutLine(at: y, near: $0) }
+            ?? lastPage.flatMap { laidOutLine(at: y, near: $0) }
+    }
+
+    private func laidOutLine(at y: CGFloat, near place: any NSTextLocation) -> (any NSTextLocation)? {
+        guard place.compare(documentRange.endLocation) == .orderedAscending else {
             return nil
         }
         var line: (any NSTextLocation)?
         for options: NSTextLayoutFragment.EnumerationOptions in [[.ensuresLayout], [.ensuresLayout, .reverse]] where line == nil {
             var linesLeft = 200
-            enumerateTextLayoutFragments(from: lastPage, options: options) { fragment in
+            enumerateTextLayoutFragments(from: place, options: options) { fragment in
                 let frame = fragment.layoutFragmentFrame
                 if frame.minY <= y, y < frame.maxY {
                     line = fragment.rangeInElement.location
