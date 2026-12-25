@@ -1,5 +1,69 @@
 # Changelog
 
+## [1.2.2](https://github.com/viktorsmakreckis/galley/compare/v1.2.1...v1.2.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **copy:** leave the whole comment out of a rich copy, and keep the text behind an open &lt;? ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **editing:** take back a Shift+Down that reached the end of the text with one Shift+Up ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **editor:** keep code fences and frontmatter lines readable in a dark selection ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **editor:** keep the end of a long document in place when Replace opens ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **editor:** keep the page in place when the last heading turns into text ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **editor:** show no empty space above the first line after a fast scroll up ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **editor:** show the text at the end of a document after a long scroll ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **editor:** show what Undo brings back during a jump to a heading ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **editor:** space the lines of a wrapped heading evenly around inline code ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **editor:** stop Cmd+Down at the end of the text, not in the room below it ([e0845c4](https://github.com/viktorsmakreckis/galley/commit/e0845c4181e88afc7e364f5d651f0d751f1a025d))
+* **encoding:** keep damaged bytes out of other files with Ctrl+K and Ctrl+Y ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **encoding:** open a file as UTF-8 when it has as many accented letters as damaged bytes ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **files:** ask about a file that grew very large during the question about unsaved edits ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **files:** ask before a file that passes 5 MB while it is read ([#99](https://github.com/viktorsmakreckis/galley/issues/99)) ([4a77988](https://github.com/viktorsmakreckis/galley/commit/4a77988b9cd123ff058da0a25e3f13ec57ba889b))
+* **files:** follow a file that is moved twice in a row ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **files:** follow a file that is renamed in its folder on an ExFAT or FAT disk ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **files:** list a file in the sidebar after Save As through a linked folder ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **files:** name the real size of a file that grows very large while it is read ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **files:** no longer blame another app for a very large file saved in another workspace ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **files:** notice when a link on the way to the open file leads elsewhere ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **files:** show changes to the open file while a large folder is still being read ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **files:** show the real path of a link that is opened on its own ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **links:** ask before a link whose text hides another address behind blank or lookalike characters ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **links:** open a link with the text HTTP:404 without a question ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **links:** take the address of a link away when the page under the pointer is replaced ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **lists:** keep a numbered item below an item when Return ends the list above it ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+* **lists:** keep an empty item an item when Return removes the one below it ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+* **lists:** keep counting where a list left off when an item moves or goes away ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+* **lists:** leave code in an item alone when Return is pressed twice ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+* **lists:** move a wrapped line down with its indentation ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+* **paste:** keep the text behind the caret from turning into code ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **recovery:** don't show old text as unsaved when Galley ends right after a save ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **recovery:** keep the text of a file that is still being written when its document goes on elsewhere ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **saving:** ask about a link that leads out of the folder only once while Galley runs ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **saving:** don't drop a Cmd+S when the Save As before it fails ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **saving:** remove the temporary file that a crash during a save left in an open folder ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **saving:** save the text of the moment Cmd+S was pressed when the save has to wait ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **saving:** say at once that a file changed while the question about UTF-8 was open ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **saving:** say in plain words when a link takes the place of a file during a save ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **session:** keep a list of open Workspaces that can't be read instead of replacing it ([9fbe995](https://github.com/viktorsmakreckis/galley/commit/9fbe9959caf8ac7e02ae9e3427a6cfd2a963dffe))
+* **tables:** delete the backslash together with the | that it belongs to ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **tables:** keep a table whole while you type a row at the end of a document ([7a81ca7](https://github.com/viktorsmakreckis/galley/commit/7a81ca77c1dce0a9e294ee9510f7505bca8f8208))
+* **tables:** show tables with a row of dashes or one open column as GitHub does ([69646e8](https://github.com/viktorsmakreckis/galley/commit/69646e8fce381d3a2c6dd1eb0d7604143441eb0f))
+* **undo:** give the lines above a long deletion their look back ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **undo:** keep suggestions nobody took out of the text and out of Undo and Redo ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **undo:** select the text again after Undo of a Return that replaced it ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **undo:** take back a Ctrl+Y on its own, without the words typed around it ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+* **workspace:** go to a Workspace with text before one whose file is missing on Cmd+W ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **workspace:** open the first readable file of a folder that starts with many programs ([d1d3433](https://github.com/viktorsmakreckis/galley/commit/d1d34331a02bb2d3a01be058615752ca3d3c5f88))
+* **workspace:** watch a folder again when it is opened after macOS refused to ([829b952](https://github.com/viktorsmakreckis/galley/commit/829b9526194e66e0905e98d6c4cde9dc33083345))
+* **writer:** show the beginning of a long code fence line in the margin ([d71ac7e](https://github.com/viktorsmakreckis/galley/commit/d71ac7e92da02b09d797ae0df615f19d01763ece))
+
+
+### Performance Improvements
+
+* **editor:** select all of a long document without a wait ([c8d570f](https://github.com/viktorsmakreckis/galley/commit/c8d570f46fa6e243dbb0db7ef5c988b1ace902b3))
+* **editor:** type at once after scrolling far away from the caret ([c8d570f](https://github.com/viktorsmakreckis/galley/commit/c8d570f46fa6e243dbb0db7ef5c988b1ace902b3))
+* **lists:** make Tab and Return faster at the top of a very long numbered list ([beb39cc](https://github.com/viktorsmakreckis/galley/commit/beb39cc2e5cb30db2886252bb01f3cf6693db541))
+
 ## [1.2.1](https://github.com/viktorsmakreckis/galley/compare/v1.2.0...v1.2.1) (2026-12-25)
 
 
