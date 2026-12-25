@@ -202,7 +202,11 @@ struct MarkdownLinePrefix {
         if let number {
             marker = Self.orderedDigits(number, replacing: marker.dropLast()) + marker.suffix(1)
         }
-        return continuation(through: containers.count - 1) + units[item.indent] + marker + units[item.padding]
+        var line = continuation(through: containers.count - 1)
+        line += units[item.indent]
+        line += marker
+        line += units[item.padding]
+        return line
     }
 
     /// Digits for `number`, zero-padded like `original`. Past the nine digits CommonMark allows, `original` stays.
