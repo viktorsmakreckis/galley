@@ -1073,7 +1073,8 @@ private struct ReturnedOutline {
     }
 
     private func problemsWithListEnded(at line: Int, added: Int, after end: MarkedText) throws -> [String] {
-        guard (0...1).contains(added), line == item.line + added else {
+        // A blank line above the caret, below it, or both.
+        guard (item.line...item.line + 1).contains(line), (line...line + 1).contains(item.line + added) else {
             return ["\(added) new lines, caret on line \(line)"]
         }
         let typed = try withoutItem(typing: Self.word, linesAdded: added, after: end).outline()
@@ -1082,12 +1083,13 @@ private struct ReturnedOutline {
         if let place = typed.places[Self.word], place.path != parent {
             problems.append("new text is in \(place.path), not in \(parent)")
         }
+        problems += typed.differences(from: placesWithoutItem)
         let left = try withoutItem(typing: "", linesAdded: added, after: end)
         let after = try left.outline()
         // Indented text below a list can belong to the item above, whose marker is narrower, until something is typed here.
         let expected = placesWithoutItem.filter { $0.value.path != parent || typed.places[$0.key] != $0.value }
         return problems + left.endingProblems + after.differences(from: expected)
-            + before.lineProblems(in: after.replacingLines(item.line..<line + 1, withLine: item.line, of: before), nextTo: item.name)
+            + before.lineProblems(in: after.replacingLines(item.line..<item.line + added + 1, withLine: item.line, of: before), nextTo: item.name)
     }
 
     private func problemsWithItemRemoved(at line: Int, added: Int, after end: MarkedText) throws -> [String] {

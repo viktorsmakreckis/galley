@@ -270,7 +270,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 **Return**
 
 - **At the end of an item that has children,** Return makes a new first child. Today the children move to the new empty item. In a numbered list, the later items count on, up to the first gap in the numbers.
-- **On an empty item without children,** an item at the top level ends the list with a blank line, as today. A nested item moves out one level, as with `Shift+Tab`. If a nested item has siblings below it, Return removes the empty line instead, and the caret goes to the end of the line above. Moving out would make those siblings its children.
+- **On an empty item without children,** an item at the top level ends the list with a blank line, as today. If an item with another number than 1 follows right below, a blank line goes above that one too, because Markdown would read it as more of the text typed there. A nested item moves out one level, as with `Shift+Tab`. If a nested item has siblings below it, Return removes the empty line instead, and the caret goes to the end of the line above. Moving out would make those siblings its children.
 - **Right before closing marks (#49),** the line break goes after them. `- **one¦**` becomes `- **one**` / `- ¦`. The new line starts without the style. The same goes for italic, strikethrough and inline code.
 - **In code,** the new line starts with the spaces and tabs of the current one. In a list item this keeps the code block inside the item. Today the block can end there, and the rest of the document turns into code.
 

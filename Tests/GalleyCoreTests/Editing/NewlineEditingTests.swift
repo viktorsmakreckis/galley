@@ -83,10 +83,19 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n1. ¦\n  1.    b\n        - c\n          d", "- a\n\n¦\n 1.    b\n       - c\n         d")
         assertEnter("> - a\n> 1. ¦\n>   1. b", "> - a\n>\n> ¦\n>  1. b")
         assertEnter("- a\n\n1. ¦\n  1. b", "- a\n\n¦\n 1. b")
-        assertEnter("9. a\n10. ¦\n   11. b", "9. a\n\n¦\n  11. b")
+        assertEnter("9. a\n10. ¦\n   11. b", "9. a\n\n¦\n\n  11. b")
         // Nothing holds the item below, so it stays where it is.
         assertEnter("1. ¦\n  1. b", "¦\n  1. b")
-        assertEnter("1. a\n2. ¦\n3. b", "1. a\n\n¦\n3. b")
+        assertEnter("1. a\n2. ¦\n1. b", "1. a\n\n¦\n1. b")
+    }
+
+    /// Right below text, `3. b` would be more of that text.
+    func testTextTypedAboveANumberLeavesTheItemAnItem() {
+        assertEnter("1. a\n2. ¦\n3. b", "1. a\n\n¦\n\n3. b")
+        assertEnter("1. - ¦\n2. b", "¦\n\n2. b")
+        assertEnter("> 1. a\r\n> 2. ¦\r\n> 3. b", "> 1. a\r\n>\r\n> ¦\r\n>\r\n> 3. b")
+        assertEnter("1. a\n2. ¦\n\n3. b", "1. a\n\n¦\n\n3. b")
+        assertEnter("1. a\n2. ¦\n> 3. b", "1. a\n\n¦\n> 3. b")
     }
 
     /// The same for an item that goes away inside another one.

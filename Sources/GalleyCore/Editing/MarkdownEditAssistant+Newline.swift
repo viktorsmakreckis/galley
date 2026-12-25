@@ -43,16 +43,21 @@ extension MarkdownEditAssistant {
             if let item, let plan = leaveEmptyItem(item, prefix: prefix, newline: newline, caret: caret) {
                 return plan
             }
-            let indent = prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound]
+            let indent = Array(prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound])
             let outer = indent.allSatisfy(\.isBlank) ? [] : indent
-            var end = TextSplice(line.start + outer.count..<line.end, [])
-            if endsBlockAbove(line, prefix: prefix) {
-                let blankLineEnd = outer.lastIndex { !$0.isBlank }.map { $0 + 1 } ?? 0
-                end = TextSplice(line.start + blankLineEnd..<line.end, newline + outer)
-            }
-            // An item below could end up in the one above.
+            let blankLine = outer.dropLast(outer.suffix(while: \.isBlank).count)
+            let above = endsBlockAbove(line, prefix: prefix) ? blankLine + newline : []
             let first = item == nil ? nil : MarkdownListItem(line: line, prefix: prefix)
-            return plan(end, followedBy: first.map { splices(of: .end, from: $0) } ?? [])
+            // Right below the text that is typed here, another number than 1 would be more of that text.
+            let next = first == nil ? nil : source.line(after: line).flatMap { listItem(on: $0) }
+            let isAboveNumber = next.map { $0.isTextBelowText && $0.quoteDepth == first?.quoteDepth } ?? false
+            let below = isAboveNumber ? newline + blankLine : []
+            return plan(
+                TextSplice(line.start..<line.end, above + outer + below),
+                // An item below could end up in the one above.
+                followedBy: first.map { splices(of: .end, from: $0) } ?? [],
+                caret: above.count + outer.count
+            )
         }
         guard caret >= prefix.contentStart else {
             return selection.isEmpty
