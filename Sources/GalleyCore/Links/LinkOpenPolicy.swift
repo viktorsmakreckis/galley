@@ -21,12 +21,10 @@ public enum LinkOpenPolicy {
         guard !LinkAddress.hasOverlongUnclearHost(url) else {
             return .refuse
         }
-        let named = hostNamed(by: displayText)
-        let falseHost = named == host(of: url) ? nil : named
-        // “https:// sign in” looks like an address, “HTTP: a guide” does not.
-        let isClearText = named != nil
-            || visible(displayText).range(of: "^https?:\\s*[/\\\\]", options: [.regularExpression, .caseInsensitive]) == nil
-        if falseHost == nil, isClearText, opensWithoutQuestion(url) {
+        // The text as it looks, and as it is written. Neither may name another place.
+        let readings = [withoutLookalikes(displayText), displayText]
+        let falseHost = readings.lazy.compactMap(hostNamed).first { $0 != host(of: url) }
+        if falseHost == nil, readings.allSatisfy(isClear), opensWithoutQuestion(url) {
             return .open
         }
         return .ask(LinkOpenQuestion(
@@ -44,6 +42,12 @@ public enum LinkOpenPolicy {
         default:
             return false
         }
+    }
+
+    /// “https:// sign in” looks like an address and names no host. “HTTP: a guide” does not look like one.
+    private static func isClear(_ text: String) -> Bool {
+        hostNamed(by: text) != nil
+            || visible(text).range(of: "^https?:\\s*[/\\\\]", options: [.regularExpression, .caseInsensitive]) == nil
     }
 
     /// The host when `text` is a web address: it starts with `http:`, `https:`, `www.` or a host name, or has `http://` or
@@ -67,6 +71,18 @@ public enum LinkOpenPolicy {
         }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{3002}", with: ".")
+    }
+
+    /// `ｈｔｔｐｓ：／／apple．com` and `apple․com∕login` look like an address too, and nobody sees a hair space.
+    private static func withoutLookalikes(_ text: String) -> String {
+        let lookalikes: [Unicode.Scalar: Unicode.Scalar] = [
+            "\u{A4F8}": ".",
+            "\u{2044}": "/", "\u{2215}": "/", "\u{2571}": "/", "\u{27CB}": "/", "\u{29F8}": "/",
+            "\u{02D0}": ":", "\u{2236}": ":", "\u{A789}": ":"
+        ]
+        let blanks: Set<Unicode.Scalar> = ["\u{2009}", "\u{200A}", "\u{202F}", "\u{2800}"]
+        let shown = text.unicodeScalars.filter { !blanks.contains($0) }.map { lookalikes[$0] ?? $0 }
+        return String(String.UnicodeScalarView(shown)).precomposedStringWithCompatibilityMapping
     }
 
     private static func webScheme(atStartOf text: String) -> Range<String.Index>? {
