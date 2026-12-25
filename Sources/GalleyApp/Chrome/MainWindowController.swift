@@ -898,7 +898,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             guard let self, session === self.activeWorkspace else {
                 return
             }
-            try self.workspaceCoordinator.loadFile(fileURL, into: session, stack: stack)
+            try self.workspaceCoordinator.openFile(fileURL, in: session, stack: stack)
             self.applyLoadedFileStateFromSession(session)
             self.panelCoordinator.recordFileVisit(
                 relativePath: relativePath,
@@ -908,7 +908,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
         }
 
-        if isDocumentDirty, activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
+        if activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
+            focusEditor()
             onOpened()
             return
         }

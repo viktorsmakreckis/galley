@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum SessionDiagnosticReason: Sendable, Equatable, Hashable {
     case ioFailure(message: String)
@@ -189,29 +190,33 @@ public struct SessionStore: Sendable {
             throw SessionStoreError.encodingFailed(message: error.localizedDescription)
         }
 
-        let tempFileName = ".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)"
-        let tempPath = parentURL.appendingPathComponent(tempFileName, isDirectory: false).path
         let targetPath = fileURL.path
-
+        var tempPath = ""
         var fd: Int32 = -1
         while true {
+            // A new name each time: whoever removed the last file may be about to remove its name once more.
+            let tempFileName = ".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)"
+            tempPath = parentURL.appendingPathComponent(tempFileName, isDirectory: false).path
             fd = Darwin.open(tempPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-            if fd >= 0 {
+            if fd < 0 {
+                let err = errno
+                if err == EINTR {
+                    continue
+                }
+                throw SessionStoreError.temporaryFileCreationFailed(path: tempPath, errno: err)
+            }
+            // Tells `cleanStaleTemporaryFiles` that this file is in use. After a crash the lock is gone.
+            while flock(fd, LOCK_EX) != 0, errno == EINTR {}
+            // Another Galley may have found the new file before it was locked, and removed it.
+            if Darwin.access(tempPath, F_OK) == 0 || errno != ENOENT {
                 break
             }
-            let err = errno
-            if err == EINTR {
-                continue
-            }
-            throw SessionStoreError.temporaryFileCreationFailed(path: tempPath, errno: err)
+            _ = Darwin.close(fd)
         }
 
-        var isOpen = true
         var didRename = false
         defer {
-            if isOpen {
-                _ = Darwin.close(fd)
-            }
+            _ = Darwin.close(fd)
             if !didRename {
                 _ = Darwin.unlink(tempPath)
             }
@@ -251,14 +256,6 @@ public struct SessionStore: Sendable {
             throw SessionStoreError.fsyncFailed(path: tempPath, errno: err)
         }
 
-        isOpen = false
-        if Darwin.close(fd) != 0 {
-            let err = errno
-            if err != EINTR {
-                throw SessionStoreError.writeFailed(path: tempPath, errno: err)
-            }
-        }
-
         if Darwin.rename(tempPath, targetPath) != 0 {
             let err = errno
             throw SessionStoreError.renameFailed(
@@ -272,6 +269,7 @@ public struct SessionStore: Sendable {
         _ = cleanStaleTemporaryFiles()
     }
 
+    /// Removes what a crash during a write left behind. Another Galley can write at the same time, and its file stays.
     public func cleanStaleTemporaryFiles() -> Int {
         let fileName = fileURL.lastPathComponent
         guard !fileName.isEmpty, fileName != "/", fileName != ".", fileName != ".." else {
@@ -320,6 +318,14 @@ public struct SessionStore: Sendable {
         let dirFD = Darwin.dirfd(dir)
         var removedCount = 0
         for rawName in matchingNames {
+            let file = openat(dirFD, rawName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard file >= 0 else {
+                continue
+            }
+            defer { _ = Darwin.close(file) }
+            if flock(file, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK {
+                continue
+            }
             let result: Int32
             if dirFD >= 0 {
                 result = Darwin.unlinkat(dirFD, rawName, 0)
@@ -361,6 +367,44 @@ public struct SessionStore: Sendable {
             return context.debugDescription
         default:
             return error.localizedDescription
+        }
+    }
+}
+
+/// Writes the session without making the caller wait. Of the snapshots that wait for the disk, only the newest is written.
+public final class SessionWriter: Sendable {
+    public typealias Snapshot = @Sendable () -> SessionSnapshot
+
+    private let store: SessionStore
+    private let queue = DispatchQueue(label: "com.galley.session-writer", qos: .utility)
+    private let waiting = OSAllocatedUnfairLock<Snapshot?>(initialState: nil)
+
+    public init(store: SessionStore) {
+        self.store = store
+    }
+
+    /// `snapshot` runs on the queue of the writer. A write that fails is tried again with the next change.
+    public func save(_ snapshot: @escaping Snapshot) {
+        waiting.withLock { $0 = snapshot }
+        queue.async { [self] in
+            let newest = waiting.withLock { waiting in
+                defer { waiting = nil }
+                return waiting
+            }
+            if let newest {
+                try? store.save(newest())
+            }
+        }
+    }
+
+    /// Returns when `snapshot` is on the disk. No older one is written after it.
+    @discardableResult
+    public func saveAndWait(_ snapshot: Snapshot) throws -> SessionSnapshot {
+        waiting.withLock { $0 = nil }
+        return try queue.sync {
+            let snapshot = snapshot()
+            try store.save(snapshot)
+            return snapshot
         }
     }
 }

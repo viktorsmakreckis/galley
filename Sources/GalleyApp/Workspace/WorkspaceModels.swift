@@ -28,6 +28,16 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
         }
     }
 
+    /// The path as it was opened. `canonicalRootPath` follows links, and has to ask the disk for that.
+    var rootPath: String? {
+        switch self {
+        case .directory(let url), .standaloneFile(let url):
+            return url.path(percentEncoded: false)
+        case .scratch:
+            return nil
+        }
+    }
+
     public var isPersistable: Bool {
         switch self {
         case .directory, .standaloneFile:
@@ -58,12 +68,30 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
     }
 }
 
-/// What an unloaded editor needs to show the same page again.
-struct WorkspaceScrollSelectionState: Equatable {
-    let position: GalleyEditorController.ReadingPosition?
-    let selectionUTF16Range: NSRange
-    /// The session file knows the place only as this number.
-    let verticalScrollOffset: CGFloat
+extension GalleyEditorController {
+    /// The page and the selection in a form that outlives the text. `nil` for an empty document.
+    var place: DocumentPlace? {
+        readingPosition.map { position in
+            DocumentPlace(
+                top: position.character,
+                distanceFromTop: position.y,
+                selection: textView.selectedRange(),
+                in: textView.galleyTextStorage.string as NSString
+            )
+        }
+    }
+
+    /// Without a place, `change` decides what the page shows.
+    func goBack(to place: DocumentPlace?, _ change: () -> Void = {}) {
+        guard let place else {
+            return change()
+        }
+        let text = textView.galleyTextStorage.string as NSString
+        keepingText(at: ReadingPosition(character: place.top(in: text), y: place.distanceFromTop)) {
+            change()
+            setSelection(Self.clampedSafeUTF16Selection(place.selection(in: text), in: text))
+        }
+    }
 }
 
 public struct WorkspaceSwitchMetrics: Sendable, Equatable {
@@ -189,11 +217,4 @@ public struct ProcessResourceSnapshot: Sendable, Equatable {
 
 public struct PendingSessionRestoreState: Sendable, Equatable {
     public let persisted: PersistedWorkspace
-    /// `nil` after a relaunch. The session file knows only a scroll offset.
-    let position: GalleyEditorController.ReadingPosition?
-
-    init(persisted: PersistedWorkspace, position: GalleyEditorController.ReadingPosition? = nil) {
-        self.persisted = persisted
-        self.position = position
-    }
 }

@@ -514,29 +514,6 @@ final class ReadingPositionTests: XCTestCase {
             }
         }
     }
-
-    /// TextKit guesses the text above taller after each return, and a relaunch starts from the first guess.
-    func testTheSavedOffsetSurvivesAShortScrollAfterAReturn() throws {
-        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
-        let long = try write(Self.wrappedDocument(length: 260_000), as: "long.md")
-        try forEachPlace(of: [long], shares: [0.42, 0.71]) { reader, place in
-            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
-            let offset = reader.editor.verticalScrollOffset
-            for other in others {
-                try reader.controller.openStandaloneFile(at: other)
-            }
-            _ = try reader.controller.selectWorkspace(id: workspace.id)
-            reader.finishEvent()
-            XCTAssertGreaterThan(abs(reader.editor.verticalScrollOffset - offset), 100, "\(place): the guess did not change")
-            // The last one stays a little above, with the same line on top.
-            for (step, distance) in [(0, 0), (3, 0), (-3, 0), (-1, -1)] {
-                reader.turnWheel(by: step)
-                reader.turnWheel(by: distance - step)
-                let saved = reader.controller.workspaceCoordinator.verticalScrollOffset(of: workspace, in: reader.editor)
-                XCTAssertEqual(saved, offset + CGFloat(distance), accuracy: 1, "\(place), \(step) pt and to \(distance)")
-            }
-        }
-    }
 }
 
 /// Calls back each time the editor gets another width.
