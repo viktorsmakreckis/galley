@@ -4,7 +4,6 @@ import GalleyCore
 public enum LinkFollowError: LocalizedError, Equatable {
     case missingFile(path: String)
     case folder(path: String)
-    case notText(path: String)
     case noBaseFolder(path: String)
     case missingHeading(anchor: String, fileName: String)
     case cannotOpen(URL)
@@ -15,8 +14,6 @@ public enum LinkFollowError: LocalizedError, Equatable {
             return "“\(path)” doesn’t exist."
         case .folder(let path):
             return "“\(path)” is a folder."
-        case .notText(let path):
-            return "“\(path)” isn’t a text file."
         case .noBaseFolder(let path):
             return "Galley can’t find “\(path)” from an unsaved document."
         case .missingHeading(let anchor, let fileName):
@@ -30,7 +27,7 @@ public enum LinkFollowError: LocalizedError, Equatable {
         switch self {
         case .missingFile:
             return "Check the path in the link. It’s read from the folder of the file you’re editing."
-        case .folder, .notText:
+        case .folder:
             return "Galley follows links to text files."
         case .noBaseFolder:
             return "Save the document first. Links are read from its folder."
@@ -43,7 +40,7 @@ public enum LinkFollowError: LocalizedError, Equatable {
 }
 
 public enum LinkedFile {
-    /// The existing text file a link's path names.
+    /// The existing file a link's path names. Whether Galley can show it is found out when it opens.
     ///
     /// Relative paths start at the folder of `documentURL`. A leading `/` means the workspace root,
     /// as it does on GitHub, and falls back to an absolute path when nothing is there.
@@ -58,13 +55,8 @@ public enum LinkedFile {
             guard stat(url.path(percentEncoded: false), &info) == 0 else {
                 continue
             }
-            let type = info.st_mode & S_IFMT
-            guard type != S_IFDIR else {
+            guard info.st_mode & S_IFMT != S_IFDIR else {
                 throw LinkFollowError.folder(path: path)
-            }
-            // Opening a FIFO blocks until something writes to it.
-            guard type == S_IFREG, try looksLikeText(url) else {
-                throw LinkFollowError.notText(path: path)
             }
             return url
         }
@@ -84,15 +76,5 @@ public enum LinkedFile {
             places.append(baseFolder.appendingPathComponent(path))
         }
         return places.map { URL(fileURLWithPath: $0.standardizedFileURL.path(percentEncoded: false)) }
-    }
-
-    /// Git's test for binary content: a NUL byte near the start. UTF-16 text has them too, so a
-    /// byte order mark counts as text.
-    private static func looksLikeText(_ url: URL) throws -> Bool {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let head = try handle.read(upToCount: 8_000) ?? Data()
-        let hasUTF16Mark = head.starts(with: [0xFF, 0xFE]) || head.starts(with: [0xFE, 0xFF])
-        return hasUTF16Mark || !head.contains(0)
     }
 }

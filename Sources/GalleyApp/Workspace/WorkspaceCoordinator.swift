@@ -489,6 +489,7 @@ public final class WorkspaceCoordinator {
     public func openDirectoryWorkspace(
         at directoryURL: URL,
         initialFileURL: URL? = nil,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .technicalIDE,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
@@ -537,7 +538,7 @@ public final class WorkspaceCoordinator {
 
         do {
             if let initialFileURL {
-                try loadFile(initialFileURL, into: session, stack: stack)
+                try loadFile(initialFileURL, allowsLargeFile: allowsLargeFile, into: session, stack: stack)
             } else if let readme = StartupTarget.readReadme(in: canonicalRootURL) {
                 show(readme, in: session, stack: stack)
             } else {
@@ -581,6 +582,7 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func openStandaloneFileWorkspace(
         at fileURL: URL,
+        allowsLargeFile: Bool = false,
         chromeMode: EditorChromeMode? = .monospaceWriter,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
@@ -626,7 +628,7 @@ public final class WorkspaceCoordinator {
         )
 
         do {
-            try loadFile(standardizedURL, into: session, stack: stack)
+            try loadFile(standardizedURL, allowsLargeFile: allowsLargeFile, into: session, stack: stack)
         } catch {
             warmCache.shellPool.recycle(
                 editorController: stack.editorController,
@@ -890,14 +892,18 @@ public final class WorkspaceCoordinator {
     }
 
     /// Looks for a missing Workspace once more, away from the main thread, because its disk may take long to answer.
-    func tryAgain(_ session: WorkspaceSession) {
-        guard let pending = session.pendingRestoreState, pending.missing != nil, !session.isBeingRead else {
+    func tryAgain(_ session: WorkspaceSession, allowsLargeFile: Bool = false) {
+        // The answer that is on its way doesn't have the permission.
+        guard let pending = session.pendingRestoreState, pending.missing != nil, !session.isBeingRead || allowsLargeFile else {
             return
         }
         session.isBeingRead = true
         let kind = session.kind
-        let readContents = readContents
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        var readContents = readContents
+        if allowsLargeFile {
+            readContents = { WorkspaceContents.read($0, as: $1, allowsLargeFile: true) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, readContents] in
             let contents = readContents(pending.persisted, kind)
             DispatchQueue.main.async { [weak self] in
                 session.isBeingRead = false
@@ -1458,9 +1464,14 @@ public final class WorkspaceCoordinator {
     }
 
     /// Goes back to where the reader was when `fileURL` was last open in this workspace.
-    func openFile(_ fileURL: URL, in session: WorkspaceSession, stack: WarmWorkspaceStack) throws {
+    func openFile(
+        _ fileURL: URL,
+        allowsLargeFile: Bool = false,
+        in session: WorkspaceSession,
+        stack: WarmWorkspaceStack
+    ) throws {
         session.rememberPlace()
-        try loadFile(fileURL, into: session, stack: stack)
+        try loadFile(fileURL, allowsLargeFile: allowsLargeFile, into: session, stack: stack)
         stack.editorController.goBack(to: session.placesByFile[CanonicalFilePath(url: fileURL)])
         updateCursorMetadata(for: session, stack: stack)
         sessionDidChange()
@@ -1469,11 +1480,12 @@ public final class WorkspaceCoordinator {
     /// Opens a file of a folder that has another file missing.
     func openFile(
         _ fileURL: URL,
+        allowsLargeFile: Bool = false,
         inPlaceOfMissingFileIn session: WorkspaceSession,
         stageFrame: NSRect,
         mountAndLayout: WorkspaceMount
     ) throws {
-        let file = try GalleyEditorController.read(fileURL)
+        let file = try GalleyEditorController.read(fileURL, allowsLargeFile: allowsLargeFile)
         if let missingFile = session.pendingRestoreState?.persisted.activeFile {
             session.placesByFile[CanonicalFilePath(path: missingFile.path)] = missingFile.place
         }
@@ -1487,10 +1499,11 @@ public final class WorkspaceCoordinator {
 
     internal func loadFile(
         _ fileURL: URL,
+        allowsLargeFile: Bool = false,
         into session: WorkspaceSession,
         stack: WarmWorkspaceStack
     ) throws {
-        show(try GalleyEditorController.read(fileURL), in: session, stack: stack)
+        show(try GalleyEditorController.read(fileURL, allowsLargeFile: allowsLargeFile), in: session, stack: stack)
     }
 
     /// A folder can be open without a file.

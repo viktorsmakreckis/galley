@@ -138,7 +138,7 @@ extension WorkspaceCoordinator {
         } else if isUpToDate, isNowhere {
             session.editorInMemory?.fileWentMissing()
         }
-        if case .workspace(let item) = contents.missing {
+        if case .workspace(let item) = contents.missing, !item.isTooLarge, item.reason != .notText {
             let folder = session.workspaceRootURL ?? session.activeFileURL?.deletingLastPathComponent()
             guard isNowhere, folder.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else {
                 session.folderIsMissing(item)

@@ -106,9 +106,9 @@ public final class CoordinatedDocumentIO: Sendable {
         stateLock.withLock { $0.mainThreadIOBlocks }
     }
 
-    public func load(url: URL, track: Bool = true) async throws -> DocumentSnapshot {
+    public func load(url: URL, track: Bool = true, allowsLargeFile: Bool = false) async throws -> DocumentSnapshot {
         try await runOnIOQueue(for: url) {
-            try self.loadSync(url: url, track: track)
+            try self.loadSync(url: url, track: track, allowsLargeFile: allowsLargeFile)
         }
     }
 
@@ -462,8 +462,8 @@ public final class CoordinatedDocumentIO: Sendable {
         dispatchPrecondition(condition: .notOnQueue(.main))
     }
 
-    private func loadSync(url: URL, track: Bool) throws -> DocumentSnapshot {
-        let read = try coordinatedReadSync(url: url)
+    private func loadSync(url: URL, track: Bool, allowsLargeFile: Bool) throws -> DocumentSnapshot {
+        let read = try coordinatedReadSync(url: url, allowsLargeFile: allowsLargeFile)
         let snapshot = read.snapshot
         if track {
             stateLock.withLock { state in
@@ -596,7 +596,11 @@ public final class CoordinatedDocumentIO: Sendable {
                 if case AtomicFileWriterError.leftDamaged = error {
                     // What is there now is no version of anybody. Known here, it doesn't show as a change of another app,
                     // and the next save may replace it.
-                    let left = try? Self.readSingleFD(url: url, readPath: fileURL.path(percentEncoded: false))
+                    let left = try? Self.readSingleFD(
+                        url: url,
+                        readPath: fileURL.path(percentEncoded: false),
+                        allowsLargeFile: true
+                    )
                     self.stateLock.withLock { state in
                         state.buffers[canonicalPath]?.contents = nil
                         state.buffers[canonicalPath]?.state = .dirty(
@@ -648,7 +652,7 @@ public final class CoordinatedDocumentIO: Sendable {
         ).map { .settled(url: $0.url, outcome: $0.outcome, state: $0.state) }
     }
 
-    private func coordinatedReadSync(url: URL) throws -> FileRead {
+    private func coordinatedReadSync(url: URL, allowsLargeFile: Bool = false) throws -> FileRead {
         assertNotOnMainThread()
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
@@ -677,7 +681,7 @@ public final class CoordinatedDocumentIO: Sendable {
                 return
             }
             readOutcome = Result {
-                try Self.readSingleFD(url: url, readPath: readPath)
+                try Self.readSingleFD(url: url, readPath: readPath, allowsLargeFile: allowsLargeFile)
             }
         }
 
@@ -693,7 +697,7 @@ public final class CoordinatedDocumentIO: Sendable {
         return try readOutcome.get()
     }
 
-    private static func readSingleFD(url: URL, readPath: String) throws -> FileRead {
+    private static func readSingleFD(url: URL, readPath: String, allowsLargeFile: Bool) throws -> FileRead {
         // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
         let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if fd < 0 {
@@ -714,6 +718,7 @@ public final class CoordinatedDocumentIO: Sendable {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw CoordinatedDocumentIOError.notRegularFile(path: readPath)
         }
+        try TextFileCheck.check(fd, path: readPath, byteCount: Int64(st.st_size), allowsLargeFile: allowsLargeFile)
 
         var bytes: [UInt8] = []
         if st.st_size > 0 && st.st_size <= 256 * 1024 * 1024 {

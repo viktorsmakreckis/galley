@@ -602,7 +602,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             guard case .atomicWriteError(.targetChanged) = error, isOwnFile, isStillOpen() else {
                 throw error
             }
-            let newerVersion = try await documentIO.load(url: fileURL)
+            // Unsaved text only gets the bar that asks which version to keep. Anything else would put the file on the page.
+            let newerVersion = try await documentIO.load(url: fileURL, allowsLargeFile: isDirty == true)
             // Save As is about the text on screen, so no version of the old file takes its place.
             guard isStillOpen(), nextFile == nil || nextFile == CanonicalFilePath(url: fileURL) else {
                 throw error
@@ -1050,7 +1051,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Text that is typed while the disk takes its time stays. The banner then asks again, about the version just read.
     @discardableResult
-    public func reloadFromDisk() async throws -> DocumentSnapshot {
+    public func reloadFromDisk(allowsLargeFile: Bool = false) async throws -> DocumentSnapshot {
         guard let fileURL = currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
@@ -1061,7 +1062,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
 
-        let snapshot = try await documentIO.load(url: fileURL, track: false)
+        let snapshot = try await documentIO.load(url: fileURL, track: false, allowsLargeFile: allowsLargeFile)
         guard documentLoadGeneration == capturedLoadGeneration,
               reloadRequest == capturedRequest,
               isCurrentFile(fileURL),
@@ -1609,7 +1610,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return NSRange(location: start, length: end - start)
     }
 
-    nonisolated static func read(_ url: URL) throws -> DocumentSnapshot {
+    nonisolated static func read(_ url: URL, allowsLargeFile: Bool = false) throws -> DocumentSnapshot {
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }
@@ -1634,6 +1635,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw CoordinatedDocumentIOError.notRegularFile(path: readPath)
         }
+        try TextFileCheck.check(fd, path: readPath, byteCount: Int64(st.st_size), allowsLargeFile: allowsLargeFile)
 
         var bytes: [UInt8] = []
         if st.st_size > 0 && st.st_size <= 256 * 1024 * 1024 {

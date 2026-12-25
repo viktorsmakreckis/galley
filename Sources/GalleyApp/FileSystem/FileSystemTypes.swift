@@ -181,6 +181,8 @@ public enum CoordinatedDocumentIOError: Error, Sendable, Equatable {
     case coordinationFailed(path: String, message: String)
     case fileNotFound(path: String)
     case notRegularFile(path: String)
+    case binaryFile(path: String)
+    case largeNonMarkdownFile(path: String, byteCount: Int64)
     case posixError(operation: String, code: Int32, path: String)
     case codecError(FileCodecError)
     case atomicWriteError(AtomicFileWriterError)

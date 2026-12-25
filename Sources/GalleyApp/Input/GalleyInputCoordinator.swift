@@ -562,7 +562,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSMenuDel
             do {
                 _ = try await editor.reloadFromDisk()
             } catch {
-                controller?.onError?(error)
+                controller?.reloadFailed(error, in: editor)
             }
         }
     }

@@ -56,7 +56,8 @@ public enum ExternalLinkPrompt {
     }
 }
 
-private final class EscapeKey: NSView {
+/// Lets Escape press a button that has another key already.
+final class EscapeKey: NSView {
     private weak var button: NSButton?
 
     init(pressing button: NSButton) {
