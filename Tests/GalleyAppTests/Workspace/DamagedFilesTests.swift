@@ -412,6 +412,34 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
+    /// Cmd+S asks about the old file, and the document moves to the new one before the answer.
+    func testAnAnswerForTheFileThatSaveAsLeftWritesNothing() async throws {
+        let desk = try await open(windowsFile)
+        var answers: [(Bool) -> Void] = []
+        desk.controller.askToConvert = { _, _, completion in answers.append(completion) }
+        let oldDisk = try await startSlowSave(desk, of: "notes/a.md")
+        desk.type("😀")
+        desk.press("s")
+        let newDisk = makeSlow(desk.url("notes/new.md"))
+        saveCopy(desk, to: "notes/new.md")
+        try await waitUntil { answers.count == 1 }
+        answers[0](true)
+        try await waitUntil { newDisk.isHoldingASave }
+        desk.type("later ")
+        oldDisk.letGo()
+        try await waitUntil { answers.count == 2 }
+        newDisk.letGo()
+        try await waitUntil { desk.openFiles == ["new.md"] }
+        answers[1](true)
+        try await waitForSaves(desk)
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(desk.text, "later 😀" + windowsText)
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertEqual(try onDisk(desk), windowsFile)
+        XCTAssertEqual(try onDisk(desk, "notes/new.md"), convertedFile)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
     func testSaveAsConvertsOnlyTheNewFile() async throws {
         let desk = try await open(windowsFile)
         desk.type("😀")

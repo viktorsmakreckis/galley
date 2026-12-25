@@ -94,10 +94,18 @@ extension MainWindowController {
             onError?(error)
             return
         }
+        // After Save As the document has another file, and that one stays as it is.
+        let fileURL = URL(fileURLWithPath: path, isDirectory: false)
+        guard editor.isCurrentFile(fileURL) else {
+            return
+        }
         askAboutLargeFile(at: path, byteCount: byteCount) { [weak self, weak editor] in
             Task { @MainActor in
+                guard let editor, editor.isCurrentFile(fileURL) else {
+                    return
+                }
                 do {
-                    _ = try await editor?.reloadFromDisk(allowsLargeFile: true)
+                    _ = try await editor.reloadFromDisk(allowsLargeFile: true)
                 } catch {
                     self?.onError?(error)
                 }
