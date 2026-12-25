@@ -21,6 +21,7 @@ public final class FindController: FindBarViewDelegate {
         case step(FindDirection)
         case select(atOrAfter: Int)
         case replace
+        case replaceInText
         case replaceAll
         case report(replaced: Int)
     }
@@ -32,6 +33,10 @@ public final class FindController: FindBarViewDelegate {
     private let scrollView: GalleyEditorScrollView
     private var results = Results.outdated
     private var searchedRevision: UInt64 = 0
+    /// Belongs to the text as it is now. An edit drops it, another query does not.
+    private var classifier: HiddenMatchClassifier?
+    private var classifierTask: Task<Void, Never>?
+    private var hiddenCount = 0
     private var followUp = FollowUp.none
     private var searchTask: Task<Void, Never>?
     /// Searches again after an edit, or says that a search is taking long.
@@ -58,7 +63,8 @@ public final class FindController: FindBarViewDelegate {
     var isUpToDate: Bool {
         switch results {
         case .outdated, .searching: false
-        case .found, .failed: true
+        case .found(let matches): matches.isEmpty || classifier != nil
+        case .failed: true
         }
     }
 
@@ -193,6 +199,10 @@ public final class FindController: FindBarViewDelegate {
     private func invalidateResults() {
         cancelSearch()
         results = .outdated
+        classifierTask?.cancel()
+        classifierTask = nil
+        classifier = nil
+        scrollView.documentFindBar?.question = nil
     }
 
     private func cancelSearch() {
@@ -225,6 +235,7 @@ public final class FindController: FindBarViewDelegate {
 
     private func search(then action: FollowUp) {
         cancelSearch()
+        bar.question = nil
         followUp = action
         searchedRevision = editor.editRevision
         let query = bar.query
@@ -265,10 +276,48 @@ public final class FindController: FindBarViewDelegate {
         }
         let action = followUp
         followUp = .none
+        classify()
         if isOpen {
             highlight(matches.map(\.range))
         }
         showResults()
+        perform(action)
+    }
+
+    /// Counts the hidden matches. The first search of a text looks for the addresses in the background, and the
+    /// count appears when they are known.
+    private func classify() {
+        let matches = matches
+        hiddenCount = classifier?.hiddenCount(in: matches) ?? 0
+        guard isOpen, classifier == nil, classifierTask == nil, !matches.isEmpty else {
+            return
+        }
+        let source = HiddenMatchClassifier.Source(editor.documentState.engine)
+        classifierTask = Task { [weak self] in
+            let classifier = await Self.classifierInBackground(source)
+            if let classifier, !Task.isCancelled {
+                self?.finishClassifying(classifier)
+            }
+        }
+    }
+
+    private nonisolated static func classifierInBackground(
+        _ source: HiddenMatchClassifier.Source
+    ) async -> HiddenMatchClassifier? {
+        HiddenMatchClassifier(source)
+    }
+
+    private func finishClassifying(_ classifier: HiddenMatchClassifier) {
+        self.classifier = classifier
+        guard case .found(let matches) = results else {
+            return
+        }
+        hiddenCount = classifier.hiddenCount(in: matches)
+        if case .matches = bar.status {
+            showResults()
+        }
+        let action = followUp
+        followUp = .none
         perform(action)
     }
 
@@ -284,6 +333,10 @@ public final class FindController: FindBarViewDelegate {
             select(matches.isEmpty ? nil : wrappedIndex(atOrAfter: location))
         case .replace:
             replaceNow()
+        case .replaceInText:
+            if let classifier {
+                replace(classifier.matchesInText(matches))
+            }
         case .replaceAll:
             replaceAllNow()
         case .report(let count):
@@ -382,18 +435,35 @@ public final class FindController: FindBarViewDelegate {
         search(then: .select(atOrAfter: match.range.isEmpty ? end + 1 : end))
     }
 
+    /// Asks first when only some of the matches are hidden.
     private func replaceAllNow() {
-        let matches = matches
+        guard !isComposing, !matches.isEmpty else {
+            return
+        }
+        guard classifier != nil else {
+            followUp = .replaceAll
+            return
+        }
+        let inText = matches.count - hiddenCount
+        if bar.question == nil, hiddenCount > 0, inText > 0 {
+            bar.question = ReplaceAllQuestion(inText: inText, all: matches.count)
+        } else {
+            replace(matches)
+        }
+    }
+
+    private func replace(_ matches: [DocumentSearchMatch]) {
         guard !isComposing, let edit = edit(replacing: matches) else {
             return
         }
         let selection = textView.selectedRange()
-        let end = offsetAfterReplacingAll(NSMaxRange(selection))
-        let start = currentIndex == nil ? offsetAfterReplacingAll(selection.location) : end
+        let end = offset(NSMaxRange(selection), afterReplacing: matches)
+        let selectsMatch = matches.contains { $0.range.nsRange == selection }
+        let start = selectsMatch ? end : offset(selection.location, afterReplacing: matches)
         let newSelection = NSRange(location: start, length: max(0, end - start))
         // The reader may have scrolled away from the caret.
         let firstLine = editor.placeToKeep.map {
-            GalleyEditorController.ReadingPosition(character: offsetAfterReplacingAll($0.character), y: $0.y)
+            GalleyEditorController.ReadingPosition(character: offset($0.character, afterReplacing: matches), y: $0.y)
         }
         var isReplaced = false
         editor.keepingText(at: firstLine) {
@@ -413,7 +483,7 @@ public final class FindController: FindBarViewDelegate {
         )
     }
 
-    private func offsetAfterReplacingAll(_ offset: Int) -> Int {
+    private func offset(_ offset: Int, afterReplacing matches: [DocumentSearchMatch]) -> Int {
         let before = matches.prefix(matches.partitioningIndex(where: { $0.range.lowerBound.rawValue >= offset }))
         guard let edit = edit(replacing: Array(before)) else {
             return offset
@@ -445,7 +515,9 @@ public final class FindController: FindBarViewDelegate {
         case .searching:
             bar.status = .searching
         case .found(let matches):
-            bar.status = bar.query.isEmpty ? .empty : .matches(current: current.map { $0 + 1 }, total: matches.count)
+            bar.status = bar.query.isEmpty ? .empty : .matches(
+                current: current.map { $0 + 1 }, total: matches.count, hidden: hiddenCount
+            )
         case .failed(let failure):
             bar.status = .failed(failure)
         }
@@ -489,7 +561,7 @@ public final class FindController: FindBarViewDelegate {
 
     func findBarReplace(_ bar: FindBarView) {
         if !isComposing {
-            run(.replace)
+            run(bar.question == nil ? .replace : .replaceInText)
         }
     }
 
