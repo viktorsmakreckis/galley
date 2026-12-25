@@ -3,7 +3,8 @@ import Foundation
 /// Writes an address or a path so that a reader can trust it.
 public enum LinkAddress {
     /// Cuts a long address where it matters least. The scheme and the end of the host always stay: whoever wrote the
-    /// link picks everything else, and could push the host out of sight. An unclear host stays whole.
+    /// link picks everything else, and could push the host out of sight. An unclear host stays whole, unless it is longer
+    /// than any real one.
     public static func shortened(_ url: URL, limit: Int) -> String {
         let address = url.absoluteString
         guard address.count > limit else {
@@ -12,7 +13,12 @@ public enum LinkAddress {
         guard let parts = Parts(of: address) else {
             return shortened(address, limit: limit)
         }
-        let host = parts.host.count > 100 && parts.hasClearHost ? "…" + parts.host.suffix(99) : String(parts.host)
+        var host = String(parts.host)
+        if parts.hasOverlongUnclearHost {
+            host = shortened(host, limit: 100)
+        } else if parts.hasClearHost, host.count > 100 {
+            host = "…" + host.suffix(99)
+        }
         let user = shortened(String(parts.user), limit: 30)
         let port = shortened(String(parts.port), limit: 10)
         let start = "\(parts.scheme)\(user)\(host)\(port)"
@@ -22,6 +28,11 @@ public enum LinkAddress {
     /// Whether every program reads the same host. A browser drops or changes some characters that are written as `%XX`.
     static func hasClearHost(_ url: URL) -> Bool {
         Parts(of: url.absoluteString)?.hasClearHost ?? false
+    }
+
+    /// Nobody could read who such an address belongs to, and no real host is that long.
+    static func hasOverlongUnclearHost(_ url: URL) -> Bool {
+        Parts(of: url.absoluteString)?.hasOverlongUnclearHost ?? false
     }
 
     private struct Parts {
@@ -35,7 +46,7 @@ public enum LinkAddress {
         let rest: Substring
 
         init?(of address: String) {
-            guard let schemeEnd = address.range(of: "://")?.upperBound else {
+            guard let schemeEnd = address.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://", options: .regularExpression)?.upperBound else {
                 return nil
             }
             let authority = address[schemeEnd...].prefix { !"/?#".contains($0) }
@@ -51,6 +62,10 @@ public enum LinkAddress {
 
         var hasClearHost: Bool {
             host.range(of: "^([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])$", options: .regularExpression) != nil
+        }
+
+        var hasOverlongUnclearHost: Bool {
+            host.count > 253 && !hasClearHost
         }
     }
 

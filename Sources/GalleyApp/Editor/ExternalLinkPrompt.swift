@@ -88,6 +88,8 @@ extension MainWindowController {
         switch LinkOpenPolicy.decision(for: url, displayText: displayText) {
         case .open:
             open()
+        case .refuse:
+            throw LinkFollowError.cannotOpen(url)
         case .ask(let question):
             // There is nothing to ask when no app could open it anyway.
             guard let appName = nameOfAppOpening(url) else {

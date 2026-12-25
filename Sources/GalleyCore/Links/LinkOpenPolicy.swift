@@ -11,11 +11,16 @@ public struct LinkOpenQuestion: Sendable, Equatable {
 public enum LinkOpenDecision: Sendable, Equatable {
     case open
     case ask(LinkOpenQuestion)
+    /// The host can't be shown in a way that a reader could trust.
+    case refuse
 }
 
 /// Galley hides the address of a link, so it asks before a link does something that its text does not tell.
 public enum LinkOpenPolicy {
     public static func decision(for url: URL, displayText: String) -> LinkOpenDecision {
+        guard !LinkAddress.hasOverlongUnclearHost(url) else {
+            return .refuse
+        }
         let named = hostNamed(by: displayText)
         let falseHost = named == host(of: url) ? nil : named
         // “https:// sign in” looks like an address, “HTTP: a guide” does not.
@@ -57,7 +62,9 @@ public enum LinkOpenPolicy {
 
     /// Characters that nobody can see must not hide what the text looks like.
     private static func visible(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0.properties.generalCategory != .format && !$0.properties.isDefaultIgnorableCodePoint
+        }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{3002}", with: ".")
     }

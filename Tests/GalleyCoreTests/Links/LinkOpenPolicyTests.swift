@@ -77,7 +77,7 @@ final class LinkOpenPolicyTests: XCTestCase {
             "apple.com/?to=https://evil.example", "Visit https://apple.com", "🔒 https://apple.com", "→ HTTP://apple.com/login",
             "(https://apple.com)", "“https://apple.com”", "https://apple.com or https://evil.example",
             "`apple.com`", "**apple**.com", "~~apple.com~~", "![apple.com](logo.png)", "apple&#46;com", "apple\\.com",
-            "ap\u{200B}ple.com", "\u{202A}apple.com", "apple\u{3002}com", "<b>apple.com</b>", "https://apple.com…"
+            "ap\u{200B}ple.com", "h\u{34F}ttps:/\u{FE0F}/apple.com", "\u{202A}apple.com", "apple\u{3002}com", "<b>apple.com</b>", "https://apple.com…"
         ] {
             try assertAsks("[\(text)](\(evil))", evil, not: "apple.com")
         }
@@ -150,11 +150,35 @@ final class LinkOpenPolicyTests: XCTestCase {
 
     /// A browser may drop such characters, so the real host could stand far from the end.
     func testAnAddressWithAnUnclearHostAsksAndShowsItWhole() throws {
-        let hidden = String(repeating: "%C2%AD", count: 200)
+        let hidden = String(repeating: "%C2%AD", count: 40)
         for address in [
             "https://evil.example\(hidden)/x", "https:%5C%5Cevil.example/x", "https://evil.example%2F.apple.com/x", "https://?evil.example"
         ] {
             try assertAsks("[docs](\(address))", address.replacingOccurrences(of: "https:%", with: "https://%"))
+        }
+    }
+
+    func testAnUnclearHostThatIsTooLongToReadIsRefused() throws {
+        let hidden = String(repeating: "%C2%AD", count: 1_000)
+        for scheme in ["https", "smb"] {
+            let address = "\(scheme)://paypal.com\(hidden).evil.example/login"
+            XCTAssertEqual(try decision("[docs](\(address))"), .refuse)
+            let shown = LinkAddress.shortened(try XCTUnwrap(URL(string: address)), limit: 200)
+            XCTAssertLessThan(shown.count, 200)
+            XCTAssertTrue(shown.contains(".evil.example/login"), shown)
+        }
+        let clear = "https://" + String(repeating: "paypal.com.", count: 100) + "evil.example/"
+        try assertOpens("[docs](\(clear))")
+    }
+
+    func testOnlyTheSchemeItselfStandsInFrontOfAHost() throws {
+        let long = String(repeating: "x", count: 5_000)
+        for address in ["shortcuts:\(long)://x", "data:\(long)://x"] {
+            guard case .ask(let question) = try decision("[docs](\(address))") else {
+                XCTFail(String(address.prefix(20)))
+                continue
+            }
+            XCTAssertLessThanOrEqual(question.address.count, 200)
         }
     }
 
