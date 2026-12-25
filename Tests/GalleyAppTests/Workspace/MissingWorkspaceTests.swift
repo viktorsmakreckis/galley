@@ -300,6 +300,34 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertText(desk, files["notes/a.md"]!)
     }
 
+    func testANoteSavedIntoAFolderThatIsBackBringsItsTreeBack() async throws {
+        let desk = try makeDesk(files, watches: true)
+        try desk.controller.openStandaloneFile(at: desk.url("c.md"))
+        try desk.controller.openWorkspace(at: desk.root)
+        try desk.controller.saveSession()
+        try hide("notes", on: desk)
+        try desk.controller.restoreSession()
+        assertPage(desk, about: "notes")
+
+        desk.press("n")
+        desk.typeKeys("my note")
+        try putBack("notes", on: desk)
+        desk.saveTo = desk.url("notes/new.md")
+        desk.press("s")
+        try await waitForSaves(desk)
+
+        XCTAssertEqual(desk.controller.workspaces.map(\.name), ["c.md", "notes"])
+        assertText(desk, "my note")
+        XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md", "new.md"])
+        XCTAssertEqual(desk.controller.worktreeSidebarView.activeRelativePath, "new.md")
+        let folder = CanonicalFilePath(url: desk.root)
+        try await waitUntil("not watched") {
+            desk.controller.activeWorkspace?.watcherBox.isWatching(rootPath: folder) == true
+        }
+        try desk.controller.openFile(atRelativePath: "a.md")
+        assertText(desk, files["notes/a.md"]!)
+    }
+
     func testAPathThatCannotBeReadAtTheStartShowsAMessageOverTheWindow() throws {
         let desk = try makeDesk(files)
         let first = try launch(["--open", desk.url("c.md").path], on: desk)

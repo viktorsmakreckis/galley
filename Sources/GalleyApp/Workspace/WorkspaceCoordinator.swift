@@ -881,17 +881,8 @@ public final class WorkspaceCoordinator {
         }
     }
 
-    /// Mounts what was read for a Workspace that isn't in memory, or only the session when something is missing.
-    @discardableResult
-    func show(
-        _ contents: WorkspaceContents,
-        in session: WorkspaceSession,
-        stageFrame: NSRect,
-        mountAndLayout: WorkspaceMount
-    ) -> (evictedId: WorkspaceID?, reusedShell: Bool) {
-        guard case .pendingRestore(let pending) = session.residency else {
-            return (nil, false)
-        }
+    /// Everything that was read for a Workspace but the text.
+    private func takeOver(_ contents: WorkspaceContents, in session: WorkspaceSession) {
         if session.kind != contents.kind {
             session.kind = contents.kind
             session.chromeMode = contents.kind.defaultChromeMode
@@ -903,6 +894,33 @@ public final class WorkspaceCoordinator {
         if autoWatchFiles, contents.worktree != nil || contents.file != nil, let watchRoot = contents.kind.watchRootURL {
             startWatchingIfNeeded(session: session, rootURL: watchRoot)
         }
+    }
+
+    /// Reads a missing folder again after a save into it. Returns whether its tree can be shown.
+    func bringBackFolder(_ session: WorkspaceSession) -> Bool {
+        guard let pending = session.pendingRestoreState, case .workspace = pending.missing else {
+            return true
+        }
+        let contents = readContents(pending.persisted, session.kind)
+        guard contents.worktree != nil else {
+            return false
+        }
+        takeOver(contents, in: session)
+        return true
+    }
+
+    /// Mounts what was read for a Workspace that isn't in memory, or only the session when something is missing.
+    @discardableResult
+    func show(
+        _ contents: WorkspaceContents,
+        in session: WorkspaceSession,
+        stageFrame: NSRect,
+        mountAndLayout: WorkspaceMount
+    ) -> (evictedId: WorkspaceID?, reusedShell: Bool) {
+        guard case .pendingRestore(let pending) = session.residency else {
+            return (nil, false)
+        }
+        takeOver(contents, in: session)
         guard contents.missing == nil else {
             mountAndLayout(session, nil)
             return (nil, false)
