@@ -456,6 +456,26 @@ final class JumpAndOutlineTests: XCTestCase {
         }
     }
 
+    /// The text above the end has no layout yet, and AppKit goes by a guess.
+    func testCommandDownShowsTheLastLineOfALongDocument() throws {
+        let plan = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/v1.2/PLAN.md")
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let reader = try Reader(plan, mode: mode)
+            defer { reader.close() }
+            for command in [#selector(NSTextView.moveToEndOfDocument), #selector(NSTextView.moveToEndOfDocumentAndModifySelection)] {
+                reader.textView.moveToBeginningOfDocument(nil)
+                reader.finishEvent()
+                reader.textView.doCommand(by: command)
+                reader.finishEvent()
+                let last = try XCTUnwrap(reader.lines.last)
+                XCTAssertEqual(last.number, reader.lineCount, "\(mode), \(command)")
+                XCTAssertLessThanOrEqual(last.bottom, reader.pageHeight, "\(mode), \(command)")
+            }
+        }
+    }
+
     // MARK: - The marked row
 
     func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {

@@ -599,7 +599,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(reader.laidOutLineCount, reader.lineCount)
     }
 
-    // MARK: - Changes to every line
+    // MARK: - Replace All
 
     func testReplaceAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-replace-\(UUID().uuidString).md")
@@ -621,6 +621,46 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertFalse(reader.textView.string.contains("word"))
         XCTAssertGreaterThan(counter.count, 0)
         XCTAssertLessThan(counter.count, 1_000, "lines")
+    }
+
+    /// Above 2,000 lines TextKit guesses the height of lines far away, and every line gets another height here.
+    func testReplaceAllFarFromTheCaretKeepsTheLineAtTheTopAndUndoShowsTheCaret() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-replace-\(UUID().uuidString).md")
+        let text = (1...3_000).map { "word \($0)\n" }.joined(separator: "\n")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .monospaceWriter)
+        defer { reader.close() }
+        let middle = (text as NSString).range(of: "word 1500\n").location
+        let find = reader.editor.find
+        find.open(showingReplace: true)
+        find.bar.query = "word"
+        find.findBarQueryDidChange(find.bar)
+        find.bar.replacementField.stringValue = "-"
+        reader.editor.setSelection(NSRange(location: middle, length: 0))
+        reader.editor.jump(to: (text as NSString).range(of: "word 500\n"), placing: .top)
+        waitUntilPageStands(reader)
+        let before = try XCTUnwrap(reader.lines.first { $0.top >= 0 })
+
+        find.findBarReplaceAll(find.bar)
+        reader.finishEvent()
+        XCTAssertFalse(reader.textView.string.contains("word"))
+        let after = try XCTUnwrap(reader.lines.first { $0.number == before.number }, "\(reader.lines.first?.number ?? 0)")
+        XCTAssertEqual(after.top, before.top, accuracy: 1)
+
+        reader.undo()
+        waitUntilPageStands(reader)
+        XCTAssertEqual(reader.textView.string, text)
+        let caret = reader.textView.selectedRange().location
+        let line = (text as NSString).substring(to: caret).filter { $0 == "\n" }.count + 1
+        XCTAssertTrue(reader.lines.contains { $0.number == line }, "caret \(line), page \(reader.lines.first?.number ?? 0)")
+    }
+
+    private func waitUntilPageStands(_ reader: Reader) {
+        for _ in 0..<100 where reader.editor.isJumping {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        reader.finishEvent()
     }
 
     // MARK: - Freezes

@@ -289,6 +289,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         editorView.onScrollToEnd = { [weak self] in
             self?.scrollToEnd()
         }
+        editorView.onMoveToEnd = { [weak self] in
+            // AppKit went by a guess of the height, and can be some lines short.
+            if let self, scrollView.contentView.bounds.maxY < heightOfText - 1 {
+                scrollToEnd()
+            }
+        }
         editorView.onScrollByKey = { [weak self] in
             if self?.lastMoved == .caret {
                 self?.lastMoved = .caretWhileOnPage
