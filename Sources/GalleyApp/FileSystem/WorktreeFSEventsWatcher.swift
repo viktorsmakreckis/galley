@@ -106,6 +106,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private let streamQueue: DispatchQueue
     private let workerQueue: DispatchQueue
     private let coalescer = FSEventBatchCoalescer()
+    /// Reading a large folder takes long, and the open documents don't wait for that.
+    private let documentQueue: DispatchQueue
+    private let documentCoalescer = FSEventBatchCoalescer()
 
     private let streamControlLock = NSLock()
     private let lifecycleLock = OSAllocatedUnfairLock(initialState: LifecycleState.stopped)
@@ -137,10 +140,13 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
         let streamQueue = DispatchQueue(label: "com.galley.filesystem.fsevents", qos: .userInitiated)
         let workerQueue = DispatchQueue(label: "com.galley.filesystem.worktree", qos: .userInitiated)
+        let documentQueue = DispatchQueue(label: "com.galley.filesystem.documents", qos: .userInitiated)
         streamQueue.setSpecific(key: Self.streamQueueKey, value: 1)
         workerQueue.setSpecific(key: Self.workerQueueKey, value: 1)
+        documentQueue.setSpecific(key: Self.workerQueueKey, value: 1)
         self.streamQueue = streamQueue
         self.workerQueue = workerQueue
+        self.documentQueue = documentQueue
     }
 
     deinit {
@@ -317,6 +323,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
         generationLock.withLock { $0.activeGeneration = nil }
         callbackBox.invalidate()
         coalescer.reset()
+        documentCoalescer.reset()
 
         if let stream {
             FSEventStreamStop(stream.ref)
@@ -345,6 +352,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
         if DispatchQueue.getSpecific(key: Self.workerQueueKey) == nil {
             workerQueue.sync {}
+            documentQueue.sync {}
         }
     }
 
@@ -361,43 +369,44 @@ public final class WorktreeFSEventsWatcher: Sendable {
         guard isActive(generation: generation) else {
             return
         }
-        guard let initialBatch = coalescer.enqueue(
-            paths: paths,
-            directorySubtreePaths: directorySubtreePaths,
-            requiresFullRescan: requiresFullRescan
-        ) else {
-            return
-        }
-
-        workerQueue.async { [weak self] in
-            self?.drainLoop(initialBatch: initialBatch, generation: generation)
-        }
-    }
-
-    private func drainLoop(initialBatch: CoalescedFSEventBatch, generation: UInt64) {
-        var nextBatch: CoalescedFSEventBatch? = initialBatch
-        while let batch = nextBatch {
-            guard isActive(generation: generation) else {
+        func process(
+            on queue: DispatchQueue,
+            _ coalescer: FSEventBatchCoalescer,
+            _ work: @escaping @Sendable (WorktreeFSEventsWatcher, CoalescedFSEventBatch) -> Void
+        ) {
+            guard let initialBatch = coalescer.enqueue(
+                paths: paths,
+                directorySubtreePaths: directorySubtreePaths,
+                requiresFullRescan: requiresFullRescan
+            ) else {
                 return
             }
-            processBatch(batch, generation: generation)
-            guard isActive(generation: generation) else {
-                return
+            queue.async { [weak self] in
+                var nextBatch: CoalescedFSEventBatch? = initialBatch
+                while let batch = nextBatch, let self, self.isActive(generation: generation) {
+                    work(self, batch)
+                    guard self.isActive(generation: generation) else {
+                        return
+                    }
+                    nextBatch = coalescer.finishDrain()
+                }
             }
-            nextBatch = coalescer.finishDrain()
         }
-    }
-
-    private func processBatch(_ batch: CoalescedFSEventBatch, generation: UInt64) {
-        let signpostState = signposts.beginInterval(.worktreeReload)
-        defer { signposts.endInterval(.worktreeReload, signpostState) }
 
         if readsTree {
-            updateTree(changedPaths: batch.requiresFullRescan ? nil : batch.paths, generation: generation)
+            process(on: workerQueue, coalescer) { watcher, batch in
+                let signpostState = watcher.signposts.beginInterval(.worktreeReload)
+                defer { watcher.signposts.endInterval(.worktreeReload, signpostState) }
+                watcher.updateTree(changedPaths: batch.requiresFullRescan ? nil : batch.paths, generation: generation)
+            }
         }
+        process(on: documentQueue, documentCoalescer) { watcher, batch in
+            watcher.reportDocuments(in: batch, generation: generation)
+        }
+    }
 
-        let affectedBuffers = resolveAffectedBuffers(for: batch)
-        for buffer in affectedBuffers {
+    private func reportDocuments(in batch: CoalescedFSEventBatch, generation: UInt64) {
+        for buffer in resolveAffectedBuffers(for: batch) {
             guard isActive(generation: generation) else {
                 return
             }
@@ -481,7 +490,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 }
             case .unfinished(let sha256):
                 // Other files and other changes don't wait for this one. `asyncAfter` can come a tenth later than asked.
-                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: workerQueue)
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: documentQueue)
                 timer.schedule(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting, leeway: .nanoseconds(0))
                 timer.setEventHandler { [weak self] in
                     timer.cancel()
