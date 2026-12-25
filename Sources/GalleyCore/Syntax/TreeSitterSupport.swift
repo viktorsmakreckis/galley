@@ -313,7 +313,7 @@ public final class SyntaxCursor {
 
 public final class ManagedTSParser {
     private let rawPointer: OpaquePointer
-    private let cpuTimeLimitNanoseconds: UInt64?
+    private let limitsTime: Bool
     private var hasCustomIncludedRanges = false
 
     private struct TwoSegmentReadPayload {
@@ -323,8 +323,8 @@ public final class ManagedTSParser {
         let secondCount: UInt32
     }
 
-    /// With a limit, a parse that uses more processor time than that returns `nil`.
-    public init(language: OpaquePointer, cpuTimeLimitNanoseconds: UInt64? = nil) {
+    /// With `limitsTime`, a parse that uses more processor time than its text should need returns `nil`.
+    public init(language: OpaquePointer, limitsTime: Bool = false) {
         guard let parser = ts_parser_new() else {
             preconditionFailure("ts_parser_new returned nil")
         }
@@ -333,16 +333,22 @@ public final class ManagedTSParser {
             preconditionFailure("ts_parser_set_language failed")
         }
         self.rawPointer = parser
-        self.cpuTimeLimitNanoseconds = cpuTimeLimitNanoseconds
+        self.limitsTime = limitsTime
     }
 
     /// A parser for the text inside one block. The grammar needs seconds for a few kilobytes of `**` and `__`
-    /// that never close, so it gets 50 ms. The slowest ordinary paragraphs need about 5 ms.
+    /// that never close, so its time is limited.
     static func forInlineText() -> ManagedTSParser {
         guard let language = tree_sitter_markdown_inline() else {
             preconditionFailure("tree_sitter_markdown_inline returned nil")
         }
-        return ManagedTSParser(language: language, cpuTimeLimitNanoseconds: 50_000_000)
+        return ManagedTSParser(language: language, limitsTime: true)
+    }
+
+    /// On a fast core dense ordinary text needs about 1 ms for each kilobyte, and up to 7 times that on the slow cores that
+    /// macOS gives a hidden app. Not 50 ms for all, because a file can have many short paragraphs of marks that never close.
+    static func cpuTimeLimitNanoseconds(byteCount: Int) -> UInt64 {
+        min(5_000_000 + 10_000 * UInt64(byteCount), 50_000_000)
     }
 
     deinit {
@@ -427,11 +433,12 @@ public final class ManagedTSParser {
                 encoding: TSInputEncodingUTF8,
                 decode: nil
             )
-            guard let cpuTimeLimitNanoseconds else {
+            guard limitsTime else {
                 return ts_parser_parse(rawPointer, oldTree?.rawPointer, input)
             }
             // The thread's own clock, so that a busy Mac does not change which paragraphs are styled.
-            var deadline = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) + cpuTimeLimitNanoseconds
+            var deadline = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                + Self.cpuTimeLimitNanoseconds(byteCount: first.count + second.count)
             return withUnsafeMutablePointer(to: &deadline) { deadline in
                 let options = TSParseOptions(payload: UnsafeMutableRawPointer(deadline)) { state in
                     guard let deadline = state?.pointee.payload else {

@@ -330,7 +330,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 
 ### 1.12 No document can freeze or crash Galley (v1.1.1)
 
-- **A short README can't freeze Galley.** One 16 KB paragraph of unclosed `**` and `__` freezes the app for 21.6 seconds today. Give each inline parse 50 ms of processor time. When it runs out, show that paragraph as plain text and remember the failure for that exact text. The limit goes where the parser is called, in `ManagedTSParser`, `DocumentSymbolExtractor` and `InlineSpanParser`. With the limit, the same file opened in 0.19 seconds.
+- **A short README can't freeze Galley.** One 16 KB paragraph of unclosed `**` and `__` freezes the app for 21.6 seconds today. Give each inline parse 5 ms of processor time and 10 ms more for each kilobyte, up to 50 ms. On a fast core ordinary text needs at most about 1 ms for each kilobyte, but up to 7 times that on the slow cores that macOS gives a hidden app. With 50 ms for every paragraph, a file of 96 slow ones took 6 seconds to open. When it runs out, show that paragraph as plain text and remember the failure for that exact text. The limit goes where the parser is called, in `ManagedTSParser`, `DocumentSymbolExtractor` and `InlineSpanParser`. With the limit, the same file opened in 0.19 seconds.
 - **Formatting never crashes.** Two deletions that overlap make a format command leave the text alone. Today `a ***__[` and `Cmd+B` quits Galley. Text that starts with a byte order mark formats like any other (`NSString(characters:length:)` in `MarkdownInlineRun` and `MarkdownSource`).
 - **A named pipe** is refused at once. Add `O_NONBLOCK` to both `open` calls. Today `galley <pipe>` waits for good.
 
