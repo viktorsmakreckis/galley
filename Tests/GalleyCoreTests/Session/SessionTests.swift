@@ -492,6 +492,22 @@ final class SessionTests: XCTestCase {
         )
     }
 
+    /// Another Galley that starts looks for the leftovers of a crash.
+    func testLoadingLeavesAWriteInProgressAlone() async throws {
+        let store = SessionStore(fileURL: try makeTemporaryDirectory().appendingPathComponent("session.json"))
+        let loads = (0..<8).map { _ in
+            Task.detached {
+                while !Task.isCancelled {
+                    _ = store.load()
+                }
+            }
+        }
+        defer { loads.forEach { $0.cancel() } }
+        for _ in 0..<1_000 {
+            try store.save(.empty)
+        }
+    }
+
     func testStaleTempFileCleanupOnLoadAndSave() throws {
         let tempDir = try makeTemporaryDirectory()
         let sessionURL = tempDir.appendingPathComponent("session.json", isDirectory: false)
