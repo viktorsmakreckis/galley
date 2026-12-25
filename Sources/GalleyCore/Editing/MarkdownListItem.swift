@@ -62,7 +62,8 @@ struct MarkdownListItem {
     /// move by more or less than the marker does.
     func contentColumn(indent newIndent: [UInt16], digits: [UInt16]) -> Int {
         let origin = origin + (needsSpaceAfterQuote && !newIndent.isEmpty ? 1 : 0)
-        return Self.columnWidth(of: (newIndent + digits + line.units[digitsRange.upperBound..<contentStart])[...], from: origin)
+        let marker: [UInt16] = newIndent + digits + Array(line.units[digitsRange.upperBound..<contentStart])
+        return Self.columnWidth(of: marker[...], from: origin)
     }
 
     /// The digits of a numbered marker. Empty at the front of a bullet.
