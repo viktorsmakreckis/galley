@@ -187,6 +187,8 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         }
     }
 
+    private var pressWasAnAnswer = false
+
     var hasMarkedText: Bool {
         fieldEditor?.hasMarkedText() ?? false
     }
@@ -402,7 +404,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 delegate?.findBar(self, step: .backward)
             } else if control === replacementField || question != nil {
-                delegate?.findBarReplace(self)
+                replace(control)
             } else {
                 delegate?.findBar(self, step: .forward)
             }
@@ -447,7 +449,14 @@ public final class FindBarView: NSView, NSTextFieldDelegate, NSUserInterfaceVali
         delegate?.findBar(self, step: .backward)
     }
 
+    /// The repeats of a key that answered the question do nothing. They would go on to replace the hidden matches, which
+    /// the answer left alone.
     @objc private func replace(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        if event?.type == .keyDown, event?.isARepeat == true, pressWasAnAnswer {
+            return
+        }
+        pressWasAnAnswer = question != nil
         delegate?.findBarReplace(self)
     }
 

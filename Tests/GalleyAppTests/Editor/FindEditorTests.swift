@@ -804,6 +804,27 @@ final class FindEditorTests: XCTestCase {
         XCTAssertEqual(editor.text, "\n" + linked, "in the text Return is a new line")
     }
 
+    func testAHeldReturnStopsAtItsAnswer() {
+        for index in 0..<3 {
+            let editor = askAboutLinks()
+            let controls: [NSView] = [editor.bar.queryField, editor.bar.replacementField, editor.bar.replaceButton]
+            editor.window.makeFirstResponder(controls[index])
+            editor.press(.enter)
+            for _ in 0..<4 {
+                editor.press(.enter, isRepeat: true)
+            }
+            XCTAssertEqual(editor.text, linkedInText, "control \(index)")
+            XCTAssertEqual(titles(editor), noQuestion)
+        }
+        let editor = openEditor("cat cat cat cat\n")
+        editor.openFind("cat", replacement: "cow")
+        editor.window.makeFirstResponder(editor.bar.replacementField)
+        editor.press(.enter)
+        editor.press(.enter, isRepeat: true)
+        editor.press(.enter, isRepeat: true)
+        XCTAssertEqual(editor.text, "cow cow cow cat\n", "without a question a held Return replaces one by one")
+    }
+
     /// AppKit gives a button the space bar only while the Mac has keyboard navigation turned on, so this presses it.
     func testAPressByKeyboardMovesTheFocusToTheDefaultAnswer() {
         let editor = openEditor(linked)
