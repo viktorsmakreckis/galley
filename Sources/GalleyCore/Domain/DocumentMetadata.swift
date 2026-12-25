@@ -26,6 +26,7 @@ public struct DocumentMetadata: Sendable, Equatable, Hashable, Codable {
         self.posixPermissions = posixPermissions
         self.lineEndingBase = lineEndingBase
     }
+
     /// Without an `encoding`, everything stays.
     public func converted(to encoding: TextEncoding?) -> DocumentMetadata {
         var metadata = self
