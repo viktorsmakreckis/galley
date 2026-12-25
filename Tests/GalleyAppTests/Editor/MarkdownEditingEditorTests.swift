@@ -1100,7 +1100,7 @@ private final class Drag: NSObject, NSDraggingInfo {
     let draggingSource: Any? = nil
     let draggingSourceOperationMask: NSDragOperation = [.copy, .generic]
     let draggingSequenceNumber = 1
-    let draggedImage: NSImage? = nil
+    nonisolated var draggedImage: NSImage? { nil }
     let springLoadingHighlight = NSSpringLoadingHighlight.none
     var draggingFormation = NSDraggingFormation.none
     var animatesToDestination = false
