@@ -249,9 +249,10 @@ final class JumpAndOutlineTests: XCTestCase {
     func testAFarJumpComesFromTheRightSideAndMarksOneRow() throws {
         let reader = try open(Self.harbours(20), animated: true)
         for (index, isBelow) in [(15, true), (3, false), (21, true)] {
-            var places: [CGFloat] = []
             var rows: [Int?] = []
             reader.click(index)
+            // Read before the first step, which comes late on a busy Mac.
+            var places = [reader.page.minY]
             while reader.editor.isJumping, places.count < 1_000 {
                 reader.finishEvent()
                 places.append(reader.page.minY)
@@ -260,9 +261,9 @@ final class JumpAndOutlineTests: XCTestCase {
             }
             reader.finishEvent()
             assertHeight(of: reader.symbols[index], in: reader)
-            XCTAssertGreaterThan(places.count, 5)
+            XCTAssertGreaterThan(places.count, 6)
             let distances = places.map { isBelow ? reader.page.minY - $0 : $0 - reader.page.minY }
-            XCTAssertEqual(try XCTUnwrap(distances.first), reader.pageHeight / 3, accuracy: 60)
+            XCTAssertEqual(distances[0], reader.pageHeight / 3, accuracy: 1)
             XCTAssertTrue(zip(distances, distances.dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(distances)")
             XCTAssertEqual(Set(rows), [index])
         }
