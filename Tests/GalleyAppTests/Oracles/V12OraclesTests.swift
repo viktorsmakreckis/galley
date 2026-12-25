@@ -556,9 +556,14 @@ final class V12OraclesTests: FileLifecycleTestCase {
         var inText = ""
         // Every address starts after `](` and ends at the next `)`.
         for (index, part) in changelog.components(separatedBy: "](").enumerated() {
-            let end = index == 0 ? part.startIndex : try XCTUnwrap(part.firstIndex(of: ")"))
-            inText += (index == 0 ? "" : "](") + part[..<end]
-                + part[end...].replacingOccurrences(of: "galley", with: "harbour", options: .caseInsensitive)
+            var words = part[...]
+            if index > 0 {
+                let end = try XCTUnwrap(part.firstIndex(of: ")"))
+                inText.append("](")
+                inText.append(contentsOf: part[..<end])
+                words = part[end...]
+            }
+            inText.append(words.replacingOccurrences(of: "galley", with: "harbour", options: .caseInsensitive))
         }
         XCTAssertEqual(addresses(changelog).filter { $0.contains("galley") }.count, 57)
 
@@ -597,7 +602,7 @@ private extension OraclePage {
         var places: [Int: [Int]] = [:]
         for line in reader.lines where rows.contains(line.number) && line.bottom - line.top > 16 {
             // The room above and below the words. The first and the last row have round corners on one side.
-            let heights = switch line.number {
+            let heights: [CGFloat] = switch line.number {
             case rows.lowerBound: [line.bottom - 6, line.bottom - 4]
             case rows.upperBound: [line.top + 4, line.top + 6]
             default: [line.top + 4, line.bottom - 4]
@@ -608,7 +613,9 @@ private extension OraclePage {
             let pixelRows = heights.map { Int((clip.minY + $0) * CGFloat(shot.scale)) }
             let left = Int(clip.minX + reader.textView.textContainerOrigin.x - 8) * shot.scale
             let right = Int(clip.maxX) * shot.scale - 1
-            let grounds = pixelRows.map { [shot.color(left, $0), shot.commonColor(in: (left, right, $0, $0))] }
+            let grounds = pixelRows.map { y -> [Shot.Color] in
+                [shot.color(left, y), shot.commonColor(in: (left, right, y, y))]
+            }
             func isLine(_ x: Int) -> Bool {
                 zip(pixelRows, grounds).allSatisfy { y, grounds in
                     grounds.allSatisfy { Shot.differ(shot.color(x, y), $0, by: 3) }
