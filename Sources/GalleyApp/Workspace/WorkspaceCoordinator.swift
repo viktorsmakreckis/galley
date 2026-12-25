@@ -864,7 +864,7 @@ public final class WorkspaceCoordinator {
         session.isBeingRead = true
         let kind = session.kind
         let readContents = readContents
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let contents = readContents(pending.persisted, kind)
             DispatchQueue.main.async { [weak self] in
                 session.isBeingRead = false

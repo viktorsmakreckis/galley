@@ -404,6 +404,21 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testADamagedSessionFileIsKeptNextToTheNewOne() throws {
+        let store = SessionStore(fileURL: try makeTemporaryDirectory().appendingPathComponent("session.json"))
+        let damaged = Data(#"{"workspaces":[{"id":"ws-1","rootPath":"/re"#.utf8)
+        try damaged.write(to: store.fileURL)
+        XCTAssertEqual(store.load().source, .fallbackToEmpty)
+        try store.save(.empty)
+        XCTAssertEqual(store.load().source, .loadedFile)
+        XCTAssertEqual(try Data(contentsOf: store.damagedFileURL), damaged)
+
+        // An empty file has nothing worth keeping, and must not take the place of the copy.
+        try Data().write(to: store.fileURL)
+        XCTAssertEqual(store.load().source, .fallbackToEmpty)
+        XCTAssertEqual(try Data(contentsOf: store.damagedFileURL), damaged)
+    }
+
     func testSessionStoreMalformedJSONAndNormalizationDiagnostics() throws {
         let tempDir = try makeTemporaryDirectory()
         let sessionURL = tempDir.appendingPathComponent("session.json", isDirectory: false)

@@ -327,6 +327,21 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         try click("OK", in: controller.window?.attachedSheet)
     }
 
+    func testAFileInTheTreeThatCannotBeReadSaysWhy() throws {
+        let desk = try makeDesk(files)
+        let delegate = try launch(["--open", desk.root.path], on: desk)
+        let controller = try XCTUnwrap(delegate.windowController)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: desk.url("notes/b.md").path)
+        controller.worktreeSidebarView.onSelectFile?("b.md")
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet)
+        let words = texts(in: sheet).joined(separator: "\n")
+        XCTAssertTrue(words.contains("“b.md” can’t be opened."), words)
+        XCTAssertTrue(words.contains("Galley isn’t allowed to read it."), words)
+        XCTAssertFalse(words.contains("Error"), words)
+        try click("OK", in: sheet)
+        XCTAssertEqual(controller.editorController.textView.galleyTextStorage.string, files["notes/a.md"])
+    }
+
     // MARK: - VoiceOver
 
     func testVoiceOverReadsThePageAndItsButtons() throws {

@@ -80,6 +80,11 @@ public struct SessionStore: Sendable {
 
     public let fileURL: URL
 
+    /// Where `load` keeps a copy of a session file it can't make sense of.
+    var damagedFileURL: URL {
+        fileURL.appendingPathExtension("damaged")
+    }
+
     public init(fileURL: URL = SessionStore.defaultFileURL) {
         self.fileURL = fileURL
     }
@@ -113,6 +118,11 @@ public struct SessionStore: Sendable {
         }
 
         let parsed = load(data: data)
+        if parsed.source == .fallbackToEmpty, !data.isEmpty {
+            // The next save replaces the file, and the user's list may still be readable by hand.
+            try? FileManager.default.removeItem(at: damagedFileURL)
+            try? FileManager.default.copyItem(at: fileURL, to: damagedFileURL)
+        }
         if diagnostics.isEmpty {
             return parsed
         }
