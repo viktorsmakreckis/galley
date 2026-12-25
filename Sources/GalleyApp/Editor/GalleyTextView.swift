@@ -206,7 +206,11 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let previous = selectedRanges
         super.setSelectedRanges(rangesForMenu ?? ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if selectedRanges != previous {
+            endTypingStep()
+        }
         selectionNavigation.forgetColumn()
         updateTableSelection()
     }
@@ -276,14 +280,117 @@ public final class GalleyTextView: NSTextView {
 
     private static let textEditedRenderingAttributeKey = NSAttributedString.Key("NSTextEdited")
 
+    // MARK: - Undo steps while typing
+
+    /// AppKit's name for the attribute on an inline prediction. It arrives as marked text, like a composition.
+    private static let predictionAttributeKey = NSAttributedString.Key("NSTextCompletion")
+    private static let returnCommands: Set<Selector> = [
+        #selector(insertNewline(_:)),
+        #selector(insertNewlineIgnoringFieldEditor(_:)),
+        #selector(insertLineBreak(_:)),
+        #selector(insertParagraphSeparator(_:))
+    ]
+
+    var typingClock: () -> ContinuousClock.Instant = { .now }
+    private var typingUndo = TypingUndoCoalescer()
+    private var isTyping = false
+    private var markedTextIsPrediction = false
+
+    private var showsPrediction: Bool {
+        markedTextIsPrediction && hasMarkedText()
+    }
+
+    private var isComposing: Bool {
+        hasMarkedText() && !showsPrediction
+    }
+
+    /// Every way to type goes through here, so any other change of the text or the caret ends the step.
+    /// `edit` is `nil` when the user typed nothing.
+    private func type(_ edit: TypingUndoCoalescer.Edit?, _ change: () -> Void) {
+        guard !isTyping else {
+            change()
+            return
+        }
+        isTyping = true
+        defer { isTyping = false }
+        if let edit, typingUndo.startsNewStep(edit, at: typingClock()) {
+            if showsPrediction {
+                // Undo would bring it back as if it had been typed.
+                super.setMarkedText("", selectedRange: NSRange(), replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            breakUndoCoalescing()
+        }
+        change()
+    }
+
+    func endTypingStep() {
+        if !isTyping {
+            typingUndo.endStep()
+        }
+    }
+
+    private func textBefore(_ offset: Int) -> String {
+        let end = min(offset, galleyTextStorage.length)
+        let start = max(0, end - 2)
+        return (galleyTextStorage.string as NSString).substring(with: NSRange(location: start, length: end - start))
+    }
+
+    private func edit(inserting string: Any, replacing replacementRange: NSRange) -> TypingUndoCoalescer.Edit {
+        let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        var range = replacementRange
+        if range.location == NSNotFound {
+            range = showsPrediction ? NSRange(location: markedRange().location, length: 0) : selectedRange()
+        }
+        if isComposing {
+            return .composition
+        }
+        if text.isEmpty {
+            return .deletion
+        }
+        return range.length > 0 ? .replacement : .insertion(text, after: textBefore(range.location))
+    }
+
     public override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange)
+        type(edit(inserting: string, replacing: replacementRange)) {
+            super.insertText(string, replacementRange: replacementRange)
+        }
         clearTransientEditedRenderingAttribute()
     }
 
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = string as? NSAttributedString ?? NSAttributedString(string: string as? String ?? "")
+        let isPrediction = text.length > 0
+            && text.attribute(Self.predictionAttributeKey, at: 0, effectiveRange: nil) != nil
+        let edit: TypingUndoCoalescer.Edit?
+        if isComposing {
+            edit = .composition
+        } else if isPrediction || text.length == 0 {
+            edit = nil
+        } else {
+            let start = replacementRange.location == NSNotFound ? self.selectedRange().location : replacementRange.location
+            edit = .compositionStart(after: textBefore(start))
+        }
+        type(edit) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+        markedTextIsPrediction = isPrediction
+    }
+
     public override func unmarkText() {
-        super.unmarkText()
+        type(isComposing ? .composition : nil) {
+            super.unmarkText()
+        }
         clearTransientEditedRenderingAttribute()
+    }
+
+    public override func doCommand(by selector: Selector) {
+        if Self.returnCommands.contains(selector) {
+            type(isComposing ? .composition : .lineBreak) { super.doCommand(by: selector) }
+        } else if NSStringFromSelector(selector).hasPrefix("delete") {
+            type(isComposing ? .composition : .deletion) { super.doCommand(by: selector) }
+        } else {
+            super.doCommand(by: selector)
+        }
     }
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {

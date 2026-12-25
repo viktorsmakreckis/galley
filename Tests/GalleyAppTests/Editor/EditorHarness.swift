@@ -40,6 +40,8 @@ final class EditorHarness {
     var textView: GalleyTextView { controller.textView }
     var text: String { textView.galleyTextStorage.string }
     var scrollY: CGFloat { controller.scrollView.contentView.bounds.origin.y }
+    /// Stands still unless a test moves it, so a slow machine never looks like a pause in typing.
+    var typingTime = ContinuousClock.now
 
     init(_ text: String, width: CGFloat = 1_000) {
         TestApplication.start()
@@ -57,6 +59,7 @@ final class EditorHarness {
         window.makeFirstResponder(controller.textView)
         controller.loadDocument(text: text, stabilize: true)
         textView.onFollowLink = { [unowned self] in followed.append($0) }
+        textView.typingClock = { [unowned self] in typingTime }
         layout()
     }
 
