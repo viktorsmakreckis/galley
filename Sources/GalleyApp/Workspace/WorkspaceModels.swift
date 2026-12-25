@@ -56,12 +56,16 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
         }
     }
 
+    /// Asks the disk about a file that was opened alone.
     public var watchRootURL: URL? {
         switch self {
         case .directory(let rootURL):
             return rootURL
         case .standaloneFile(let fileURL):
-            return fileURL.deletingLastPathComponent()
+            // Only the folder of a link tells when the link itself is moved or deleted.
+            var info = stat()
+            let isLink = lstat(fileURL.path(percentEncoded: false), &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+            return isLink ? fileURL.deletingLastPathComponent() : fileURL
         case .scratch:
             return nil
         }
@@ -356,12 +360,12 @@ public struct PendingSessionRestoreState: Sendable, Equatable {
     }
 }
 
-/// What the disk has for a Workspace that isn't in memory. A slow disk can take long to answer, so any thread may read it.
+/// What the disk has for a Workspace that isn't in memory, without the tree of a folder. A slow disk can take long to
+/// answer, so any thread may read it.
 struct WorkspaceContents: Sendable {
     var kind: WorkspaceKind
-    var worktree: WorktreeSnapshot?
     var gitBranch: String?
-    /// `nil` for a folder without files, or when it is missing.
+    /// `nil` when it is missing, and for a folder whose tree has to tell which file comes first.
     var file: DocumentSnapshot?
     var missing: MissingPart?
 
@@ -370,14 +374,12 @@ struct WorkspaceContents: Sendable {
         switch contents.kind {
         case .directory(let rootURL):
             do {
-                let worktree = try WorktreeWalker.walk(rootURL: rootURL)
-                contents.worktree = worktree
-                contents.gitBranch = StatusStripModel.readGitBranch(
-                    workspaceRootURL: URL(fileURLWithPath: worktree.rootPath, isDirectory: true)
-                )
-                let openFile = persisted.activeFile.flatMap { $0.path == persisted.rootPath ? nil : $0.url }
-                if let fileURL = openFile ?? StartupTarget.selectInitialFile(in: worktree) {
-                    contents.readFile(at: fileURL, orMissing: MissingPart.openFile)
+                let root = try WorktreeWalker.readableRoot(rootURL)
+                contents.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: root)
+                if let openFile = persisted.activeFile, openFile.path != persisted.rootPath {
+                    contents.readFile(at: openFile.url, orMissing: MissingPart.openFile)
+                } else {
+                    contents.file = StartupTarget.readReadme(in: root)
                 }
             } catch {
                 contents.missing = .workspace(

@@ -558,6 +558,7 @@ final class OraclesTests: XCTestCase {
             defer { tortureApp.tearDown() }
             let tortureController = tortureApp.controller
             _ = try tortureController.openWorkspace(at: fixtures.gitTortureRepoURL)
+            tortureController.workspaceCoordinator.waitForPendingWatcherStartups()
 
             let snapshot = try XCTUnwrap(tortureController.worktreeSnapshot)
             XCTAssertEqual(
@@ -793,6 +794,7 @@ final class OraclesTests: XCTestCase {
 
             let session = try controller1.openWorkspace(at: wsDir, initialFileURL: readmeURL)
             if idx == 1 {
+                controller1.workspaceCoordinator.waitForPendingWatcherStartups()
                 let pc = controller1.panelCoordinator
                 let switcher = pc.quickSwitcherPanel
                 let t0: TimeInterval = 1_700_000_000.0

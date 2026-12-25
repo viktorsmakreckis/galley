@@ -356,12 +356,18 @@ final class WorktreeTests: XCTestCase {
         XCTAssertFalse(snapshot.relativePaths.contains("broken_link"))
         XCTAssertFalse(snapshot.relativePaths.contains(where: { $0.hasPrefix("loop/self_loop/") }))
         XCTAssertFalse(snapshot.relativePaths.contains(where: { $0.hasPrefix("loop/parent_loop/") }))
+        XCTAssertFalse(snapshot.relativePaths.contains(where: { $0.hasPrefix("a/to_b/") || $0.hasPrefix("b/to_a/") }))
+
+        let closedLinks = snapshot.root.children.prefix(2).map { $0.children[0] }
+        XCTAssertEqual(closedLinks.map(\.relativePath), ["a/to_b", "b/to_a"])
+        XCTAssertEqual(
+            closedLinks.map(\.kind),
+            [.directorySymlink(targetRelativePath: "b"), .directorySymlink(targetRelativePath: "a")]
+        )
 
         XCTAssertEqual(
             snapshot.skippedCyclicSymlinks,
             [
-                "a/to_b/to_a",
-                "b/to_a/to_b",
                 "l1",
                 "l2",
                 "loop/parent_loop",

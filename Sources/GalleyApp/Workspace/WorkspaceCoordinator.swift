@@ -16,7 +16,12 @@ internal final class WorkspaceWatcherBox: Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: State())
 
     func isWatching(rootPath: CanonicalFilePath) -> Bool {
-        lock.withLock { !$0.isShutDown && $0.watchedRootPath == rootPath && $0.watcher != nil }
+        watcher(of: rootPath) != nil
+    }
+
+    /// The watcher of `rootPath`, once it runs.
+    func watcher(of rootPath: CanonicalFilePath) -> WorktreeFSEventsWatcher? {
+        lock.withLock { !$0.isShutDown && $0.watchedRootPath == rootPath ? $0.watcher : nil }
     }
 
     func beginGeneration(for rootPath: CanonicalFilePath) -> UInt64? {
@@ -94,7 +99,12 @@ public final class WorkspaceSession {
     public internal(set) var kind: WorkspaceKind
 
     public internal(set) var residency: WorkspaceResidency
+    /// `nil` until the folder was read, which happens in the background.
     public internal(set) var worktreeSnapshot: WorktreeSnapshot?
+    /// Why there is no tree.
+    var treeFailure: UnavailableItem?
+    /// Whether the first file of the tree opens when it arrives, unless there is something else on the page by then.
+    var awaitsFirstFile = false
     public internal(set) var activeFileURL: URL?
     public internal(set) var activeRelativePath: String?
     public internal(set) var gitBranch: String?
@@ -127,7 +137,6 @@ public final class WorkspaceSession {
         id: WorkspaceID = WorkspaceID(),
         kind: WorkspaceKind,
         residency: WorkspaceResidency,
-        worktreeSnapshot: WorktreeSnapshot? = nil,
         activeFileURL: URL? = nil,
         activeRelativePath: String? = nil,
         gitBranch: String? = nil,
@@ -144,7 +153,6 @@ public final class WorkspaceSession {
         self.id = id
         self.kind = kind
         self.residency = residency
-        self.worktreeSnapshot = worktreeSnapshot
         self.activeFileURL = activeFileURL
         self.activeRelativePath = activeRelativePath
         self.gitBranch = gitBranch
@@ -227,7 +235,7 @@ public final class WorkspaceSession {
         pendingRestoreState?.missing
     }
 
-    fileprivate func setMissing(_ missing: MissingPart?) {
+    func setMissing(_ missing: MissingPart?) {
         if case .pendingRestore(var state) = residency {
             state.missing = missing
             residency = .pendingRestore(state)
@@ -482,8 +490,7 @@ public final class WorkspaceCoordinator {
         reusableEmptyStack: WarmWorkspaceStack? = nil,
         mountAndLayout: WorkspaceMount
     ) throws -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics, wasExisting: Bool) {
-        let snapshot = try WorktreeWalker.walk(rootURL: directoryURL)
-        let canonicalRootURL = URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
+        let canonicalRootURL = try WorktreeWalker.readableRoot(directoryURL)
         let canonicalPath = CanonicalFilePath(url: canonicalRootURL).path
 
         if let existing = findWorkspace(matchingCanonicalRootPath: canonicalPath) {
@@ -493,7 +500,7 @@ public final class WorkspaceCoordinator {
                 stageFrame: stageFrame,
                 mountAndLayout: mountAndLayout
             )
-            existing.worktreeSnapshot = snapshot
+            startWatching(existing)
             existing.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: canonicalRootURL)
             if let chromeMode, existing.chromeMode != chromeMode {
                 existing.chromeMode = chromeMode
@@ -519,20 +526,21 @@ public final class WorkspaceCoordinator {
         let session = WorkspaceSession(
             kind: .directory(rootURL: canonicalRootURL),
             residency: .warm(stack),
-            worktreeSnapshot: snapshot,
             gitBranch: StatusStripModel.readGitBranch(workspaceRootURL: canonicalRootURL),
             fallbackDocumentTitle: "Untitled",
             chromeMode: resolvedMode
         )
 
-        let selectedFileURL = initialFileURL ?? StartupTarget.selectInitialFile(in: snapshot)
         do {
-            if let selectedFileURL {
-                try loadFile(selectedFileURL, into: session, stack: stack)
+            if let initialFileURL {
+                try loadFile(initialFileURL, into: session, stack: stack)
+            } else if let readme = StartupTarget.readReadme(in: canonicalRootURL) {
+                show(readme, in: session, stack: stack)
             } else {
                 stack.editorController.loadDocument(text: "", stabilize: true)
                 stack.undoController.bind(to: stack.editorController, resetHistory: true)
                 refreshSessionMetadata(for: session, stack: stack)
+                session.awaitsFirstFile = true
             }
         } catch {
             warmCache.shellPool.recycle(
@@ -551,9 +559,7 @@ public final class WorkspaceCoordinator {
         warmCache.insert(stack, for: session.id, isRehydration: false)
         activeWorkspaceId = session.id
 
-        if autoWatchFiles {
-            startWatchingIfNeeded(session: session, rootURL: canonicalRootURL)
-        }
+        startWatching(session)
 
         mountAndLayout(session, stack)
 
@@ -634,12 +640,7 @@ public final class WorkspaceCoordinator {
         warmCache.insert(stack, for: session.id, isRehydration: false)
         activeWorkspaceId = session.id
 
-        if autoWatchFiles {
-            startWatchingIfNeeded(
-                session: session,
-                rootURL: standardizedURL.deletingLastPathComponent()
-            )
-        }
+        startWatching(session)
 
         mountAndLayout(session, stack)
 
@@ -802,6 +803,7 @@ public final class WorkspaceCoordinator {
             )
             target.residency = .warm(stack)
             warmCache.insert(stack, for: id, isRehydration: true)
+            openFirstFile(of: target)
             activeWorkspaceId = id
 
             var p5 = p4
@@ -913,13 +915,16 @@ public final class WorkspaceCoordinator {
         if session.kind != contents.kind {
             session.kind = contents.kind
             session.chromeMode = contents.kind.defaultChromeMode
+            session.watcherBox.stop()
+            session.worktreeSnapshot = nil
         }
-        session.worktreeSnapshot = contents.worktree
         session.gitBranch = contents.gitBranch
         session.setMissing(contents.missing)
 
-        if autoWatchFiles, contents.worktree != nil || contents.file != nil, let watchRoot = contents.kind.watchRootURL {
-            startWatchingIfNeeded(session: session, rootURL: watchRoot)
+        if case .workspace = contents.missing {
+            session.worktreeSnapshot = nil
+        } else {
+            startWatching(session)
         }
     }
 
@@ -929,7 +934,7 @@ public final class WorkspaceCoordinator {
             return true
         }
         let contents = readContents(pending.persisted, session.kind)
-        guard contents.worktree != nil else {
+        if case .workspace = contents.missing {
             return false
         }
         takeOver(contents, in: session)
@@ -973,10 +978,12 @@ public final class WorkspaceCoordinator {
             place = savedFile?.place ?? session.placesByFile[path]
         } else {
             showNoFile(in: session, stack: stack)
+            session.awaitsFirstFile = true
         }
 
         session.residency = .warm(stack)
         warmCache.insert(stack, for: session.id, isRehydration: true)
+        openFirstFile(of: session)
         sessionDidChange()
 
         editorController.goBack(to: place) {
@@ -1301,8 +1308,16 @@ public final class WorkspaceCoordinator {
         }
     }
 
+    /// Also waits for the first tree of every folder, and puts it in the window.
     public func waitForPendingWatcherStartups() {
         watcherStartupQueue.sync {}
+        for session in workspaces where session.worktreeSnapshot == nil {
+            if let root = session.workspaceRootURL,
+               let tree = session.watcherBox.watcher(of: CanonicalFilePath(url: root))?.waitForTree()
+            {
+                handleWatcherEvent(.worktreeUpdated(snapshot: tree, changedPaths: []), forWorkspaceId: session.id)
+            }
+        }
     }
 
     public func stopAllWatchers() {
@@ -1458,7 +1473,6 @@ public final class WorkspaceCoordinator {
         }
         let contents = WorkspaceContents(
             kind: session.kind,
-            worktree: session.worktreeSnapshot,
             gitBranch: session.gitBranch,
             file: file
         )
@@ -1482,6 +1496,7 @@ public final class WorkspaceCoordinator {
         session.activeRelativePath = nil
         session.fallbackDocumentTitle = "Untitled"
         session.scratchDirty = false
+        session.awaitsFirstFile = false
         stack.undoController.bind(to: stack.editorController, resetHistory: true)
         refreshSessionMetadata(for: session, stack: stack)
         watchLinkedFile(of: session)
@@ -1498,6 +1513,7 @@ public final class WorkspaceCoordinator {
         session.activeFileURL = standardized
         session.fallbackDocumentTitle = standardized.lastPathComponent
         session.scratchDirty = false
+        session.awaitsFirstFile = false
         if let rootURL = session.workspaceRootURL {
             session.activeRelativePath = Self.relativePath(for: standardized, under: rootURL)
         } else {
@@ -1533,10 +1549,6 @@ public final class WorkspaceCoordinator {
         )
     }
 
-    func startWatchingIfNeeded(session: WorkspaceSession, rootURL: URL) {
-        startWatching(rootURL, onlyThatFile: false, in: session.watcherBox, for: session.id)
-    }
-
     /// Watches the open file itself when a link takes it out of the folder that is watched already.
     func watchLinkedFile(of session: WorkspaceSession) {
         guard autoWatchFiles,
@@ -1547,12 +1559,12 @@ public final class WorkspaceCoordinator {
             session.linkedFileWatcherBox.stop()
             return
         }
-        startWatching(file.url, onlyThatFile: true, in: session.linkedFileWatcherBox, for: session.id)
+        startWatching(file.url, readsTree: false, in: session.linkedFileWatcherBox, for: session.id)
     }
 
-    private func startWatching(
+    func startWatching(
         _ rootURL: URL,
-        onlyThatFile: Bool,
+        readsTree: Bool,
         in watcherBox: WorkspaceWatcherBox,
         for workspaceId: WorkspaceID
     ) {
@@ -1560,6 +1572,7 @@ public final class WorkspaceCoordinator {
             return
         }
         let io = documentIO
+        let watchesChanges = autoWatchFiles
 
         watcherStartupQueue.async { [weak self] in
             guard watcherBox.isCurrent(generation: generation) else {
@@ -1568,7 +1581,7 @@ public final class WorkspaceCoordinator {
             do {
                 let watcher = try WorktreeFSEventsWatcher(
                     rootURL: rootURL,
-                    watchesOneFile: onlyThatFile,
+                    readsTree: readsTree,
                     documentIO: io,
                     deliveryQueue: .main
                 ) { [weak self] event in
@@ -1579,7 +1592,7 @@ public final class WorkspaceCoordinator {
                 guard watcherBox.isCurrent(generation: generation) else {
                     return
                 }
-                try watcher.start()
+                try watcher.start(watchesChanges: watchesChanges)
                 _ = watcherBox.installIfCurrent(watcher, generation: generation)
             } catch {
                 Task { @MainActor [weak self] in
@@ -1602,11 +1615,11 @@ public final class WorkspaceCoordinator {
 
         switch event {
         case .worktreeUpdated(let snapshot, _):
-            if let rootURL = session.workspaceRootURL,
-               CanonicalFilePath(url: rootURL).path == snapshot.rootPath
-            {
-                session.worktreeSnapshot = snapshot
-                session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
+            take(snapshot, in: session)
+
+        case .treeUnreadable(let error):
+            if session.worktreeSnapshot == nil {
+                session.treeFailure = UnavailableItem(error)
             }
 
         case .documentReloaded where session.editorInMemory?.isFileMissing == true || session.isPageHeld:
@@ -1627,7 +1640,7 @@ public final class WorkspaceCoordinator {
             watchLinkedFile(of: session)
         case .documentMissing(let url):
             lookForFile(at: url)
-        case .worktreeUpdated, .watcherError:
+        case .worktreeUpdated, .treeUnreadable, .watcherError:
             break
         }
         onWorkspaceWatcherEvent?(workspaceId, event)

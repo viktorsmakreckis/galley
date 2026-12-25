@@ -154,6 +154,8 @@ public final class PanelCoordinator: NSObject, GalleyPaletteFocusSource {
             quickSwitcherPanel.configureSearchSource(
                 .workspace(workspaceId: workspaceId, snapshot: snapshot)
             )
+        } else if controller.activeWorkspace?.isReadingTree == true {
+            quickSwitcherPanel.configureSearchSource(.unreadFolder)
         } else if let fileURL = controller.activeFileURL {
             let singleIndex = FuzzyIndex(paths: [fileURL.lastPathComponent])
             let workspaceId = controller.activeWorkspaceId
@@ -271,6 +273,19 @@ public final class PanelCoordinator: NSObject, GalleyPaletteFocusSource {
 
     public func invalidateSearchIndex(for workspaceId: WorkspaceID) {
         searchStore.invalidate(workspaceId: workspaceId)
+    }
+
+    /// Fills a Quick Switcher that was opened before the folder was read.
+    func treeWasRead() {
+        guard case .open(.quickSwitcher, _) = sessionState,
+              case .unreadFolder = quickSwitcherPanel.searchSource,
+              let workspaceId = windowController?.activeWorkspaceId,
+              let snapshot = windowController?.worktreeSnapshot
+        else {
+            return
+        }
+        quickSwitcherPanel.configureSearchSource(.workspace(workspaceId: workspaceId, snapshot: snapshot))
+        quickSwitcherPanel.updateQuery(quickSwitcherPanel.searchField.stringValue)
     }
 
     public func removeWorkspaceState(for workspaceId: WorkspaceID) {

@@ -1,29 +1,52 @@
 import Darwin
 import Foundation
 
+struct WorktreeFolderLinks: Sendable, Equatable {
+    /// The links whose folder is listed under them, with the real path of that folder.
+    var walked: [String: String] = [:]
+    /// The other links to folders.
+    var others: Set<String> = []
+    /// Links that lead nowhere now. Something can still appear there.
+    var broken: Set<String> = []
+
+    var isEmpty: Bool {
+        walked.isEmpty && others.isEmpty && broken.isEmpty
+    }
+}
+
 public struct WorktreeSnapshot: Sendable, Equatable {
     public let rootPath: String
     public let root: WorktreeNode
     public let relativePaths: [String]
     public let skippedCyclicSymlinks: [String]
     public let ignoreMatcher: GitIgnoreMatcher
+    let folderLinks: WorktreeFolderLinks
 
-    public init(
+    init(
         rootPath: String,
         root: WorktreeNode,
         relativePaths: [String],
         skippedCyclicSymlinks: [String],
-        ignoreMatcher: GitIgnoreMatcher
+        ignoreMatcher: GitIgnoreMatcher,
+        folderLinks: WorktreeFolderLinks
     ) {
         self.rootPath = rootPath
         self.root = root
         self.relativePaths = relativePaths
         self.skippedCyclicSymlinks = skippedCyclicSymlinks
         self.ignoreMatcher = ignoreMatcher
+        self.folderLinks = folderLinks
     }
 
-    /// Incrementally updates this snapshot for a batch of absolute or repo-relative changed paths.
-    public func applying(changedPaths: [String]) throws -> WorktreeSnapshot {
+    /// Incrementally updates this snapshot for a batch of absolute or repo-relative changed paths. Walks everything
+    /// again when a link to a folder may lead elsewhere now.
+    public func applying(
+        changedPaths: [String],
+        isCancelled: @escaping () -> Bool = { false }
+    ) throws -> WorktreeSnapshot {
+        func walkAgain() throws -> WorktreeSnapshot {
+            try WorktreeWalker.walk(rootPath: rootPath, isCancelled: isCancelled)
+        }
         guard !changedPaths.isEmpty else {
             return self
         }
@@ -35,29 +58,32 @@ public struct WorktreeSnapshot: Sendable, Equatable {
         for rawPath in changedPaths {
             if let excludePath = resolvedInfoExclude,
                matchesAbsolutePath(rawPath, canonicalTarget: excludePath) {
-                return try WorktreeWalker.walk(rootPath: rootPath)
+                return try walkAgain()
             }
 
             switch WorktreePath.resolveChangedPath(rawPath, rootPath: rootPath) {
             case .ignore:
                 continue
             case .root:
-                return try WorktreeWalker.walk(rootPath: rootPath)
+                return try walkAgain()
             case .relative(let relPath):
                 if relPath == ".gitignore" || relPath == ".git/info/exclude" {
-                    return try WorktreeWalker.walk(rootPath: rootPath)
+                    return try walkAgain()
                 }
                 if relPath == ".git" || relPath.hasPrefix(".git/") {
                     continue
                 }
-                if relPath.hasSuffix("/.gitignore") {
-                    let enclosingDir = String(relPath.dropLast("/.gitignore".count))
-                    candidates.append(enclosingDir)
-                } else {
-                    candidates.append(relPath)
+                for path in [relPath] + pathsThroughLinks(to: relPath) {
+                    if path.hasSuffix("/.gitignore") {
+                        candidates.append(String(path.dropLast("/.gitignore".count)))
+                    } else {
+                        candidates.append(path)
+                    }
                 }
             }
         }
+
+        candidates += folderLinks.broken.filter { access(WorktreePath.joinPath(rootPath, $0), F_OK) == 0 }
 
         guard !candidates.isEmpty else {
             return self
@@ -77,23 +103,29 @@ public struct WorktreeSnapshot: Sendable, Equatable {
         var currentRoot = root
         var currentMatcher = ignoreMatcher
         var filePaths = Set(relativePaths)
-        var cyclicSymlinks = Set(skippedCyclicSymlinks)
+        var hasFolderLinks = !folderLinks.isEmpty
+        var haveFoldersChanged = false
+
+        /// Before a folder or a link at `path` is taken out.
+        func noteChange(at path: String) {
+            let isFolder = currentRoot.node(at: path).map { $0.kind != .file } ?? false
+            haveFoldersChanged = haveFoldersChanged || isFolder
+                || folderLinks.others.contains(path) || folderLinks.broken.contains(path)
+        }
 
         func removeSubtreeData(at path: String) {
             let prefix = path + "/"
+            noteChange(at: path)
             currentRoot = Self.removingNode(in: currentRoot, at: path)
             filePaths.remove(path)
             filePaths = filePaths.filter { !$0.hasPrefix(prefix) }
-            cyclicSymlinks.remove(path)
-            cyclicSymlinks = cyclicSymlinks.filter { !$0.hasPrefix(prefix) }
             currentMatcher = currentMatcher.removingSubtreeRules(under: path)
         }
 
         func upsertFile(at path: String) {
             let prefix = path + "/"
+            noteChange(at: path)
             filePaths = filePaths.filter { !$0.hasPrefix(prefix) }
-            cyclicSymlinks.remove(path)
-            cyclicSymlinks = cyclicSymlinks.filter { !$0.hasPrefix(prefix) }
             currentMatcher = currentMatcher.removingSubtreeRules(under: path)
 
             let node = WorktreeNode(
@@ -109,17 +141,16 @@ public struct WorktreeSnapshot: Sendable, Equatable {
             let prefix = path + "/"
             filePaths.remove(path)
             filePaths = filePaths.filter { !$0.hasPrefix(prefix) }
-            cyclicSymlinks.remove(path)
-            cyclicSymlinks = cyclicSymlinks.filter { !$0.hasPrefix(prefix) }
 
+            haveFoldersChanged = haveFoldersChanged
+                || currentRoot.node(at: path)?.folderPaths != result.node.folderPaths
             currentRoot = Self.upsertingNode(in: currentRoot, at: path, newNode: result.node)
             filePaths.formUnion(result.relativePaths)
-            cyclicSymlinks.formUnion(result.skippedCyclicSymlinks)
             currentMatcher = currentMatcher.replacingSubtreeRules(under: path, with: result.directoryRules)
         }
 
         for target in targets {
-            let ancestorContext = inspectAncestors(forRelativePath: target, matcher: currentMatcher)
+            let ancestorRuleStack = ruleStack(above: target, matcher: currentMatcher)
             let targetBytes = Array(target.utf8)
 
             let absolutePath = WorktreePath.joinPath(rootPath, target)
@@ -143,7 +174,7 @@ public struct WorktreeSnapshot: Sendable, Equatable {
                 continue
             }
 
-            guard let ancestorContext else {
+            guard let ancestorRuleStack else {
                 removeSubtreeData(at: target)
                 continue
             }
@@ -154,7 +185,7 @@ public struct WorktreeSnapshot: Sendable, Equatable {
                 if GitIgnoreMatcher.isDirectEntryIgnored(
                     relativePathBytes: targetBytes[...],
                     isDirectory: false,
-                    ruleStack: ancestorContext.ruleStack
+                    ruleStack: ancestorRuleStack
                 ) {
                     removeSubtreeData(at: target)
                 } else {
@@ -165,80 +196,69 @@ public struct WorktreeSnapshot: Sendable, Equatable {
                 if GitIgnoreMatcher.isDirectEntryIgnored(
                     relativePathBytes: targetBytes[...],
                     isDirectory: true,
-                    ruleStack: ancestorContext.ruleStack
+                    ruleStack: ancestorRuleStack
                 ) {
-                    removeSubtreeData(at: target)
-                    continue
-                }
-                let dirIdentity = WorktreeFileIdentity(stat: entryStat)
-                if ancestorContext.activeAncestors.contains(dirIdentity) {
                     removeSubtreeData(at: target)
                     continue
                 }
                 let subtree = try WorktreeWalker.walkSubtree(
                     rootPath: rootPath,
                     relativePath: target,
-                    identity: dirIdentity,
-                    activeAncestors: ancestorContext.activeAncestors,
-                    ancestorRuleStack: ancestorContext.ruleStack
+                    ancestorRuleStack: ancestorRuleStack,
+                    isCancelled: isCancelled
                 )
+                hasFolderLinks = hasFolderLinks || subtree.hasFolderLinks
                 spliceDirectory(at: target, result: subtree)
 
             case S_IFLNK:
                 if GitIgnoreMatcher.isDirectEntryIgnored(
                     relativePathBytes: targetBytes[...],
                     isDirectory: false,
-                    ruleStack: ancestorContext.ruleStack
+                    ruleStack: ancestorRuleStack
                 ) {
                     removeSubtreeData(at: target)
                     continue
                 }
                 var targetStat = stat()
-                if stat(absolutePath, &targetStat) != 0 {
-                    let err = errno
-                    removeSubtreeData(at: target)
-                    if err == ELOOP {
-                        cyclicSymlinks.insert(target)
-                    }
-                    continue
+                guard stat(absolutePath, &targetStat) == 0, (targetStat.st_mode & S_IFMT) == S_IFREG else {
+                    return try walkAgain()
                 }
-                let targetMode = targetStat.st_mode & S_IFMT
-                if targetMode == S_IFREG {
-                    upsertFile(at: target)
-                } else if targetMode == S_IFDIR {
-                    let targetIdentity = WorktreeFileIdentity(stat: targetStat)
-                    if ancestorContext.activeAncestors.contains(targetIdentity) {
-                        removeSubtreeData(at: target)
-                        cyclicSymlinks.insert(target)
-                    } else {
-                        let subtree = try WorktreeWalker.walkSubtree(
-                            rootPath: rootPath,
-                            relativePath: target,
-                            identity: targetIdentity,
-                            activeAncestors: ancestorContext.activeAncestors,
-                            ancestorRuleStack: ancestorContext.ruleStack
-                        )
-                        spliceDirectory(at: target, result: subtree)
-                    }
-                } else {
-                    removeSubtreeData(at: target)
-                }
+                upsertFile(at: target)
 
             default:
                 removeSubtreeData(at: target)
             }
         }
 
+        if haveFoldersChanged, hasFolderLinks {
+            return try walkAgain()
+        }
+
         let sortedFiles = filePaths.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
-        let sortedCycles = cyclicSymlinks.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
 
         return WorktreeSnapshot(
             rootPath: rootPath,
             root: currentRoot,
             relativePaths: sortedFiles,
-            skippedCyclicSymlinks: sortedCycles,
-            ignoreMatcher: currentMatcher
+            skippedCyclicSymlinks: skippedCyclicSymlinks,
+            ignoreMatcher: currentMatcher,
+            folderLinks: folderLinks
         )
+    }
+
+    /// The file system reports a change under the real path. For an ignored folder that is listed through a link, that
+    /// isn't the path in the tree.
+    private func pathsThroughLinks(to relativePath: String) -> [String] {
+        guard !folderLinks.walked.isEmpty else {
+            return []
+        }
+        let changed = WorktreePath.joinPath(rootPath, relativePath)
+        return folderLinks.walked.compactMap { link, folder in
+            if changed.hasPrefix(folder + "/") {
+                return link + changed.dropFirst(folder.count)
+            }
+            return folder == changed || folder.hasPrefix(changed + "/") ? link : nil
+        }
     }
 
     private func matchesAbsolutePath(_ rawPath: String, canonicalTarget: String) -> Bool {
@@ -301,21 +321,8 @@ public struct WorktreeSnapshot: Sendable, Equatable {
         }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
 
-    private struct AncestorContext {
-        let activeAncestors: Set<WorktreeFileIdentity>
-        let ruleStack: [[GitIgnoreRule]]
-    }
-
-    private func inspectAncestors(
-        forRelativePath relativePath: String,
-        matcher: GitIgnoreMatcher
-    ) -> AncestorContext? {
-        var rootStat = stat()
-        guard stat(rootPath, &rootStat) == 0 else {
-            return nil
-        }
-
-        var ancestors: Set<WorktreeFileIdentity> = [WorktreeFileIdentity(stat: rootStat)]
+    /// `nil` for a path in a folder that isn't there or is ignored.
+    private func ruleStack(above relativePath: String, matcher: GitIgnoreMatcher) -> [[GitIgnoreRule]]? {
         var ruleStack: [[GitIgnoreRule]] = []
         if !matcher.infoExcludeRules.isEmpty {
             ruleStack.append(matcher.infoExcludeRules)
@@ -324,59 +331,30 @@ public struct WorktreeSnapshot: Sendable, Equatable {
             ruleStack.append(rootRules)
         }
 
-        let components = relativePath.split(separator: "/")
-        guard components.count > 1 else {
-            return AncestorContext(activeAncestors: ancestors, ruleStack: ruleStack)
-        }
-
         var relPrefix = ""
-        var absPrefix = rootPath
-        for index in 0..<(components.count - 1) {
-            let component = String(components[index])
-            relPrefix = relPrefix.isEmpty ? component : "\(relPrefix)/\(component)"
-            absPrefix = WorktreePath.joinPath(absPrefix, component)
+        for component in relativePath.split(separator: "/").dropLast() {
+            relPrefix = relPrefix.isEmpty ? String(component) : "\(relPrefix)/\(component)"
+            let absPrefix = WorktreePath.joinPath(rootPath, relPrefix)
 
             var linkStat = stat()
-            guard lstat(absPrefix, &linkStat) == 0 else {
+            var targetStat = stat()
+            guard lstat(absPrefix, &linkStat) == 0,
+                  stat(absPrefix, &targetStat) == 0,
+                  (targetStat.st_mode & S_IFMT) == S_IFDIR,
+                  !GitIgnoreMatcher.isDirectEntryIgnored(
+                      relativePathBytes: Array(relPrefix.utf8)[...],
+                      isDirectory: (linkStat.st_mode & S_IFMT) != S_IFLNK,
+                      ruleStack: ruleStack
+                  )
+            else {
                 return nil
             }
-
-            let mode = linkStat.st_mode & S_IFMT
-            let isSymlink = mode == S_IFLNK
-            let relBytes = Array(relPrefix.utf8)
-            if GitIgnoreMatcher.isDirectEntryIgnored(
-                relativePathBytes: relBytes[...],
-                isDirectory: !isSymlink,
-                ruleStack: ruleStack
-            ) {
-                return nil
-            }
-
-            let dirIdentity: WorktreeFileIdentity
-            if isSymlink {
-                var targetStat = stat()
-                guard stat(absPrefix, &targetStat) == 0,
-                      (targetStat.st_mode & S_IFMT) == S_IFDIR else {
-                    return nil
-                }
-                dirIdentity = WorktreeFileIdentity(stat: targetStat)
-            } else if mode == S_IFDIR {
-                dirIdentity = WorktreeFileIdentity(stat: linkStat)
-            } else {
-                return nil
-            }
-
-            if ancestors.contains(dirIdentity) {
-                return nil
-            }
-            ancestors.insert(dirIdentity)
 
             if let nestedRules = matcher.directoryRules[relPrefix], !nestedRules.isEmpty {
                 ruleStack.append(nestedRules)
             }
         }
-
-        return AncestorContext(activeAncestors: ancestors, ruleStack: ruleStack)
+        return ruleStack
     }
 
     private static func removingNode(in root: WorktreeNode, at relativePath: String) -> WorktreeNode {
@@ -461,5 +439,23 @@ public struct WorktreeSnapshot: Sendable, Equatable {
         }
 
         return WorktreeNode(name: node.name, relativePath: node.relativePath, kind: .directory(children: children))
+    }
+}
+
+private extension WorktreeNode {
+    func node(at path: String) -> WorktreeNode? {
+        var node = self
+        for name in path.split(separator: "/") {
+            guard let child = node.children.first(where: { $0.name == name }) else {
+                return nil
+            }
+            node = child
+        }
+        return node
+    }
+
+    /// This folder and every folder in it.
+    var folderPaths: [String] {
+        [relativePath] + children.filter { $0.kind != .file }.flatMap(\.folderPaths)
     }
 }

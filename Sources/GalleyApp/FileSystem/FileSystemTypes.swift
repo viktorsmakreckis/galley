@@ -170,6 +170,7 @@ public enum DocumentReloadOutcome: Sendable, Equatable {
 
 public enum WorktreeWatcherEvent: Sendable, Equatable {
     case worktreeUpdated(snapshot: WorktreeSnapshot, changedPaths: [String])
+    case treeUnreadable(WorktreeError)
     case documentReloaded(url: URL, outcome: DocumentReloadOutcome, state: BufferSyncState)
     case documentMissing(url: URL)
     case watcherError(String)

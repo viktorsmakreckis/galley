@@ -544,6 +544,7 @@ final class ChromeTests: XCTestCase {
 
         XCTAssertEqual(controller.layoutState.mode, .technicalIDE)
         XCTAssertEqual(controller.activeRelativePath, "README.md")
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("README.md"))
         XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("docs/guide.md"))
         XCTAssertTrue(controller.worktreeSidebarView.containsDisplayedRelativePath("Resources/Info.plist"))

@@ -80,7 +80,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     private enum LifecycleState: Sendable {
         case stopped
-        case running(stream: StreamHandle, callbackBox: FSEventsCallbackBox, generation: UInt64)
+        /// Without a stream, nothing but the tree is read.
+        case running(stream: StreamHandle?, callbackBox: FSEventsCallbackBox)
     }
 
     private struct GenerationState: Sendable {
@@ -93,7 +94,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     public let rootPath: CanonicalFilePath
 
-    private let watchesOneFile: Bool
+    private let readsTree: Bool
     private let documentIO: CoordinatedDocumentIO
     private let latency: CFTimeInterval
     private let signposts: GalleySignposts
@@ -107,13 +108,13 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private let streamControlLock = NSLock()
     private let lifecycleLock = OSAllocatedUnfairLock(initialState: LifecycleState.stopped)
     private let generationLock = OSAllocatedUnfairLock(initialState: GenerationState())
-    private let snapshotLock: OSAllocatedUnfairLock<WorktreeSnapshot>
+    private let snapshotLock = OSAllocatedUnfairLock<WorktreeSnapshot?>(initialState: nil)
 
-    /// With `watchesOneFile`, `rootURL` is a document, which doesn't have to exist yet. Nothing around it
-    /// is read or watched.
+    /// Without `readsTree`, only the open documents at or below `rootURL` are watched, and no folder is read. Then it
+    /// can be a document itself, which doesn't have to exist yet.
     public init(
         rootURL: URL,
-        watchesOneFile: Bool = false,
+        readsTree: Bool = true,
         documentIO: CoordinatedDocumentIO,
         latency: CFTimeInterval = 0.15,
         signposts: GalleySignposts = .shared,
@@ -124,17 +125,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
             throw WorktreeWatcherError.invalidRootURL(rootURL)
         }
 
-        let initialSnapshot = watchesOneFile
-            ? WorktreeSnapshot(
-                rootPath: CanonicalFilePath(url: rootURL).path,
-                root: WorktreeNode(name: rootURL.lastPathComponent, relativePath: "", kind: .file),
-                relativePaths: [],
-                skippedCyclicSymlinks: [],
-                ignoreMatcher: GitIgnoreMatcher()
-            )
-            : try WorktreeWalker.walk(rootURL: rootURL)
-        self.watchesOneFile = watchesOneFile
-        self.rootPath = CanonicalFilePath(path: initialSnapshot.rootPath)
+        self.readsTree = readsTree
+        self.rootPath = CanonicalFilePath(url: rootURL)
         self.documentIO = documentIO
         self.latency = latency
         self.signposts = signposts
@@ -147,15 +139,14 @@ public final class WorktreeFSEventsWatcher: Sendable {
         workerQueue.setSpecific(key: Self.workerQueueKey, value: 1)
         self.streamQueue = streamQueue
         self.workerQueue = workerQueue
-
-        self.snapshotLock = OSAllocatedUnfairLock(initialState: initialSnapshot)
     }
 
     deinit {
         stop()
     }
 
-    public var currentSnapshot: WorktreeSnapshot {
+    /// `nil` until the tree was read for the first time.
+    public var currentSnapshot: WorktreeSnapshot? {
         snapshotLock.withLock { $0 }
     }
 
@@ -163,8 +154,10 @@ public final class WorktreeFSEventsWatcher: Sendable {
         generationLock.withLock { $0.activeGeneration != nil }
     }
 
-    /// Starts watching the workspace root idempotently.
-    public func start() throws {
+    /// Reads the tree in the background, and watches the root for changes. A second call does nothing.
+    ///
+    /// Without `watchesChanges`, it only reads the tree.
+    public func start(watchesChanges: Bool = true) throws {
         streamControlLock.lock()
         defer { streamControlLock.unlock() }
 
@@ -190,6 +183,13 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 requiresFullRescan: requiresFullRescan,
                 generation: generation
             )
+        }
+
+        guard watchesChanges else {
+            generationLock.withLock { $0.activeGeneration = generation }
+            lifecycleLock.withLock { $0 = .running(stream: nil, callbackBox: callbackBox) }
+            readWholeTree(generation: generation)
+            return
         }
 
         let retainedBoxPtr = Unmanaged.passRetained(callbackBox).toOpaque()
@@ -237,14 +237,18 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let streamHandle = StreamHandle(ref: streamRef)
         generationLock.withLock { $0.activeGeneration = generation }
         lifecycleLock.withLock {
-            $0 = .running(
-                stream: streamHandle,
-                callbackBox: callbackBox,
-                generation: generation
-            )
+            $0 = .running(stream: streamHandle, callbackBox: callbackBox)
         }
 
-        guard FSEventStreamStart(streamRef) else {
+        // The first change waits for the tree, which is read after the stream has started. So no change is lost.
+        let hasStarted = streamQueue.sync {
+            let hasStarted = FSEventStreamStart(streamRef)
+            if hasStarted {
+                readWholeTree(generation: generation)
+            }
+            return hasStarted
+        }
+        guard hasStarted else {
             lifecycleLock.withLock { $0 = .stopped }
             generationLock.withLock { $0.activeGeneration = nil }
             callbackBox.invalidate()
@@ -255,11 +259,33 @@ public final class WorktreeFSEventsWatcher: Sendable {
         }
     }
 
-    /// Stops and releases the active `FSEventStream` idempotently.
+    /// Reads the whole tree once more, unless the first read is still on its way.
+    func readTreeAgain() {
+        if let generation = generationLock.withLock({ $0.activeGeneration }), currentSnapshot != nil {
+            readWholeTree(generation: generation)
+        }
+    }
+
+    /// Returns the tree when the read that is running has ended.
+    func waitForTree() -> WorktreeSnapshot? {
+        workerQueue.sync {}
+        return currentSnapshot
+    }
+
+    private func readWholeTree(generation: UInt64) {
+        guard readsTree else {
+            return
+        }
+        workerQueue.async { [weak self] in
+            self?.updateTree(changedPaths: nil, generation: generation)
+        }
+    }
+
+    /// Stops and releases the active `FSEventStream` idempotently. A walk that is running ends early.
     public func stop() {
         streamControlLock.lock()
-        let running = lifecycleLock.withLock { state -> (StreamHandle, FSEventsCallbackBox)? in
-            guard case .running(let stream, let callbackBox, _) = state else {
+        let running = lifecycleLock.withLock { state -> (StreamHandle?, FSEventsCallbackBox)? in
+            guard case .running(let stream, let callbackBox) = state else {
                 return nil
             }
             state = .stopped
@@ -274,9 +300,11 @@ public final class WorktreeFSEventsWatcher: Sendable {
         callbackBox.invalidate()
         coalescer.reset()
 
-        FSEventStreamStop(stream.ref)
-        FSEventStreamInvalidate(stream.ref)
-        FSEventStreamRelease(stream.ref)
+        if let stream {
+            FSEventStreamStop(stream.ref)
+            FSEventStreamInvalidate(stream.ref)
+            FSEventStreamRelease(stream.ref)
+        }
         streamControlLock.unlock()
     }
 
@@ -285,7 +313,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
         if DispatchQueue.getSpecific(key: Self.streamQueueKey) == nil {
             streamControlLock.lock()
             let activeStream = lifecycleLock.withLock { state -> StreamHandle? in
-                guard case .running(let stream, _, _) = state else {
+                guard case .running(let stream, _) = state else {
                     return nil
                 }
                 return stream
@@ -346,32 +374,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let signpostState = signposts.beginInterval(.worktreeReload)
         defer { signposts.endInterval(.worktreeReload, signpostState) }
 
-        let previousSnapshot = snapshotLock.withLock { $0 }
-        do {
-            let updatedSnapshot: WorktreeSnapshot
-            if watchesOneFile {
-                updatedSnapshot = previousSnapshot
-            } else if batch.requiresFullRescan {
-                updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path)
-            } else {
-                updatedSnapshot = try previousSnapshot.applying(changedPaths: batch.paths)
-            }
-
-            guard isActive(generation: generation) else {
-                return
-            }
-
-            if updatedSnapshot != previousSnapshot {
-                snapshotLock.withLock { $0 = updatedSnapshot }
-                emit(
-                    .worktreeUpdated(snapshot: updatedSnapshot, changedPaths: batch.paths),
-                    generation: generation
-                )
-            }
-        } catch WorktreeError.rootNotFound {
-            // The documents in it are reported missing below.
-        } catch {
-            emit(.watcherError("Worktree update failed: \(error)"), generation: generation)
+        if readsTree {
+            updateTree(changedPaths: batch.requiresFullRescan ? nil : batch.paths, generation: generation)
         }
 
         let affectedBuffers = resolveAffectedBuffers(for: batch)
@@ -382,6 +386,36 @@ public final class WorktreeFSEventsWatcher: Sendable {
             reportChange(of: buffer, generation: generation)
         }
         reportLinks(in: batch, generation: generation)
+    }
+
+    /// Reads everything when `changedPaths` is `nil`.
+    private func updateTree(changedPaths: [String]?, generation: UInt64) {
+        let isCancelled = { [weak self] in
+            self?.isActive(generation: generation) != true
+        }
+        let previousSnapshot = currentSnapshot
+        do {
+            let updatedSnapshot: WorktreeSnapshot
+            if let changedPaths, let previousSnapshot {
+                updatedSnapshot = try previousSnapshot.applying(changedPaths: changedPaths, isCancelled: isCancelled)
+            } else {
+                updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path, isCancelled: isCancelled)
+            }
+
+            if !isCancelled(), updatedSnapshot != previousSnapshot {
+                snapshotLock.withLock { $0 = updatedSnapshot }
+                emit(
+                    .worktreeUpdated(snapshot: updatedSnapshot, changedPaths: changedPaths ?? []),
+                    generation: generation
+                )
+            }
+        } catch WorktreeError.rootNotFound where previousSnapshot != nil {
+            // The documents in it are reported missing.
+        } catch let error as WorktreeError {
+            emit(.treeUnreadable(error), generation: generation)
+        } catch {
+            // The walk was cancelled.
+        }
     }
 
     /// A buffer is known by its real file. Nothing happens there when a link to it goes away, comes back or changes.

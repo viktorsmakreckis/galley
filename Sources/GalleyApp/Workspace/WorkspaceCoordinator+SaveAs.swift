@@ -41,9 +41,7 @@ extension WorkspaceCoordinator {
             }
         } else {
             owner.kind = .standaloneFile(fileURL: fileURL)
-            if autoWatchFiles {
-                startWatchingIfNeeded(session: owner, rootURL: fileURL.deletingLastPathComponent())
-            }
+            startWatching(owner)
         }
 
         makeSharedDocumentIOGuard(for: previousURL, excluding: owner.id)?()

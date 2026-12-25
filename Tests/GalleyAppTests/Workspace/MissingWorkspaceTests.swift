@@ -148,6 +148,8 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertPage(desk, about: "a.md")
         XCTAssertTrue(page(desk).closeButton.isHidden)
         XCTAssertFalse(desk.controller.chromeRootView.sidebarContainerView.isHidden)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        assertPage(desk, about: "a.md")
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["b.md"])
         XCTAssertNil(desk.controller.worktreeSidebarView.activeRelativePath)
         XCTAssertFalse(desk.controller.statusStripView.showsFileDetails)
@@ -171,7 +173,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         try await waitUntil { self.page(desk).isHidden }
         assertText(desk, files["notes/a.md"]!)
         XCTAssertEqual(desk.editor.textView.selectedRange().location, 10)
-        XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md"])
+        try await waitUntil { desk.controller.worktreeSidebarView.snapshot?.relativePaths == ["a.md", "b.md"] }
     }
 
     /// Its file is gone, but the text isn't.
@@ -359,6 +361,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         let desk = try makeDesk(files)
         let delegate = try launch(["--open", desk.root.path], on: desk)
         let controller = try XCTUnwrap(delegate.windowController)
+        controller.workspaceCoordinator.waitForPendingWatcherStartups()
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: desk.url("notes/b.md").path)
         controller.worktreeSidebarView.onSelectFile?("b.md")
         let sheet = try XCTUnwrap(controller.window?.attachedSheet)

@@ -68,7 +68,7 @@ public struct GitIgnoreMatcher: Sendable, Equatable {
 
     /// Loads `.git/info/exclude`, root `.gitignore`, and all non-ignored nested `.gitignore` files from disk.
     public static func load(rootPath: String) throws -> GitIgnoreMatcher {
-        try WorktreeWalker.loadIgnoreMatcher(rootPath: rootPath)
+        try WorktreeWalker.walk(rootPath: rootPath).ignoreMatcher
     }
 
     /// Loads `.git/info/exclude`, root `.gitignore`, and all non-ignored nested `.gitignore` files from disk.
