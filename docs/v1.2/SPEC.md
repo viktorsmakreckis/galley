@@ -140,6 +140,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- `LineBox(font:multiple:)` in `EditorTheme` says how tall a line is and how much room is above and below the letters. All three are whole points.
 	- Paragraph styles set only `minimumLineHeight`. Remove `lineHeightMultiple`. The two disagree today, which puts lines and card borders between pixels.
 	- TextKit puts the letters too low. `GalleyLayoutFragment.textRise` says by how much, and drawing lifts them by that amount. Everything drawn next to letters uses the same number. That is line numbers, bullets, checkboxes, hanging marks, the language badge and Find highlights. Remove their own corrections, or they correct twice.
+	- Each line of a wrapped heading has its own `textRise`, because a line of only inline code has smaller letters.
 	- In Monospace Writer, a first line of code that is too long for the margin ends in `…`. While the caret is in it, the margin shows the part in front of the caret.
 - **Not `lineSpacing`.** Issue #46 suggests it. It fixes the caret, but a code block keeps its extra space above, and text below can move when marks appear.
 - **Table rows keep their height.** Today the text below a table moves by up to 39 pt when the caret enters or leaves a row. A raw row takes the height of the finished row, unless its Markdown needs an extra line.

@@ -290,13 +290,29 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     /// stand in the middle of the line, and with that of the caret, the selection and the card. The layout stays as
     /// it is. Everything that is drawn on the baseline has to move by the same.
     var textRise: CGFloat {
+        textLineFragments.first.map(textRise(of:)) ?? 0
+    }
+
+    /// Not the same in every line. In a wrapped heading, a line of only inline code has smaller letters.
+    private func textRise(of line: NSTextLineFragment) -> CGFloat {
         guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
-              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat,
-              let line = textLineFragments.first
+              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat
         else {
             return 0
         }
         return room - (line.typographicBounds.height - line.glyphOrigin.y)
+    }
+
+    private func drawLines(at origin: CGPoint, in context: CGContext) {
+        let rise = textRise
+        guard textLineFragments.contains(where: { abs(textRise(of: $0) - rise) > 0.01 }) else {
+            super.draw(at: CGPoint(x: origin.x, y: origin.y - rise), in: context)
+            return
+        }
+        for line in drawnLines(at: origin, in: context) {
+            let place = line.typographicBounds.origin
+            line.draw(at: CGPoint(x: origin.x + place.x, y: origin.y + place.y - textRise(of: line)), in: context)
+        }
     }
 
     static let leastRawRowPadding: CGFloat = 4
@@ -501,7 +517,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
 
             if row.isActive {
-                super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
+                drawLines(at: renderingOrigin, in: context)
             }
             if let marker = decoration.hangingMarker {
                 drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -524,7 +540,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             drawBlockquoteBars(depth: decoration.blockquoteDepth, at: renderingOrigin, in: context)
         }
 
-        super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
+        drawLines(at: renderingOrigin, in: context)
 
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -644,7 +660,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         let baseline = CGPoint(
             x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
-            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise(of: line)
         )
         drawCTLine(ctLine, at: baseline, in: context)
 
@@ -760,11 +776,13 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         layoutManager.enumerateTextSegments(in: textRange, type: .highlight, options: [.rangeNotRequired]) {
             _, segment, baseline, _ in
             if segment.width >= 0.5 || lower == upper {
+                let y = segment.midY - layoutFragmentFrame.minY
+                let line = textLineFragments.last { $0.typographicBounds.minY <= y }
                 boxes.append(
                     MatchHighlightStyle.box(
                         minX: segment.minX + toDrawing.dx,
                         maxX: segment.maxX + toDrawing.dx,
-                        baseline: segment.minY + baseline - textRise + toDrawing.dy,
+                        baseline: segment.minY + baseline - (line.map(textRise(of:)) ?? textRise) + toDrawing.dy,
                         font: font
                     )
                 )

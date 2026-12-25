@@ -327,6 +327,31 @@ final class LineMetricsAndSpacingTests: XCTestCase {
         return layoutManager.usageBoundsForTextContainer.height
     }
 
+    /// A line of only code has smaller letters, but the lines of a heading still stand evenly under each other.
+    func testALineOfOnlyCodeStandsLikeTheOtherLinesOfItsHeading() throws {
+        let code = "`HHH " + String(repeating: "code HHH ", count: 40) + "end`"
+        for heading in ["# Words HHH \(code) and HHH", "## \(code) and HHH", "## Words HHH \(code)"] {
+            for mode in EditorChromeMode.allCases {
+                let editor = open(heading + "\n\nLast\n", mode)
+                defer { editor.window.close() }
+                let shot = Shot(of: editor.controller.scrollView)
+                let text = editor.text as NSString
+                var below: Set<Double> = []
+                var found = text.range(of: "HHH")
+                while found.location != NSNotFound {
+                    let box = shot.box(editor.frame(at: found.location))
+                    let ground = shot.color(box.minX, box.minY + 8 * shot.scale)
+                    let ink = try XCTUnwrap(shot.ink(in: box, on: ground, by: 100))
+                    below.insert(shot.space(around: ink, in: box).below)
+                    let next = NSMaxRange(found)
+                    found = text.range(of: "HHH", range: NSRange(location: next, length: text.length - next))
+                }
+                let difference = try XCTUnwrap(below.max()) - XCTUnwrap(below.min())
+                XCTAssertLessThanOrEqual(difference, 0.5, "\(heading.prefix(8)) \(mode): \(below.sorted())")
+            }
+        }
+    }
+
     func testALongFirstLineOfCodeIsNotCutOffInTheMargin() {
         for line in ["```swift title=\"Sources/App.swift\"", "```javascript", String(repeating: "~", count: 30)] {
             let editor = open("Intro\n\n\(line)\ncode\n\nLast\n", .monospaceWriter)
