@@ -18,7 +18,8 @@ public enum LinkOpenPolicy {
     public static func decision(for url: URL, displayText: String) -> LinkOpenDecision {
         let named = hostNamed(by: displayText)
         let falseHost = named == host(of: url) ? nil : named
-        if falseHost == nil, ["http", "https", "mailto"].contains(url.scheme?.lowercased()) {
+        let isClearText = named != nil || webScheme(atStartOf: visible(displayText)) == nil
+        if falseHost == nil, isClearText, opensWithoutQuestion(url) {
             return .open
         }
         return .ask(LinkOpenQuestion(
@@ -27,19 +28,49 @@ public enum LinkOpenPolicy {
         ))
     }
 
-    /// The host when `text` is a web address: it starts with `http://`, `https://` or `www.`, or is only a host name.
+    private static func opensWithoutQuestion(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            return LinkAddress.hasClearHost(url)
+        case "mailto":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The host when `text` is a web address: it starts with `http:`, `https:`, `www.` or a host name, or has `http://` or
+    /// `https://` in it.
     static func hostNamed(by text: String) -> String? {
-        // Characters that nobody can see must not hide what the text looks like.
-        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        let text = visible(text)
+        if let scheme = webScheme(atStartOf: text) {
+            return host(afterScheme: text[scheme.upperBound...])
+        }
+        if text.lowercased().hasPrefix("www.") || isHostName(String(text.prefix { !"/\\?#".contains($0) })) {
+            return host(atStartOf: text[...])
+        }
+        return text.range(of: "https?://", options: [.regularExpression, .caseInsensitive])
+            .flatMap { host(afterScheme: text[$0.upperBound...]) }
+    }
+
+    /// Characters that nobody can see must not hide what the text looks like.
+    private static func visible(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{3002}", with: ".")
-        for scheme in ["https://", "http://"] where visible.lowercased().hasPrefix(scheme) {
-            return host(atStartOf: visible.dropFirst(scheme.count))
+    }
+
+    private static func webScheme(atStartOf text: String) -> Range<String.Index>? {
+        text.range(of: "^https?:", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func host(afterScheme rest: Substring) -> String? {
+        if let host = host(atStartOf: rest.drop { "/\\".contains($0) }) {
+            return host
         }
-        if visible.lowercased().hasPrefix("www.") || isHostName(visible) {
-            return host(atStartOf: visible[...])
-        }
-        return nil
+        // `https:// example.com` still looks like that host, but `https:// or` does not.
+        let next = host(atStartOf: rest.drop { "/\\".contains($0) || $0.isWhitespace })
+        return next.flatMap { isHostName($0) ? $0 : nil }
     }
 
     private static func host(atStartOf address: Substring) -> String? {

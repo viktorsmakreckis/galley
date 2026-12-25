@@ -58,7 +58,10 @@ final class LinkOpenPolicyTests: XCTestCase {
             ("münchen.de", "https://xn--mnchen-3ya.de"),
             ("https://xn--mnchen-3ya.de", "https://münchen.de"),
             ("ex\u{AD}ample.com", "https://example.com"),
-            ("**example**.com", "https://example.com")
+            ("**example**.com", "https://example.com"),
+            ("docs", "https://münchen.de/ü%20x"),
+            ("docs", "http://me:pw@[::1]:8080/x"),
+            ("docs", "http://my_host-1:3000")
         ] {
             try assertOpens("[\(text)](\(address))")
         }
@@ -69,6 +72,10 @@ final class LinkOpenPolicyTests: XCTestCase {
         for text in [
             "https://apple.com", "HTTP://WWW.Apple.com/login", "www.apple.com", "apple.com", "apple.com:443", " apple.com. ",
             "https://apple.com – sign in", "https://evil.example@apple.com",
+            "https:///apple.com/login", "https:/apple.com", "https:apple.com", "https:\\\\\\\\apple.com", "https:// apple.com",
+            "https://\napple.com", "apple.com/login", "Apple.com?x=1", "apple.com#a", "apple.com:443/login", "apple.com\\\\login",
+            "apple.com/?to=https://evil.example", "Visit https://apple.com", "🔒 https://apple.com", "→ HTTP://apple.com/login",
+            "(https://apple.com)", "“https://apple.com”", "https://apple.com or https://evil.example",
             "`apple.com`", "**apple**.com", "~~apple.com~~", "![apple.com](logo.png)", "apple&#46;com", "apple\\.com",
             "ap\u{200B}ple.com", "\u{202A}apple.com", "apple\u{3002}com", "<b>apple.com</b>", "https://apple.com…"
         ] {
@@ -77,7 +84,7 @@ final class LinkOpenPolicyTests: XCTestCase {
         try assertAsks("[https://apple.com](https://apple.com@evil.example/)", "https://apple.com@evil.example/", not: "apple.com")
         try assertAsks("[apple.com](https://support.apple.com/)", "https://support.apple.com/", not: "apple.com")
         try assertAsks("[apple.com][r]\n\n[r]: \(evil)\n", evil, not: "apple.com")
-        try assertAsks("[apple.com](https:evil.example)", "https:evil.example", not: "apple.com")
+        try assertAsks("[apple.com](https:evil.example)", "https://evil.example", not: "apple.com")
         try assertAsks("[apple.com](mailto:x@evil.example)", "mailto:x@evil.example", not: "apple.com")
         try assertAsks("[apple.com](smb://evil.example/x)", "smb://evil.example/x", not: "apple.com")
         // Only the second letter of the script tells them apart, so the address shows it.
@@ -89,8 +96,9 @@ final class LinkOpenPolicyTests: XCTestCase {
     func testTextThatOnlyHasDotsInItIsNoHost() throws {
         for text in [
             "node.js", "README.md", "setup.py", "main.rs", "install.sh", "main.tf", "e.g.", "i.e.", "U.S.", "v1.2", "1.2.3.4",
-            "os.path", "System.out", "Array.from", "see apple.com", "apple", "apple.com/login", "localhost:3000", "a..com",
-            "-a.com", "...", "12:30", "me@apple.com", "http://", "https:// apple.com", "docs", "", "👍.com"
+            "os.path", "System.out", "Array.from", "see apple.com", "apple", "localhost:3000", "a..com",
+            "-a.com", "...", "12:30", "me@apple.com", "http://", "docs", "", "👍.com",
+            "and/or", "TCP/IP", "src/main.pl", "README.md/x", "a.b/c", "http or https", "Use http:// or https://"
         ] {
             XCTAssertNil(LinkOpenPolicy.hostNamed(by: text), text)
         }
@@ -100,6 +108,56 @@ final class LinkOpenPolicyTests: XCTestCase {
         for text in ["notion.so", "allegro.pl", "bbc.co.uk", "t.co", "x.ai", "europa.eu", "ASP.NET"] {
             XCTAssertEqual(LinkOpenPolicy.hostNamed(by: text), text.lowercased())
         }
+    }
+
+    func testTextThatStartsLikeAnAddressButNamesNoHostAsks() throws {
+        for text in ["https://", "http:", "HTTPS:///", "https:// sign in", "https://?x"] {
+            try assertAsks("[\(text)](https://evil.example/x)", "https://evil.example/x")
+        }
+    }
+
+    func testASameHostInFrontOfAPathOrInsideATextOpensAtOnce() throws {
+        for text in [
+            "github.com/a/b", "GitHub.com:443/a", "github.com?tab=x", "https:///github.com", "Visit https://github.com/a.",
+            "https://github.com/a?from=https://example.com"
+        ] {
+            try assertOpens("[\(text)](https://www.github.com/a/b)")
+        }
+    }
+
+    /// Browsers read all of these as `https://evil.example/x`.
+    func testTheSlashesAfterTheSchemeAreWrittenOut() throws {
+        let long = String(repeating: "paypal.com.", count: 40)
+        let tail = String(repeating: "b", count: 500)
+        for slashes in ["", "/", "//", "///", "/////", "\\", "\\\\", "/\\/", "/ /", "/\t/", "/\u{FE0F}/"] {
+            let name = slashes.debugDescription
+            let target = LinkTargetResolver.target(forDestination: "https:\(slashes)evil.example/x")
+            XCTAssertEqual(target, .externalURL(URL(string: "https://evil.example/x")!), name)
+            guard case .externalURL(let url) = LinkTargetResolver.target(forDestination: "https:\(slashes)\(long)evil.example/\(tail)") else {
+                XCTFail(name)
+                continue
+            }
+            for limit in [200, 300] {
+                XCTAssertTrue(LinkAddress.shortened(url, limit: limit).contains(".paypal.com.evil.example/bbb"), name)
+            }
+        }
+        XCTAssertEqual(LinkTargetResolver.target(forDestination: "///evil.example"), .externalURL(URL(string: "https://evil.example")!))
+        XCTAssertEqual(LinkTargetResolver.target(forDestination: "smb:///x"), .externalURL(URL(string: "smb:///x")!))
+    }
+
+    /// A browser may drop such characters, so the real host could stand far from the end.
+    func testAnAddressWithAnUnclearHostAsksAndShowsItWhole() throws {
+        let hidden = String(repeating: "%C2%AD", count: 200)
+        for address in [
+            "https://evil.example\(hidden)/x", "https:%5C%5Cevil.example/x", "https://evil.example%2F.apple.com/x", "https://?evil.example"
+        ] {
+            try assertAsks("[docs](\(address))", address.replacingOccurrences(of: "https:%", with: "https://%"))
+        }
+    }
+
+    func testALongPortLeavesTheHostInSight() throws {
+        let url = try XCTUnwrap(URL(string: "https://evil.example:\(String(repeating: "0", count: 200))443/x"))
+        XCTAssertEqual(LinkAddress.shortened(url, limit: 200), "https://evil.example:0000…0443/x")
     }
 
     func testALongAddressKeepsTheHostInSight() throws {

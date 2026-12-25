@@ -3,23 +3,55 @@ import Foundation
 /// Writes an address or a path so that a reader can trust it.
 public enum LinkAddress {
     /// Cuts a long address where it matters least. The scheme and the end of the host always stay: whoever wrote the
-    /// link picks everything else, and could push the host out of sight.
+    /// link picks everything else, and could push the host out of sight. An unclear host stays whole.
     public static func shortened(_ url: URL, limit: Int) -> String {
         let address = url.absoluteString
         guard address.count > limit else {
             return address
         }
-        guard let schemeEnd = address.range(of: "://")?.upperBound else {
+        guard let parts = Parts(of: address) else {
             return shortened(address, limit: limit)
         }
-        let authority = address[schemeEnd...].prefix { !"/?#".contains($0) }
-        let rest = address[authority.endIndex...]
-        let hostStart = authority.lastIndex(of: "@").map(authority.index(after:)) ?? authority.startIndex
-        let user = shortened(String(authority[..<hostStart]), limit: 30)
-        let host = authority[hostStart...]
-        let shownHost = host.count > 100 ? "…" + host.suffix(99) : String(host)
-        let start = address[..<schemeEnd] + user + shownHost
-        return start + shortened(String(rest), limit: max(40, limit - start.count))
+        let host = parts.host.count > 100 && parts.hasClearHost ? "…" + parts.host.suffix(99) : String(parts.host)
+        let user = shortened(String(parts.user), limit: 30)
+        let port = shortened(String(parts.port), limit: 10)
+        let start = "\(parts.scheme)\(user)\(host)\(port)"
+        return start + shortened(String(parts.rest), limit: max(40, limit - start.count))
+    }
+
+    /// Whether every program reads the same host. A browser drops or changes some characters that are written as `%XX`.
+    static func hasClearHost(_ url: URL) -> Bool {
+        Parts(of: url.absoluteString)?.hasClearHost ?? false
+    }
+
+    private struct Parts {
+        /// With `://`.
+        let scheme: Substring
+        /// With `@`, or empty.
+        let user: Substring
+        let host: Substring
+        /// With `:`, or empty.
+        let port: Substring
+        let rest: Substring
+
+        init?(of address: String) {
+            guard let schemeEnd = address.range(of: "://")?.upperBound else {
+                return nil
+            }
+            let authority = address[schemeEnd...].prefix { !"/?#".contains($0) }
+            let hostStart = authority.lastIndex(of: "@").map(authority.index(after:)) ?? authority.startIndex
+            let hostAndPort = authority[hostStart...]
+            let portStart = hostAndPort.range(of: ":[0-9]*$", options: .regularExpression)?.lowerBound ?? authority.endIndex
+            scheme = address[..<schemeEnd]
+            user = authority[..<hostStart]
+            host = authority[hostStart..<portStart]
+            port = authority[portStart...]
+            rest = address[authority.endIndex...]
+        }
+
+        var hasClearHost: Bool {
+            host.range(of: "^([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])$", options: .regularExpression) != nil
+        }
     }
 
     /// Keeps both ends of a path or a name. Characters that are invisible, or that turn the direction of the text

@@ -284,6 +284,7 @@ final class LinkNavigationEditorTests: XCTestCase {
         for (destination, address) in [
             ("https://example.com/a?b#c", "https://example.com/a?b#c"),
             ("//example.com", "https://example.com"),
+            ("https:\\\\example.com/a", "https://example.com/a"),
             ("smb://host/share", "smb://host/share"),
             ("b%20c.md#two", folder + "/docs/b c.md#two"),
             ("../gone.md", folder + "/gone.md"),
@@ -300,6 +301,15 @@ final class LinkNavigationEditorTests: XCTestCase {
         let long = browser.controller.address(of: .relativeFile(path: String(repeating: "folder/", count: 100) + "end.md", anchor: nil))
         XCTAssertEqual(long.count, 300)
         XCTAssertTrue(long.hasSuffix("/end.md"))
+    }
+
+    func testTheAddressThatTheTipShowsIsTheOneThatOpens() throws {
+        let browser = try makeBrowser(["a.md": "[docs](https:///evil.example/x)\n"])
+        try browser.open("a.md")
+        browser.follow("[docs]")
+        XCTAssertEqual(browser.openedURLs.map(\.absoluteString), ["https://evil.example/x"])
+        let target = try XCTUnwrap(LinkTargetResolver.target(forDestination: "https:///evil.example/x"))
+        XCTAssertEqual(browser.controller.address(of: target), "https://evil.example/x")
     }
 
     func testAFileURLOpensInGalley() throws {

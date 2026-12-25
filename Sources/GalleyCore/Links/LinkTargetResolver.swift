@@ -169,8 +169,21 @@ public enum LinkTargetResolver {
         return visible
     }
 
-    private static func externalURL(_ string: String) -> ResolvedLinkTarget? {
-        URL(string: string).map(ResolvedLinkTarget.externalURL)
+    private static func externalURL(_ address: String) -> ResolvedLinkTarget? {
+        URL(string: withTwoSlashes(address)).map(ResolvedLinkTarget.externalURL)
+    }
+
+    /// Browsers find the host after any number of slashes and backslashes, also none. Written as `https://`, everyone
+    /// reads the same host: the tip, the question and the app that opens the address.
+    private static func withTwoSlashes(_ address: String) -> String {
+        guard let scheme = address.range(of: "^https?:", options: [.regularExpression, .caseInsensitive]) else {
+            return address
+        }
+        // Not by `Character`, because a mark after a slash would make another character of it.
+        let rest = address.unicodeScalars[scheme.upperBound...].drop {
+            "/\\".unicodeScalars.contains($0) || $0.properties.isWhitespace || $0.properties.isDefaultIgnorableCodePoint
+        }
+        return address[scheme] + "//" + String(rest)
     }
 
     /// CommonMark's scheme rule: a letter, then 1 to 31 letters, digits, `+`, `.` or `-`, then `:`.
