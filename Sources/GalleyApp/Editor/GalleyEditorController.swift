@@ -578,11 +578,18 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         as newURL: URL? = nil,
         replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
-        try await saveDocument(as: newURL, replacing: replaceable, keepingText: nil)
+        try await saveDocument(as: newURL, number: nextSaveNumber(), replacing: replaceable, keepingText: nil)
+    }
+
+    /// The order in which the user asked for saves. A save that waits for another one takes its number first.
+    func nextSaveNumber() -> Int {
+        saveCount += 1
+        return saveCount
     }
 
     func saveDocument(
         as newURL: URL?,
+        number: Int,
         replacing replaceable: ReplaceableFile?,
         keepingText keepText: CoordinatedDocumentIO.KeepText?
     ) async throws -> AtomicWriteResult {
@@ -590,8 +597,6 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             throw GalleyEditorIOError.noDocumentURL
         }
         let isOwnFile = isCurrentFile(fileURL)
-        saveCount += 1
-        let number = saveCount
         if newURL != nil, isOwnFile {
             // The user chose to stay, so an earlier Save As that is still running takes the document nowhere.
             lastSaveAs = number

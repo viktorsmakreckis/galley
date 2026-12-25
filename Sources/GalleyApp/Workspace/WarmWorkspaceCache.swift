@@ -22,7 +22,6 @@ public final class WarmWorkspaceStack {
     private var newPlaces: [(saveAs: Int, path: CanonicalFilePath)] = [] {
         didSet { editorController.nextFile = nextFile }
     }
-    private var saveAsCount = 0
     /// What the document gets from the last of them.
     var nextFile: CanonicalFilePath? { newPlaces.last?.path }
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
@@ -42,9 +41,9 @@ public final class WarmWorkspaceStack {
     }
 
     func beginSaveAs(to path: CanonicalFilePath) -> Int {
-        saveAsCount += 1
-        newPlaces.append((saveAsCount, path))
-        return saveAsCount
+        let number = editorController.nextSaveNumber()
+        newPlaces.append((number, path))
+        return number
     }
 
     func isOnItsWay(_ saveAs: Int) -> Bool {
