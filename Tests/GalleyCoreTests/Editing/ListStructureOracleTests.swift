@@ -330,7 +330,9 @@ private struct RandomList {
     /// `nil` for a list that comes out as something else than it was meant to be, such as `- - a`. Also when that only
     /// happens while its empty items are empty: below `a`, the line `1.` is text, and so is `2. b` after it.
     private static func readable(using random: inout SplitMix64) throws -> (document: ListDocument, outline: Outline)? {
-        let list = RandomList(using: &random)
+        guard let list = isShort ? try RandomList(shortUsing: &random) : RandomList(using: &random) else {
+            return nil
+        }
         let document = ListDocument(
             text: (list.lines + [""]).joined(separator: list.ending),
             unnamed: list.unnamed,
@@ -345,6 +347,82 @@ private struct RandomList {
             return nil
         }
         return try document.isReadAlikeWhileUnfinished(outline) ? (document, outline) : nil
+    }
+
+    /// `GALLEY_LIST_KIND=short` makes a few lines with any indentation, so that markers of all widths stand next to each other.
+    private static let isShort = ProcessInfo.processInfo.environment["GALLEY_LIST_KIND"] == "short"
+
+    /// Numbers are what the second reader counts, or all 1.
+    private init?(shortUsing random: inout SplitMix64) throws {
+        func oneIn(_ count: Int) -> Bool {
+            Int.random(in: 0..<count, using: &random) == 0
+        }
+        quote = oneIn(5) ? "> " : ""
+        indent = .uneven
+        repeatsNumbers = oneIn(3)
+        delimiter = "."
+        fence = "```"
+        (hasTasks, padsMarkers, hasItemsThatStartWithCode, hasWideNumbers) = (false, oneIn(4), false, false)
+        hasEmptyItems = oneIn(3)
+        ending = "\n"
+
+        var numbers: [Int: Int] = [:]
+        var starts: [Int: (indent: String, rest: String)] = [:]
+        var lastIndent = 0
+        for index in 0..<Int.random(in: 2...6, using: &random) {
+            let name = "w\(index)"
+            let column = index == 0 ? (oneIn(4) ? 2 : 0) : max(0, lastIndent + Int.random(in: -4...4, using: &random))
+            lastIndent = column
+            let indent = String(repeating: " ", count: column)
+            let isEmpty = hasEmptyItems && oneIn(3)
+            let rest = String(repeating: " ", count: padsMarkers && !isEmpty ? Int.random(in: 1...4, using: &random) : 1) + (isEmpty ? "" : name)
+            if isEmpty {
+                unnamed[lines.count] = name
+            }
+            if oneIn(3) {
+                lines.append(indent + "-" + rest)
+            } else {
+                numbers[lines.count] = repeatsNumbers || !oneIn(3) ? 1 : [5, 9, 98].randomElement(using: &random)!
+                starts[lines.count] = (indent, "." + rest)
+                lines.append("")
+            }
+            names.append(name)
+            let textIndent = String(repeating: " ", count: column + Int.random(in: 1...5, using: &random))
+            // A blank line or text right below an empty item ends it or becomes a part of it.
+            switch isEmpty ? 10 : Int.random(in: 0..<10, using: &random) {
+            case 0, 1:
+                lines += ["", textIndent + name + "p", ""]
+            case 2:
+                lines += ["", textIndent + "    " + name + "c", ""]
+            case 3:
+                lines.append(textIndent + name + "v")
+            case 4:
+                lines.append("")
+            default:
+                break
+            }
+        }
+        let plain = lines
+        for _ in 0..<5 {
+            lines = plain
+            for (line, start) in starts {
+                lines[line] = start.indent + String(numbers[line]!) + start.rest
+            }
+            lines = lines.map { $0.isEmpty ? quote.trimmingCharacters(in: .whitespaces) : quote + $0 }
+            guard !repeatsNumbers else {
+                return
+            }
+            let document = ListDocument(text: lines.joined(separator: "\n"), unnamed: unnamed, ending: "\n", usesTabs: false)
+            let counted = try document.outline().ordinals.filter { numbers[$0.key] != nil }
+            guard counted.count == numbers.count else {
+                return nil
+            }
+            guard counted != numbers else {
+                return
+            }
+            numbers = counted
+        }
+        return nil
     }
 
     private init(using random: inout SplitMix64) {
@@ -689,6 +767,11 @@ private struct Outline {
             }
             return Item(name: name, path: piece.path, line: piece.line)
         }
+    }
+
+    /// What the second reader counts for the item on each line.
+    var ordinals: [Int: Int] {
+        Dictionary(pieces.compactMap { piece in piece.ordinal.map { (piece.line, $0) } }) { first, _ in first }
     }
 
     /// One item, or every item from one to another.
