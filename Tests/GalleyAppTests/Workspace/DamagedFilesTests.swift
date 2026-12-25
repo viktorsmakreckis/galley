@@ -601,6 +601,38 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
     }
 
+    /// The document gets its next file while the question is about the one before, and that file has newer text.
+    func testAYesConvertsNoFileButTheOneInTheQuestion() async throws {
+        for startsWithSaveAs in [true, false] {
+            let desk = try await open(windowsFile)
+            var questions: [(name: String, answer: (Bool) -> Void)] = []
+            desk.controller.askToConvert = { _, failure, answer in questions.append((failure.fileName, answer)) }
+            let name = startsWithSaveAs ? "x.md" : "a.md"
+            let first = makeSlow(desk.url("notes/" + name))
+            if startsWithSaveAs { saveCopy(desk, to: "notes/x.md") } else { desk.press("s") }
+            try await waitUntil { first.isHoldingASave }
+            desk.type("😀")
+            desk.press("s")
+            undo(desk)
+            let second = makeSlow(desk.url("notes/y.md"))
+            saveCopy(desk, to: "notes/y.md")
+            try await waitUntil { second.isHoldingASave }
+            first.letGo()
+            try await waitUntil { questions.map(\.name) == [name] }
+            second.letGo()
+            try await waitUntil { desk.openFiles == ["y.md"] }
+
+            questions[0].answer(true)
+            try await waitForSaves(desk)
+            XCTAssertEqual(questions.count, 1)
+            XCTAssertEqual(try onDisk(desk, "notes/" + name), windowsFile)
+            XCTAssertEqual(try onDisk(desk, "notes/y.md"), windowsFile)
+            XCTAssertEqual(desk.text, windowsText)
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
+    }
+
     func testSaveAsConvertsOnlyTheNewFile() async throws {
         let desk = try await open(windowsFile)
         desk.type("😀")
