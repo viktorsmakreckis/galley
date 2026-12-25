@@ -70,7 +70,7 @@ jobs:
           set -eo pipefail
           ORACLE_TESTS="$(./scripts/verify-oracles.sh --print-tests)"
           ./scripts/run-with-watchdog.sh -- swift test -c release "$HALF" "$ORACLE_TESTS$ALSO" 2>&1 | tee .build/unit-tests.log
-          grep -q "Test Case '.*' passed" .build/unit-tests.log
+          ./scripts/check-test-log.sh .build/unit-tests.log
           if grep -E "Test Case '.*OraclesTests .*' skipped" .build/unit-tests.log; then
             echo "OraclesTests must not skip any tests" >&2
             exit 1

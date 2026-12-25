@@ -97,7 +97,7 @@ if [[ -n "$SANITIZER" ]]; then
     python3 "$SCRIPT_DIR/generate-corpus.py"
     SANITIZER_LOG="$REPO_ROOT/.build/sanitizer-$SANITIZER.log"
     "$SCRIPT_DIR/run-with-watchdog.sh" -- "${GATE[@]}" 2>&1 | tee "$SANITIZER_LOG"
-    if ! grep -q "Test Case '.*' passed" "$SANITIZER_LOG" || grep "Test Case '.*' skipped" "$SANITIZER_LOG"; then
+    if ! "$SCRIPT_DIR/check-test-log.sh" "$SANITIZER_LOG" || grep "Test Case '.*' skipped" "$SANITIZER_LOG"; then
         echo "The $SANITIZER sanitizer gate must run its tests and skip none" >&2
         exit 1
     fi
