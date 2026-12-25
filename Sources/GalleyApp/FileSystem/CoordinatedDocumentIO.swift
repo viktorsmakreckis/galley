@@ -193,6 +193,20 @@ public final class CoordinatedDocumentIO: Sendable {
         registerBuffer(url: newURL, state: bufferState, contents: isSameVersion ? record?.contents : nil)
     }
 
+    /// A link that was changed leads to another file. From now on, the buffer is known by that one.
+    func followLink(
+        of buffer: (canonicalPath: CanonicalFilePath, url: URL)
+    ) -> (canonicalPath: CanonicalFilePath, url: URL) {
+        let newPath = CanonicalFilePath(url: buffer.url)
+        if newPath != buffer.canonicalPath {
+            stateLock.withLock { state in
+                let record = state.buffers.removeValue(forKey: buffer.canonicalPath)
+                state.buffers[newPath] = state.buffers[newPath] ?? record
+            }
+        }
+        return (newPath, buffer.url)
+    }
+
     /// Looks for the file of a tracked buffer, after the work on it that was asked for earlier.
     func whereabouts(of url: URL) async -> FileWhereabouts {
         let path = trackedPath(of: url)
@@ -202,7 +216,8 @@ public final class CoordinatedDocumentIO: Sendable {
                 if FileManager.default.fileExists(atPath: url.path) {
                     continuation.resume(returning: trace?.respelled(url).map(FileWhereabouts.moved) ?? .inPlace)
                 } else {
-                    continuation.resume(returning: trace?.find().map(FileWhereabouts.moved) ?? .gone)
+                    let newURL = trace?.find().flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
+                    continuation.resume(returning: newURL.map(FileWhereabouts.moved) ?? .gone)
                 }
             }
         }

@@ -6,6 +6,23 @@ extension WorkspaceSession {
     var editorInMemory: GalleyEditorController? {
         warmStack?.editorController ?? dehydratedState?.detachedEditorController
     }
+
+    /// Makes the folders between the open one and a deleted file again. The save reports what doesn't work.
+    func bringBackFolders(of fileURL: URL) {
+        guard let root = workspaceRootURL,
+              CanonicalFilePath(url: fileURL.deletingLastPathComponent())
+              .isEqualOrDescendant(of: CanonicalFilePath(url: root)),
+              let path = WorkspaceCoordinator.writtenPath(for: fileURL, under: root)
+        else {
+            return
+        }
+        // One at a time, so that the open folder itself is never made.
+        var folder = root
+        for name in path.split(separator: "/").dropLast() {
+            folder.appendPathComponent(String(name), isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+    }
 }
 
 extension WorkspaceCoordinator {

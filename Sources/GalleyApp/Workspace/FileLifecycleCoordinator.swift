@@ -335,6 +335,9 @@ final class FileLifecycleCoordinator {
             finish(false)
             return
         }
+        if editor.isFileMissing, newFileURL == nil {
+            controller?.workspaceCoordinator.workspace(holding: document)?.bringBackFolders(of: fileURL)
+        }
         let replaceable = editor.replaceableFile(at: fileURL)
         askWhetherLinkIsMeant(replaceable, chosenURL: chosenURL, for: document) { isMeant in
             if isMeant {

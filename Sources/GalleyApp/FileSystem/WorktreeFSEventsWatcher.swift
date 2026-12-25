@@ -381,28 +381,28 @@ public final class WorktreeFSEventsWatcher: Sendable {
             }
             reportChange(of: buffer, generation: generation)
         }
-        reportMissingLinks(in: batch, generation: generation)
+        reportLinks(in: batch, generation: generation)
     }
 
-    /// A buffer is known by its real file. Nothing happens there when a link to it is moved or deleted.
-    private func reportMissingLinks(in batch: CoalescedFSEventBatch, generation: UInt64) {
-        let links = documentIO.trackedBuffers().compactMap { buffer -> (path: String, url: URL)? in
-            let folder = CanonicalFilePath(url: buffer.url.deletingLastPathComponent())
-            let path = folder.path + "/" + buffer.url.lastPathComponent
-            let isLink = path != buffer.canonicalPath.path && folder.isEqualOrDescendant(of: rootPath)
-            return isLink ? (path, buffer.url) : nil
-        }
+    /// A buffer is known by its real file. Nothing happens there when a link to it goes away, comes back or changes.
+    private func reportLinks(in batch: CoalescedFSEventBatch, generation: UInt64) {
+        let links = documentIO.trackedBuffers().compactMap { buffer in
+            WorkspaceCoordinator.writtenPath(for: buffer.url, under: rootPath.url)
+                .map { (path: rootPath.path + "/" + $0, buffer: buffer) }
+        }.filter { $0.path != $0.buffer.canonicalPath.path }
         guard !links.isEmpty else {
             return
         }
-        let changedPaths = normalizeWorkspacePaths(batch.paths)
-        let directorySubtreePaths = normalizeWorkspacePaths(batch.directorySubtreePaths)
-        for link in links {
-            let isAffected = batch.requiresFullRescan || isBufferPathAffected(
-                link.path, changedPaths: changedPaths, directorySubtreePaths: directorySubtreePaths
-            )
-            if isAffected, access(link.url.path, F_OK) != 0 {
-                emit(.documentMissing(url: link.url), generation: generation)
+        // A folder on the way can be a link too, and that is not reported as a folder.
+        let changedPaths = normalizeWorkspacePaths(batch.paths + batch.directorySubtreePaths)
+        for (path, buffer) in links
+            where batch.requiresFullRescan
+            || isBufferPathAffected(path, changedPaths: changedPaths, directorySubtreePaths: changedPaths)
+        {
+            if access(buffer.url.path, F_OK) == 0 {
+                reportChange(of: documentIO.followLink(of: buffer), generation: generation)
+            } else {
+                emit(.documentMissing(url: buffer.url), generation: generation)
             }
         }
     }

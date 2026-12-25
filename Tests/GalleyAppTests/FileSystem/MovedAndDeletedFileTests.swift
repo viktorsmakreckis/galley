@@ -179,6 +179,26 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         }
     }
 
+    func testTheOldVersionIsNotFollowedWhenTheNewOneIsRenamed() async throws {
+        for command in ["sed -i.bak s/A/Z/ a.md", "perl -i.bak -pe s/A/Z/ a.md"] {
+            let desk = try await open()
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", "\(command) && mv a.md c.md"]
+            shell.currentDirectoryURL = desk.root
+            try shell.run()
+            shell.waitUntilExit()
+            XCTAssertEqual(try names("notes", on: desk), ["a.md.bak", "b.md", "c.md"], command)
+            try await waitForBar(desk)
+            XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/a.md"), command)
+        }
+        // Without a new file next to it, a longer name is only a name.
+        let desk = try await open()
+        try await Task.sleep(for: .seconds(1.2))
+        move("notes/a.md", to: "notes/a.md.txt", on: desk)
+        try await waitForFile("notes/a.md.txt", on: desk)
+    }
+
     func testARenameThatOnlyChangesUpperAndLowerCase() async throws {
         for alone in [false, true] {
             let desk = try await open(alone: alone)
@@ -326,6 +346,89 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         }
     }
 
+    /// What a branch switch does to a link, away and back.
+    func testALinkComesBack() async throws {
+        struct Case {
+            let name: String
+            var typed = ""
+            var meanwhile: String?
+            var target = "real.md"
+            var isQuick = false
+            let text: String
+            var asks = false
+        }
+        let cases = [
+            Case(name: "same", text: "real\n"),
+            Case(name: "same, edited here", typed: "edit ", text: "edit real\n"),
+            Case(name: "other text", meanwhile: "theirs\n", text: "theirs\n"),
+            Case(name: "other file", target: "other.md", text: "other\n"),
+            Case(name: "other file, edited here", typed: "edit ", target: "other.md", text: "edit real\n", asks: true),
+            Case(name: "other file, same text", target: "twin.md", text: "real\n"),
+            Case(name: "other file at once", target: "other.md", isQuick: true, text: "other\n")
+        ]
+        for folder in ["sub", "../far"] {
+            var desks: [Desk] = []
+            for test in cases {
+                var contents = ["notes/b.md": ""]
+                for place in ["notes/sub/", "far/"] {
+                    contents[place + "real.md"] = "real\n"
+                    contents[place + "twin.md"] = "real\n"
+                    contents[place + "other.md"] = "other\n"
+                }
+                let desk = try await openLink(folder + "/real.md", contents)
+                try files.removeItem(at: desk.url("notes/link.md"))
+                desks.append(desk)
+                if test.isQuick {
+                    try link("notes/link.md", to: "\(folder)/\(test.target)", on: desk)
+                }
+            }
+            for (test, desk) in zip(cases, desks) where !test.isQuick {
+                try await waitForBar(desk, about: "link.md")
+                if !test.typed.isEmpty {
+                    desk.type(test.typed)
+                }
+                if let meanwhile = test.meanwhile {
+                    try write(meanwhile, to: "notes/\(folder)/real.md", on: desk)
+                }
+                try link("notes/link.md", to: "\(folder)/\(test.target)", on: desk)
+            }
+            for (test, desk) in zip(cases, desks) {
+                let name = "\(folder): \(test.name)"
+                try await waitUntil("\(name): the bar stayed") { self.bar(desk).isHidden }
+                try await waitUntil(name) {
+                    desk.text == test.text && desk.editor.conflictBannerState.isVisible == test.asks
+                }
+                XCTAssertEqual(desk.controller.isDocumentDirty, !test.typed.isEmpty, name)
+                XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/link.md"), name)
+            }
+            try await letItDecide()
+            for (test, desk) in zip(cases, desks) where test.typed.isEmpty {
+                let name = "\(folder): \(test.name)"
+                XCTAssertTrue(bar(desk).isHidden, name)
+                try write("later\n", to: "notes/\(folder)/\(test.target)", on: desk)
+                try await waitUntil("\(name): the file isn't watched") { desk.text == "later\n" }
+                desk.type("edit ")
+                desk.press("s")
+                try await waitForSaves(desk)
+                XCTAssertEqual(try desk.contents("notes/\(folder)/\(test.target)"), "edit later\n", name)
+                XCTAssertEqual(desk.linkQuestions.count, folder == "sub" ? 0 : 1, name)
+                XCTAssertTrue(desk.errors.isEmpty, "\(name) \(desk.errors)")
+            }
+        }
+    }
+
+    func testALinkToAFolderComesBack() async throws {
+        let desk = try makeDesk(["notes/b.md": "", "far/x.md": "far\n"], watches: true)
+        try link("notes/folder", to: "../far", on: desk)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/folder/x.md"))
+        try await letTheWatchersStart(desk)
+        try files.removeItem(at: desk.url("notes/folder"))
+        try await waitForBar(desk, about: "x.md")
+        try link("notes/folder", to: "../far", on: desk)
+        try await waitUntil("the bar stayed") { self.bar(desk).isHidden }
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
     // MARK: - Deleted
 
     func testADeletedFileCountsAsUnsaved() async throws {
@@ -373,6 +476,38 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         XCTAssertEqual(rename(trashed.path, desk.url("notes/a.md").path), 0)
         try await waitUntil("the bar stayed") { self.bar(desk).isHidden }
         XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testAFolderNamedTrashCountsAsTheTrash() async throws {
+        let desk = try await open(with: ["notes/a.md": "# A\n", "notes/.trash/x.md": ""])
+        move("notes/a.md", to: "notes/.trash/a.md", on: desk)
+        try await waitForBar(desk)
+        XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/a.md"))
+    }
+
+    func testSaveAgainBringsTheFolderBack() async throws {
+        let desk = try await open("notes/sub/deep/a.md", with: ["notes/sub/deep/a.md": "# A\n", "notes/b.md": ""])
+        try files.removeItem(at: desk.url("notes/sub"))
+        try await waitForBar(desk)
+        bar(desk).saveAgainButton.performClick(nil)
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/sub/deep/a.md"), "# A\n")
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        XCTAssertTrue(bar(desk).isHidden)
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+
+        // Galley makes no folders outside the open one.
+        let linked = try makeDesk(["notes/b.md": "", "far/sub/x.md": "far\n"], watches: true)
+        try link("notes/folder", to: "../far", on: linked)
+        _ = try linked.controller.openWorkspace(at: linked.root, initialFileURL: linked.url("notes/folder/sub/x.md"))
+        try await letTheWatchersStart(linked)
+        try files.removeItem(at: linked.url("far/sub"))
+        try await waitForBar(linked, about: "x.md")
+        bar(linked).saveAgainButton.performClick(nil)
+        try await waitForSaves(linked)
+        XCTAssertEqual(linked.errors.count, 1)
+        XCTAssertEqual(try names("far", on: linked), [])
+        XCTAssertFalse(bar(linked).isHidden)
     }
 
     func testCloseInTheBar() async throws {

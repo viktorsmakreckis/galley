@@ -1609,6 +1609,7 @@ public final class WorkspaceCoordinator {
         switch event {
         case .documentReloaded(let url, _, _):
             catchUp(on: url)
+            watchLinkedFile(of: session)
         case .documentMissing(let url):
             lookForFile(at: url)
         case .worktreeUpdated, .watcherError:
@@ -1708,7 +1709,7 @@ public final class WorkspaceCoordinator {
     }
 
     /// The path from `rootURL` to `fileURL` as it is written, wherever links on the way lead.
-    static func writtenPath(for fileURL: URL, under rootURL: URL) -> String? {
+    nonisolated static func writtenPath(for fileURL: URL, under rootURL: URL) -> String? {
         let root = CanonicalFilePath(url: rootURL)
         var folder = fileURL.standardizedFileURL
         var names: [String] = []

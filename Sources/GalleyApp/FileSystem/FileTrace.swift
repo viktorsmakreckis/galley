@@ -64,8 +64,32 @@ struct FileTrace: Sendable {
     private static func isInTrash(_ url: URL) -> Bool {
         var relationship = FileManager.URLRelationship.other
         try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: [], toItemAt: url)
-        // iCloud Drive has a Trash of its own.
-        return relationship == .contains || url.pathComponents.contains(".Trash")
+        // iCloud Drive has a Trash of its own, and so can a folder of notes in Obsidian.
+        return relationship == .contains || url.pathComponents.contains { $0.lowercased() == ".trash" }
+    }
+
+    /// `sed -i.bak` renames “a.md” to “a.md.bak” and writes a new “a.md”. When that is renamed at once, the trace leads
+    /// to the old version. Then a file next to it is as new as that rename.
+    static func isOldVersion(_ newURL: URL, of url: URL) -> Bool {
+        let folder = newURL.deletingLastPathComponent()
+        let newName = newURL.lastPathComponent
+        var info = stat()
+        guard newName != url.lastPathComponent, newName.hasPrefix(url.lastPathComponent),
+              CanonicalFilePath(url: folder) == CanonicalFilePath(url: url.deletingLastPathComponent()),
+              lstat(newURL.path, &info) == 0,
+              let neighbors = try? FileManager.default.contentsOfDirectory(
+                  at: folder, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles
+              )
+        else {
+            return false
+        }
+        // The new version is written shortly before or after the old one is renamed.
+        let renamed = TimeInterval(info.st_ctimespec.tv_sec) + TimeInterval(info.st_ctimespec.tv_nsec) / 1e9
+        let justBefore = Date(timeIntervalSince1970: renamed - 1)
+        return neighbors.contains { neighbor in
+            let created = try? neighbor.resourceValues(forKeys: [.creationDateKey]).creationDate
+            return neighbor.lastPathComponent != newName && created.map { $0 >= justBefore } == true
+        }
     }
 
     private static func realPath(of url: URL) -> String? {
