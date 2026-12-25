@@ -138,9 +138,13 @@ final class TableColumnStabilityTests: XCTestCase {
         reader.editor.setSelection(NSRange(location: end, length: 0))
         reader.finishEvent()
         let top = try reader.editor.heightOnScreen(ofLineAt: end)
-        for (count, letter) in " behind the old lighthouse on the long quay of the north harbour".enumerated() {
+        // Long enough to wrap the Markdown of the row, with either kind of scroll bar.
+        for (count, letter) in " behind the old lighthouse on the long quay of the north harbour and the mill".enumerated() {
             reader.type(String(letter))
-            XCTAssertEqual(try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: 0.51, "after \(count + 1) letters")
+            XCTAssertEqual(
+                try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: reader.rounding,
+                "after \(count + 1) letters, columns \(reader.columns.values.first ?? []), page \(reader.lines.prefix(3))"
+            )
         }
         assertOneSetOfColumns(reader, "after typing")
         XCTAssertGreaterThan(try XCTUnwrap(reader.columns.values.first)[0], before[0] + 40)
@@ -168,11 +172,11 @@ final class TableColumnStabilityTests: XCTestCase {
         let first = try XCTUnwrap(reader.lines.first)
         for letter in " behind the old lighthouse on the quay" {
             reader.type(String(letter))
-            XCTAssertEqual(try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: 0.51)
+            XCTAssertEqual(try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: reader.rounding)
         }
         XCTAssertNotEqual(reader.lines.first, first, "no row above wrapped anew, so this test shows nothing")
         reader.undo()
-        XCTAssertEqual(try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: 0.51, "after Undo")
+        XCTAssertEqual(try reader.editor.heightOnScreen(ofLineAt: end), top, accuracy: reader.rounding, "after Undo")
         assertOneSetOfColumns(reader, "after Undo")
     }
 
