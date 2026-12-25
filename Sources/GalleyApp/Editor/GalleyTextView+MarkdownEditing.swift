@@ -68,7 +68,7 @@ extension GalleyTextView {
             pasteOverColumn(actionName: actionName)
             return
         }
-        guard !hasMarkedText(), let selection, let text = pasteboard.insertableText,
+        guard !hasMarkedText(), let selection, let text = insertableText(from: pasteboard),
               let plan = editAssistant.paste(text, selection: selection, asIs: asIs)
         else {
             return
@@ -76,9 +76,16 @@ extension GalleyTextView {
         onMarkdownEdit?(plan, actionName)
     }
 
+    /// In a damaged file, a save would write a byte for the character of another app that looks like a stand-in.
+    func insertableText(from pasteboard: NSPasteboard) -> String? {
+        let text = pasteboard.insertableText
+        return documentState.metadata.hasDamagedBytes ? text.map(DamagedByte.replaced) : text
+    }
+
     /// AppKit has put the caret where the text goes. Returns `false` for a file, which AppKit inserts as its path.
     func dropText(from pasteboard: NSPasteboard) -> Bool {
-        guard pasteboard.availableType(from: [.fileURL]) == nil, let selection, let text = pasteboard.insertableText,
+        guard pasteboard.availableType(from: [.fileURL]) == nil, let selection,
+              let text = insertableText(from: pasteboard),
               let plan = editAssistant.paste(text, selection: selection)
         else {
             return false

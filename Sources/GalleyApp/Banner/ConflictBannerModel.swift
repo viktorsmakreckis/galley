@@ -139,7 +139,7 @@ public enum ConflictDiffRow: Sendable, Equatable {
             case .added:
                 prefix = "+"
             }
-            return prefix + line.text
+            return prefix + DamagedByte.replaced(in: line.text)
         case .noNewlineMarker:
             return "\\ No newline at end of file"
         }

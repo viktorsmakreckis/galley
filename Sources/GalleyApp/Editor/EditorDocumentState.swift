@@ -144,7 +144,7 @@ public final class EditorDocumentState {
         if currentPlan.viewportUTF16Range.lowerBound == .zero,
            currentPlan.viewportUTF16Range.upperBound.rawValue == totalUTF16
         {
-            return currentPlan.strippedProse
+            return shown(currentPlan.strippedProse)
         }
 
         if let cached = cachedFullAccessibilityProjection,
@@ -162,10 +162,25 @@ public final class EditorDocumentState {
             openTableRow: openTableRow,
             chromeMode: chromeMode
         )
-        cachedFullAccessibilityProjection = fullPlan.strippedProse
+        let projection = shown(fullPlan.strippedProse)
+        cachedFullAccessibilityProjection = projection
         cachedFullAccessibilitySelection = activeSelection
         cachedFullAccessibilityChromeMode = chromeMode
-        return fullPlan.strippedProse
+        return projection
+    }
+
+    /// VoiceOver reads what is on the page.
+    private func shown(_ projection: StrippedProseProjection) -> StrippedProseProjection {
+        guard metadata.hasDamagedBytes else {
+            return projection
+        }
+        return StrippedProseProjection(
+            sourceRange: projection.sourceRange,
+            proseText: DamagedByte.drawn(in: projection.proseText),
+            proseUTF16Length: projection.proseUTF16Length,
+            hiddenRanges: projection.hiddenRanges,
+            segments: projection.segments
+        )
     }
 
     public func plan(covering utf16Range: UTF16Range) -> ConcealmentPlan {

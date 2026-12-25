@@ -1210,6 +1210,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         guard !marker.displayText.isEmpty else {
             return nil
         }
+        // The first line of a code block shows its text here.
+        let text = DamagedByte.drawn(in: marker.displayText)
         let theme = decoration.theme
         let columnOriginX = origin.x - layoutFragmentFrame.origin.x
         let ink = color ?? (decoration.isActiveLine ? theme.gutterMarkerActiveColor : theme.gutterMarkerColor)
@@ -1224,7 +1226,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
         var markerFont = preferredFont
         var attrText = NSAttributedString(
-            string: marker.displayText,
+            string: text,
             attributes: [
                 .font: markerFont,
                 .foregroundColor: ink
@@ -1238,7 +1240,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             let scaledSize = max(8.5, floor(markerFont.pointSize * (availableWidth / markerWidth) * 2) / 2)
             markerFont = NSFont.monospacedSystemFont(ofSize: scaledSize, weight: .regular)
             attrText = NSAttributedString(
-                string: marker.displayText,
+                string: text,
                 attributes: [
                     .font: markerFont,
                     .foregroundColor: ink

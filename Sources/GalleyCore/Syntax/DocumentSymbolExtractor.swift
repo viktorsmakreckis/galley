@@ -161,7 +161,7 @@ public enum DocumentSymbolExtractor {
         return DocumentSymbol(
             kind: .atx,
             level: headingLevel,
-            title: title,
+            title: DamagedByte.replaced(in: title),
             slug: slug,
             line: line,
             utf8Range: headingUTF8Range,
@@ -241,7 +241,7 @@ public enum DocumentSymbolExtractor {
         return DocumentSymbol(
             kind: .setext,
             level: headingLevel,
-            title: title,
+            title: DamagedByte.replaced(in: title),
             slug: slug,
             line: line,
             utf8Range: headingUTF8Range,

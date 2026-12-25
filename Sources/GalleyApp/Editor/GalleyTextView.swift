@@ -438,7 +438,27 @@ public final class GalleyTextView: NSTextView {
 
     /// Services come through here as well, and their text already has the prefixes it needs.
     public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        isDropping && dropText(from: pboard) || super.readSelection(from: pboard, type: type)
+        if isDropping, dropText(from: pboard) {
+            return true
+        }
+        guard let text = pboard.string(forType: .string), let insertable = insertableText(from: pboard), insertable != text else {
+            return super.readSelection(from: pboard, type: type)
+        }
+        let clean = NSPasteboard.withUniqueName()
+        defer { clean.releaseGlobally() }
+        GalleyPasteboardWriter.writeMarkdown(insertable, to: clean)
+        return super.readSelection(from: clean, type: .string)
+    }
+
+    /// For Cut, text that is dragged out, and Services.
+    public override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard super.writeSelection(to: pboard, type: type) else {
+            return false
+        }
+        if documentState.metadata.hasDamagedBytes, let text = pboard.string(forType: type) {
+            pboard.setString(DamagedByte.replaced(in: text), forType: type)
+        }
+        return true
     }
 
     @objc public func saveDocument(_ sender: Any?) {
@@ -492,7 +512,8 @@ public final class GalleyTextView: NSTextView {
         guard let utf16Range = UTF16Range(nsRange: range),
               let markdown = ClipboardFormatter.formatMarkdown(
                   in: documentState.engine,
-                  utf16Range: utf16Range
+                  utf16Range: utf16Range,
+                  hasDamagedBytes: documentState.metadata.hasDamagedBytes
               )
         else {
             return .unavailable
@@ -518,7 +539,8 @@ public final class GalleyTextView: NSTextView {
         guard let utf16Range = UTF16Range(nsRange: range),
               let payload = ClipboardFormatter.formatRenderedRichText(
                   in: documentState.engine,
-                  utf16Range: utf16Range
+                  utf16Range: utf16Range,
+                  hasDamagedBytes: documentState.metadata.hasDamagedBytes
               )
         else {
             return .unavailable
