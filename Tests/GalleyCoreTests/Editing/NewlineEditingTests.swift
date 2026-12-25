@@ -345,6 +345,14 @@ final class NewlineEditingTests: XCTestCase {
         // A list that repeats its number goes on doing so.
         assertEnter("1. a¦\n1. b\n1. c", "1. a\n1. ¦\n1. b\n1. c")
         assertEnter("1. a\n1. b¦", "1. a\n1. b\n1. ¦")
+        // Two columns are too few for a child of `1. a`, so all three are in one list.
+        assertEnter("1. a\n  1. b\n1. c¦", "1. a\n  1. b\n1. c\n1. ¦")
+        assertEnter("> 1. a\n>   1. b\n> 1. c¦", "> 1. a\n>   1. b\n> 1. c\n> 1. ¦")
+        assertEnter("  1. a\n1. b¦", "  1. a\n1. b\n1. ¦")
+        assertEnter("- x\n\n    1. a\n  1. b¦", "- x\n\n    1. a\n  1. b\n  1. ¦")
+        assertEnter("  1. a\n     1. b\n1. c¦", "  1. a\n     1. b\n1. c\n1. ¦")
+        assertEnter("- x\n1. a\n  1. b\n1. c¦", "- x\n1. a\n  1. b\n1. c\n1. ¦")
+        assertEnter("1. a\n  2. b\n3. c¦", "1. a\n  2. b\n3. c\n4. ¦")
         // A longer number needs more room.
         assertEnter("8. a¦\n9. b\n   - c\n\n   text\n10. d", "8. a\n9. ¦\n10. b\n    - c\n\n    text\n11. d")
         assertEnter("1. a¦\r\n2. b\r\n", "1. a\r\n2. ¦\r\n3. b\r\n")

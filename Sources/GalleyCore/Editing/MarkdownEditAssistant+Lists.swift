@@ -101,7 +101,6 @@ extension MarkdownEditAssistant {
     /// 0 when the list of `item` repeats one number, 1 when it counts, `nil` when `item` is alone in it.
     /// Items left of `contentColumn` are outside the parent of that list.
     func countingStep(around item: MarkdownListItem, contentColumn: Int) -> Int? {
-        let searchLimit = 200
         func step(to neighbor: MarkdownListItem?) -> Int? {
             guard let neighbor, neighbor.marker.continuesList(of: item.marker) else {
                 return nil
@@ -110,12 +109,35 @@ extension MarkdownEditAssistant {
         }
         // In `- 1. a`, no line above can hold an item of the same list.
         let isFirst = item.line.units[item.indent].contains { !$0.isBlank }
-        let above = isFirst ? nil : listItems(from: item, .up).prefix(searchLimit).first { $0.column <= item.column }
+        let above = isFirst ? nil : siblingAbove(item, contentColumn: contentColumn)
         if let above, lineBelow(extent(of: above))?.start == item.line.start, let step = step(to: above) {
             return step
         }
         let below = lineBelow(extent(of: item)).flatMap { listItem(on: $0, quoteDepth: item.quoteDepth) }
         return step(to: below.flatMap { $0.column >= contentColumn ? $0 : nil })
+    }
+
+    /// The item above `item` with the same parent. It can start further right than `item`, as in `  1. a`, `1. b`.
+    private func siblingAbove(_ item: MarkdownListItem, contentColumn: Int) -> MarkdownListItem? {
+        let searchLimit = 200
+        var sibling: MarkdownListItem?
+        var leftmostColumn = Int.max
+        for (count, candidate) in listItems(from: item, .up).enumerated() {
+            guard count < searchLimit else {
+                return nil
+            }
+            guard candidate.column >= contentColumn else {
+                return sibling
+            }
+            if candidate.contentColumn <= leftmostColumn {
+                sibling = candidate
+            }
+            leftmostColumn = min(leftmostColumn, candidate.column)
+            if leftmostColumn <= item.column {
+                return sibling
+            }
+        }
+        return sibling
     }
 
     /// The `countingStep(around:)` of the list that goes on below the parent of `item`, whose text is at `parentColumn`.

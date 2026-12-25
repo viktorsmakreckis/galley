@@ -35,9 +35,7 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (list, original) = try RandomList.readable(using: &random) else {
-                continue
-            }
+            let (list, original) = try RandomList.next(using: &random)
             for selectsSeveral in [false, true] {
                 for first in [ListShiftDirection.indent, .outdent] {
                     var document = list
@@ -74,9 +72,7 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (document, before) = try RandomList.readable(using: &random) else {
-                continue
-            }
+            let (document, before) = try RandomList.next(using: &random)
             for _ in 0..<4 {
                 let item = before.randomItems(several: false, using: &random)[0]
                 let start = document.randomCaret(atTheEndOf: item.line, using: &random)
@@ -94,8 +90,8 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (document, before) = try RandomList.readable(using: &random),
-                  let code = before.codeLines.randomElement(using: &random)
+            let (document, before) = try RandomList.next(using: &random)
+            guard let code = before.codeLines.randomElement(using: &random)
             else {
                 continue
             }
@@ -122,8 +118,8 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (document, before) = try RandomList.readable(using: &random),
-                  let line = before.linesOfCode.randomElement(using: &random),
+            let (document, before) = try RandomList.next(using: &random)
+            guard let line = before.linesOfCode.randomElement(using: &random),
                   let start = document.carets(inTheBlanksOf: line).randomElement(using: &random)
             else {
                 continue
@@ -141,8 +137,8 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (document, before) = try RandomList.readable(using: &random),
-                  let code = before.codeLines.filter(\.isIndented).randomElement(using: &random),
+            let (document, before) = try RandomList.next(using: &random)
+            guard let code = before.codeLines.filter(\.isIndented).randomElement(using: &random),
                   let last = before.namedLines.filter({ $0.line > code.line && document.unnamed[$0.line] == nil }).prefix(4).randomElement(using: &random)
             else {
                 continue
@@ -165,9 +161,7 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (document, before) = try RandomList.readable(using: &random) else {
-                continue
-            }
+            let (document, before) = try RandomList.next(using: &random)
             for _ in 0..<4 {
                 guard let (line, start) = document.randomCaretInAContainer(using: &random) else {
                     continue
@@ -202,9 +196,7 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (list, before) = try RandomList.readable(using: &random) else {
-                continue
-            }
+            let (list, before) = try RandomList.next(using: &random)
             let document = list.withLineFeeds
             for _ in 0..<4 {
                 let item = before.randomItems(several: false, using: &random)[0]
@@ -253,8 +245,8 @@ final class ListStructureOracleTests: XCTestCase {
         var tally = Tally()
         for seed in Self.seeds {
             var random = SplitMix64(seed: seed)
-            guard let (list, before) = try RandomList.readable(using: &random),
-                  let code = before.codeLines.randomElement(using: &random)
+            let (list, before) = try RandomList.next(using: &random)
+            guard let code = before.codeLines.randomElement(using: &random)
             else {
                 continue
             }
@@ -326,9 +318,18 @@ private struct RandomList {
     private let hasWideNumbers: Bool
     private let ending: String
 
+    /// Makes lists until one can be judged, so that each seed counts.
+    static func next(using random: inout SplitMix64) throws -> (document: ListDocument, outline: Outline) {
+        while true {
+            if let list = try readable(using: &random) {
+                return list
+            }
+        }
+    }
+
     /// `nil` for a list that comes out as something else than it was meant to be, such as `- - a`. Also when that only
     /// happens while its empty items are empty: below `a`, the line `1.` is text, and so is `2. b` after it.
-    static func readable(using random: inout SplitMix64) throws -> (document: ListDocument, outline: Outline)? {
+    private static func readable(using random: inout SplitMix64) throws -> (document: ListDocument, outline: Outline)? {
         let list = RandomList(using: &random)
         let document = ListDocument(
             text: (list.lines + [""]).joined(separator: list.ending),
@@ -337,7 +338,10 @@ private struct RandomList {
             usesTabs: list.indent == .tabs
         )
         let outline = try document.outline()
-        guard outline.items.map(\.name).filter(list.names.contains) == list.names else {
+        guard outline.items.map(\.name).filter(list.names.contains) == list.names,
+              // A wrapped line that starts with a number is an item where no text is above it.
+              !outline.items.contains(where: { $0.name.hasSuffix("v") })
+        else {
             return nil
         }
         return try document.isReadAlikeWhileUnfinished(outline) ? (document, outline) : nil
@@ -1081,8 +1085,8 @@ private struct ReturnedOutline {
         }
         let left = try withoutItem(typing: "", linesAdded: added, after: end)
         let after = try left.outline()
-        // Code has a place right below a list only while the last item there has a wide marker.
-        let expected = placesWithoutItem.filter { !$0.value.isCode || $0.value.path != parent }
+        // Indented text below a list can belong to the item above, whose marker is narrower, until something is typed here.
+        let expected = placesWithoutItem.filter { $0.value.path != parent || typed.places[$0.key] != $0.value }
         return problems + left.endingProblems + after.differences(from: expected)
             + before.lineProblems(in: after.replacingLines(item.line..<line + 1, withLine: item.line, of: before), nextTo: item.name)
     }
