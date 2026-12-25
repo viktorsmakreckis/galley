@@ -419,6 +419,24 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.damagedFileURL), damaged)
     }
 
+    func testASessionFileThatCannotBeReadIsMovedAside() throws {
+        let store = SessionStore(fileURL: try makeTemporaryDirectory().appendingPathComponent("session.json"))
+        let list = Data(#"{"workspaces":[{"id":"ws-1","rootPath":"/repo"}]}"#.utf8)
+        try list.write(to: store.fileURL)
+        XCTAssertEqual(chmod(store.fileURL.path, 0), 0)
+        XCTAssertEqual(store.load().source, .fallbackToEmpty)
+        try store.save(.empty)
+        XCTAssertEqual(store.load().source, .loadedFile)
+        XCTAssertEqual(chmod(store.damagedFileURL.path, 0o600), 0)
+        XCTAssertEqual(try Data(contentsOf: store.damagedFileURL), list)
+
+        // Nothing replaces a folder, so it stays where it is.
+        let folder = store.fileURL.deletingLastPathComponent().appendingPathComponent("folder.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        XCTAssertEqual(SessionStore(fileURL: folder).load().source, .fallbackToEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testSessionStoreMalformedJSONAndNormalizationDiagnostics() throws {
         let tempDir = try makeTemporaryDirectory()
         let sessionURL = tempDir.appendingPathComponent("session.json", isDirectory: false)

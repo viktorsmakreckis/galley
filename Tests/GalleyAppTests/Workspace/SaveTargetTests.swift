@@ -107,9 +107,11 @@ final class SaveTargetTests: FileLifecycleTestCase {
         disk.letGo()
         try await waitForSaves(desk)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
-        for path in ["new.md", "notes/a.md", "notes/b.md"] {
-            XCTAssertEqual(try desk.contents(path), "two one # A\n", path)
-        }
+        // Each save has the text of its moment, and the last one went to the last place.
+        XCTAssertEqual(try desk.contents("new.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/b.md"), "two one # A\n")
+        XCTAssertEqual(desk.openFiles, ["b.md"])
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
@@ -135,6 +137,28 @@ final class SaveTargetTests: FileLifecycleTestCase {
             try await waitForSaves(desk)
             XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
             XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        }
+    }
+
+    func testASaveInAnOpenFolderRemovesWhatACrashLeftThere() async throws {
+        for isInFolder in [true, false] {
+            let leftover = "notes/.galley-tmp-\(UUID().uuidString).tmp"
+            let desk = try makeDesk(["notes/a.md": "# A\n", leftover: "half"])
+            let twoDaysAgo = Date(timeIntervalSinceNow: -48 * 60 * 60)
+            try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: desk.url(leftover).path)
+            _ = isInFolder
+                ? try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+                : try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            if isInFolder {
+                try await waitUntil { !FileManager.default.fileExists(atPath: desk.url(leftover).path) }
+            } else {
+                try await giveWrongFollowUpsTime()
+                XCTAssertTrue(FileManager.default.fileExists(atPath: desk.url(leftover).path), "macOS could ask about the folder")
+            }
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
         }
     }
 

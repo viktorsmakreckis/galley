@@ -181,7 +181,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 **What happens today.** Unsaved text exists once, in memory. After a crash, a freeze or a power cut, everything typed since the last `Cmd+S` is gone. A new note that was never saved is gone completely.
 
 - **A private copy.** `RecoveryStore` in `GalleyCore` keeps one file per document with unsaved text in `~/Library/Application Support/Galley/Recovery/`, readable only by the user. It holds the text, the path, the SHA-256 of the version it is based on, the encoding and the line endings.
-- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. Off the main thread, through a temporary file and a rename.
+- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. A copy that is there already is also brought up to date when a save begins, so that it is not left older than the file. The save does not wait for it. Off the main thread, through a temporary file and a rename.
 - **When it is removed.** After a save, after **Don't Save**, after **Reload from Disk**, and when Undo returns to the saved text. Undo of a reload writes it again. A normal quit leaves the folder empty, except after **Quit Anyway** (below).
 - **At the next start** the text opens as unsaved, with a bar that says "Galley closed unexpectedly. This text was not saved." and the buttons **Keep** and **Discard**. If the file changed since, the normal conflict bar shows.
 	- It opens in its own Workspace, on its own file. A Workspace that is no longer in the list is added again. A new note opens as a new note.
@@ -189,7 +189,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- **Keep** closes the bar, and the text stays unsaved. **Discard** goes back to the file on disk, or empties the new note, as one undo step.
 - **Two copies of Galley.** Each writes its process number into its files, and leaves alone the files of a process that is still running.
 - **Galley always starts.** If it ended without a normal quit twice in a row, each time within 30 seconds of starting, the next start opens an empty editor. A bar says "Galley did not start properly. Your documents and unsaved text are kept." and offers **Open Them Again**. Nothing is removed from the session or the Recovery folder. Without this, one bad document would stop every start, because Galley now always restores it.
-- **A save that never ends (#48).** Today only Force Quit gets you out, and the text is lost. The sheet that appears after one second also offers **Save a Copy…**. When you are quitting, it offers **Quit Anyway** too. The text then stays in the Recovery folder and opens at the next start. **Save As** to another place no longer waits for the stuck save.
+- **A save that never ends (#48).** Today only Force Quit gets you out, and the text is lost. The sheet that appears after one second also offers **Save a Copy…**. When you are quitting, it offers **Quit Anyway** too. The text then stays in the Recovery folder and opens at the next start. **Save As** to another place no longer waits for the stuck save. A `Cmd+S` that has to wait for another save writes the text of the moment it was pressed. When it waits for a **Save As** that fails, it goes to the file the document has.
 - **Tests, probes and smoke runs** use a folder given by a flag, never the real one.
 
 **Must not change.** Galley never writes the user's file without a save. The dirty mark and the questions at close and quit stay.
@@ -221,19 +221,19 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 - **Links (#41).** `Cmd+S` follows a symbolic link to the last file and writes there. Every link stays a link.
 	- When the target file is missing, Galley creates it where the link points. When its folder is missing, or the links go in a circle, the save fails with a message and nothing changes.
 	- `AtomicFileWriter.followingLinks(_:)` runs before the file coordination starts. Save As uses it too.
-	- A stranger's folder can hold a `README.md` that is a link to `~/.zshrc`. When a link in an open folder leads outside that folder, the title shows the real path. The first save asks "This is a link to ~/.zshrc. Save there?", once per document.
+	- A stranger's folder can hold a `README.md` that is a link to `~/.zshrc`. When a link in an open folder leads outside that folder, the title shows the real path. The first save asks "This is a link to ~/.zshrc. Save there?". After **Save**, Galley doesn't ask about that link again until it quits, in any Workspace, unless the link leads to another file by then.
 	- Galley also watches the real file when it lies outside the open folder. The extra watcher checks only that document and never walks the folder.
 - **Mixed line endings (#43).** Compare at save time. Keep the text as it was last read or saved, and run `BufferDiff` between it and the text on screen (`LineEndingBase` in `GalleyCore/Codec`).
 	- An untouched line keeps its ending. A changed line keeps the ending of the line it replaced. A new line gets the ending of the line above it, or of the line below at the top of the file.
 	- The issue suggests moving endings along with each edit. That breaks Undo, which works today.
 	- Files with one kind of ending pay nothing for this. The comparison runs on the file queue. Above 4,096 changed lines `BufferDiff` gives up, and lines in that block are matched by order, as today.
 - **What else a save keeps.** The creation date, access rules (ACL), and the permissions the file has now, not those from when it was opened. A read-only file is refused with a message that says so.
-- **Writes in place.** A file with a second name (hard link), or in a folder you may not write to, is written in place, after its text went into the Recovery folder (1.6). A write that is interrupted leaves a damaged file, and the next start then offers the full text. This lands after crash recovery. Until then such files save as they do today.
+- **Writes in place.** A file with a second name (hard link), or in a folder you may not write to, is written in place, after its text went into the Recovery folder (1.6). That copy stays until the write has ended, also when the document goes on in another file or you choose **Quit Anyway**. A write that is interrupted leaves a damaged file, and the next start then offers the full text. This lands after crash recovery. Until then such files save as they do today.
 - **Power loss.** After the rename, ask the disk to finish with `F_FULLFSYNC`, on the file queue. It took 3.7 ms at the median for 200 KB. In a simulated power cut, the old text came back up to 15 seconds after a save.
 - **None of this may stop a save.** Some network shares and USB disks know no access rules, creation dates or `F_FULLFSYNC`. An error from one of these never fails the save, because the text is already written.
 - **Ctrl+Return** inserts a normal line break. Today it writes the invisible character U+2028 into the file.
 
-**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
+**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. If Galley ends in the middle of a save, a later start removes the temporary file with its first save in that folder, once the file is a day old and when the folder is open as a Workspace. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
 
 **Done when.** Tests cover each item above. A test can't cut the power, so it checks that the sync is called after the rename and before the save is reported as done. One word changed in a file with mixed endings and in a linked file gives a diff of one line. On a disk image without access rules, every save works.
 

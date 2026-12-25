@@ -8,25 +8,22 @@ public final class WarmWorkspaceStack {
     public let lineNumberGutterView: LineNumberGutterView
     public let undoController: WorkspaceUndoController
 
-    /// Saves that were asked for and haven't ended. Each reads the text when its turn comes, so until
-    /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
-    /// file in it and quitting wait.
+    /// Saves that were asked for and haven't ended. Until this is zero the editor keeps its document: it
+    /// isn't evicted, and closing it, opening another file in it and quitting wait.
     var unfinishedSaves = 0
     /// The last save to each file. One that is stuck holds up no save to another place.
     var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
     /// The oldest comes first.
     var filesBeingSaved: [URL] = []
-    /// Those of them that are written in place. Until such a write has ended, its file may hold no whole text.
-    var filesWrittenInPlace: [URL] = []
     /// Where each Save As that is on its way takes the document. The one that was asked for last stands at the end.
     private var newPlaces: [(saveAs: Int, path: CanonicalFilePath)] = [] {
         didSet { editorController.nextFile = nextFile }
     }
     /// What the document gets from the last of them.
     var nextFile: CanonicalFilePath? { newPlaces.last?.path }
-    /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
-    /// before one of these may replace it.
-    var writtenVersions: [CanonicalFilePath: Data] = [:]
+    /// What the saves so far have written, until none is left. A save that was asked for before one of
+    /// these had ended may replace it.
+    var writtenVersions: [CanonicalFilePath: (save: Int, sha256: Data)] = [:]
     /// Until no save is left, so pressing Cmd+S twice doesn't report the same thing twice.
     var lastSaveFailure: SaveFailure?
 
@@ -40,10 +37,8 @@ public final class WarmWorkspaceStack {
         self.undoController = undoController
     }
 
-    func beginSaveAs(to path: CanonicalFilePath) -> Int {
-        let number = editorController.nextSaveNumber()
+    func beginSaveAs(_ number: Int, to path: CanonicalFilePath) {
         newPlaces.append((number, path))
-        return number
     }
 
     func isOnItsWay(_ saveAs: Int) -> Bool {

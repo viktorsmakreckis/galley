@@ -279,6 +279,44 @@ final class SymlinkSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(try desk.contents("notes/a.md"), "inside # A\n")
     }
 
+    func testTheAnswerCountsInEveryWorkspaceUntilGalleyEnds() async throws {
+        let desk = try makeDeskWithLinkOut()
+        func save(_ text: String) async throws {
+            desk.type(text)
+            desk.press("s")
+            try await waitForSaves(desk)
+        }
+        try await save("one ")
+        XCTAssertEqual(desk.linkQuestions.count, 1)
+        desk.press("w")
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/outside.md"))
+        try await save("two ")
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/outside.md"))
+        try await save("three ")
+        XCTAssertEqual(desk.linkQuestions.count, 1)
+        XCTAssertEqual(try desk.contents("far/real.md"), "three two one real\n")
+
+        // The answer was not about this folder.
+        try link(desk, "strange/README.md", to: "../far/real.md")
+        _ = try desk.controller.openWorkspace(at: desk.url("strange"), initialFileURL: nil)
+        try await save("four ")
+        XCTAssertEqual(desk.linkQuestions.map(\.fileName), ["outside.md", "README.md"])
+    }
+
+    func testANewFileInALinkedFolderAsksOnce() async throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n", "far/real.md": "real\n"])
+        try link(desk, "notes/linked", to: "../far")
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        saveCopy(desk, to: "notes/linked/new.md")
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.linkQuestions.map(\.realPath), [realPath(desk, "far/new.md")])
+        desk.type("more ")
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.linkQuestions.count, 1)
+        XCTAssertEqual(try desk.contents("far/new.md"), "more # A\n")
+    }
+
     func testTheAnswerIsOnlyAboutTheFileInTheQuestion() async throws {
         let desk = try makeDeskWithLinkOut()
         try Data("real\n".utf8).write(to: desk.url("far/other.md"))

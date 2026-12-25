@@ -1031,6 +1031,136 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         }
     }
 
+    /// The first disk answers before the second one, so the save that waits runs while the document is still `a.md`.
+    func testASaveThatWaitsWritesTheTextOfItsMoment() async throws {
+        for goesElsewhere in [false, true] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("one ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            desk.type("two ")
+            desk.press("s")
+            let otherDisk = makeSlow(desk.url("other.md"))
+            if goesElsewhere {
+                saveCopy(desk, to: "other.md")
+                try await waitUntil { otherDisk.isHoldingASave }
+            }
+            desk.type("later ")
+            disk.letGo()
+            try await waitUntil { ["# A\n", "one # A\n"].contains(try? desk.contents("notes/a.md")) == false }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(try desk.contents("notes/a.md"), "two one # A\n", "elsewhere: \(goesElsewhere)")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+
+            otherDisk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(desk.openFiles, [goesElsewhere ? "other.md" : "a.md"])
+            XCTAssertEqual(desk.text, "later two one # A\n")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents(goesElsewhere ? "other.md" : "notes/a.md"), "later two one # A\n")
+            XCTAssertEqual(try desk.contents("notes/a.md"), goesElsewhere ? "two one # A\n" : "later two one # A\n")
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
+    }
+
+    /// Cmd+S was meant for the new file. When that is refused, the old one is still busy.
+    func testASaveBehindARefusedSaveAsWaitsForTheOldFile() async throws {
+        for (isOldFileWaitedFor, savesAgain) in [(false, false), (true, false), (true, true)] {
+            let desk = try makeDesk(notes)
+            let disk = try await makeStuck(desk)
+            var text = "edit # A\n"
+            func save(_ word: String) {
+                desk.type(word)
+                desk.press("s")
+                text = word + text
+            }
+            if isOldFileWaitedFor {
+                save("second ")
+            }
+            let otherDisk = makeSlow(desk.url("other.md"))
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { otherDisk.isHoldingASave }
+            save("late ")
+            try write("taken\n", to: "other.md", on: desk)
+            otherDisk.letGo()
+            try await waitUntil("refused") { desk.errors.count == 1 }
+            if savesAgain {
+                save("last ")
+            }
+            try await giveWrongFollowUpsTime()
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(desk.openFiles, ["a.md"])
+            XCTAssertEqual(try desk.contents("notes/a.md"), text)
+            XCTAssertEqual(desk.text, text)
+            XCTAssertFalse(desk.controller.isDocumentDirty, text)
+            XCTAssertFalse(desk.controller.hasDocumentConflict, text)
+            XCTAssertEqual(desk.errors.count, 1, "\(desk.errors)")
+            XCTAssertEqual(try desk.contents("other.md"), "taken\n")
+        }
+    }
+
+    /// The same, but the document has a third file by the time the old one answers.
+    func testASaveBehindARefusedSaveAsStaysOutOfAFormerFile() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await makeStuck(desk)
+        let otherDisk = makeSlow(desk.url("other.md"))
+        saveCopy(desk, to: "other.md")
+        try await waitUntil { otherDisk.isHoldingASave }
+        desk.type("late ")
+        desk.press("s")
+        try write("taken\n", to: "other.md", on: desk)
+        otherDisk.letGo()
+        try await waitUntil("refused") { desk.errors.count == 1 }
+        try await giveWrongFollowUpsTime()
+        saveCopy(desk, to: "third.md")
+        try await waitUntil { desk.openFiles == ["third.md"] }
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("third.md"), "late edit # A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(desk.errors.count, 1, "\(desk.errors)")
+    }
+
+    /// A newer save gets to the old file before the one that the refused Save As held up.
+    func testAnOldSaveNeverReplacesNewerText() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        let otherDisk = makeSlow(desk.url("other.md"))
+        saveCopy(desk, to: "other.md")
+        try await waitUntil { otherDisk.isHoldingASave }
+        let saveAs = try XCTUnwrap(desk.controller.activeWorkspace?.warmStack?.lastSaves.values.first)
+        // Who waits first for a task isn't always the first to go on, so this waits on both sides of the save.
+        func saveNewerTextAfterwards() -> Task<Void, Never> {
+            Task { @MainActor in
+                await saveAs.value
+                if !desk.text.hasPrefix("newest ") {
+                    desk.type("newest ")
+                    desk.press("s")
+                }
+            }
+        }
+        let before = saveNewerTextAfterwards()
+        try await giveWrongFollowUpsTime()
+        desk.type("late ")
+        desk.press("s")
+        try await giveWrongFollowUpsTime()
+        let after = saveNewerTextAfterwards()
+        try await giveWrongFollowUpsTime()
+        try write("taken\n", to: "other.md", on: desk)
+        otherDisk.letGo()
+        await before.value
+        await after.value
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "newest late edit # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(desk.errors.count, 1, "\(desk.errors)")
+    }
+
     func testASaveDuringSaveAsGoesToTheNewFile() async throws {
         for isOldFileStuck in [false, true] {
             let desk = try makeDesk(notes)
