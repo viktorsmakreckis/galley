@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.2.0](https://github.com/viktorsmakreckis/galley/compare/v1.1.1...v1.2.0) (2026-12-25)
+
+
+### Features
+
+* **editing:** keep a paste or drop in its list item, quote or code block ([#71](https://github.com/viktorsmakreckis/galley/issues/71)) ([2325f9f](https://github.com/viktorsmakreckis/galley/commit/2325f9fe001496fb97bc3c1c93b5aa6941269928))
+* **editing:** keep Return and Tab inside items, quotes and code ([#64](https://github.com/viktorsmakreckis/galley/issues/64)) ([1dddc36](https://github.com/viktorsmakreckis/galley/commit/1dddc36246170b25196624fc46499b95bed67ab1))
+* **editing:** undo typing in steps and show what Undo changes ([#70](https://github.com/viktorsmakreckis/galley/issues/70)) ([2d89f58](https://github.com/viktorsmakreckis/galley/commit/2d89f581f4b4c0ee04f59dff6072e42c3eaf0399))
+* **editor:** keep the line you are reading in place ([#59](https://github.com/viktorsmakreckis/galley/issues/59)) ([79106fb](https://github.com/viktorsmakreckis/galley/commit/79106fbdaaa9906bb6a7df17d75ec0d9f2a771ed))
+* **editor:** keep the place when another app saves the file, and let Undo take the reload back ([#67](https://github.com/viktorsmakreckis/galley/issues/67)) ([3318684](https://github.com/viktorsmakreckis/galley/commit/3318684c4228fd302a2f96bad48a123779a7a110))
+* **editor:** land every jump at the same height ([#62](https://github.com/viktorsmakreckis/galley/issues/62)) ([08e747b](https://github.com/viktorsmakreckis/galley/commit/08e747b0a9730465fbd0a7895ed65200d98590af))
+* **recovery:** bring unsaved text back after a crash and let a stuck save hold up nothing else ([#75](https://github.com/viktorsmakreckis/galley/issues/75)) ([8fe5fb2](https://github.com/viktorsmakreckis/galley/commit/8fe5fb2afe97997270afb73be22717715fbfcc02))
+* **save:** keep what belongs to a file, and save files that can't be replaced ([#76](https://github.com/viktorsmakreckis/galley/issues/76)) ([031a9eb](https://github.com/viktorsmakreckis/galley/commit/031a9eb7ec635a62b300e0fc16139daf5987c9c9))
+* **session:** come back to the same line and caret after a restart ([#69](https://github.com/viktorsmakreckis/galley/issues/69)) ([b273921](https://github.com/viktorsmakreckis/galley/commit/b273921ac5ee2d2fde1f02c9a0b44afcc8bc36ee))
+* **tables:** select and copy the visible words of a finished table row ([#66](https://github.com/viktorsmakreckis/galley/issues/66)) ([b009321](https://github.com/viktorsmakreckis/galley/commit/b0093212a95abc6aaded4e9b5d1c785dfdc925bc))
+* **workspace:** follow a renamed file and keep the text of a deleted one ([#74](https://github.com/viktorsmakreckis/galley/issues/74)) ([d569981](https://github.com/viktorsmakreckis/galley/commit/d569981b34b21634d879a3c4cd0199d2f723ba9c))
+* **workspace:** keep Workspaces whose folder or file is missing ([#72](https://github.com/viktorsmakreckis/galley/issues/72)) ([9e993d3](https://github.com/viktorsmakreckis/galley/commit/9e993d3ea1571e587e836e05f9b392d5cf8f6d06))
+
+
+### Bug Fixes
+
+* **editing:** keep every item with its parent after Return ([#77](https://github.com/viktorsmakreckis/galley/issues/77)) ([7967b68](https://github.com/viktorsmakreckis/galley/commit/7967b68586b33a5762538bfda87225855dd08c75))
+* **editing:** move whole list items with Tab and Shift+Tab ([#54](https://github.com/viktorsmakreckis/galley/issues/54)) ([db4e044](https://github.com/viktorsmakreckis/galley/commit/db4e044c69c53538d12c9ef7c80b8fa382bfddc4))
+* **editor:** keep the page after Replace All and reach the end with one Cmd+Down ([#73](https://github.com/viktorsmakreckis/galley/issues/73)) ([8d657a1](https://github.com/viktorsmakreckis/galley/commit/8d657a1e3f9e9c1013c468c748eff43e69dcd17a))
+* **editor:** let the selection show through code, frontmatter and raw table rows ([#65](https://github.com/viktorsmakreckis/galley/issues/65)) ([9caf124](https://github.com/viktorsmakreckis/galley/commit/9caf124f369a721dd1db2d166b90524f5b3574e9))
+* **editor:** put text in the middle of its line and keep table rows at one height ([#63](https://github.com/viktorsmakreckis/galley/issues/63)) ([beeceb2](https://github.com/viktorsmakreckis/galley/commit/beeceb255497e3853ffd706701eaf789dddf6681))
+* **files:** save only the edited lines of a file with mixed line endings ([#68](https://github.com/viktorsmakreckis/galley/issues/68)) ([a7e33d5](https://github.com/viktorsmakreckis/galley/commit/a7e33d52a1b93499c127e29b767a2dd4c9ec6e0f))
+* **lists:** go on with 1. when an item above is indented a little ([#91](https://github.com/viktorsmakreckis/galley/issues/91)) ([13d5539](https://github.com/viktorsmakreckis/galley/commit/13d55392f1eed22bddac06eba178b824c5cfdf4e))
+* **save:** keep a waiting save out of the file that Save As left ([#92](https://github.com/viktorsmakreckis/galley/issues/92)) ([0c1242b](https://github.com/viktorsmakreckis/galley/commit/0c1242be2f64560b511b200270f56c9a04036118))
+* **save:** let no version of the old file into the new one during Save As ([#88](https://github.com/viktorsmakreckis/galley/issues/88)) ([eaf6393](https://github.com/viktorsmakreckis/galley/commit/eaf6393b06231de6c3840751629792b1dedae936))
+* **saving:** save through symbolic links and ask before leaving the folder ([#57](https://github.com/viktorsmakreckis/galley/issues/57)) ([db4e044](https://github.com/viktorsmakreckis/galley/commit/db4e044c69c53538d12c9ef7c80b8fa382bfddc4))
+* **tables:** keep tables whole around empty cells and copy them as GitHub shows them ([#55](https://github.com/viktorsmakreckis/galley/issues/55)) ([db4e044](https://github.com/viktorsmakreckis/galley/commit/db4e044c69c53538d12c9ef7c80b8fa382bfddc4))
+* **tables:** keep the selection when the menu opens from the keyboard ([#89](https://github.com/viktorsmakreckis/galley/issues/89)) ([c966983](https://github.com/viktorsmakreckis/galley/commit/c966983162fb68467c0a5c5442e9e026b8d2068c))
+
 ## [1.1.1](https://github.com/viktorsmakreckis/galley/compare/v1.1.0...v1.1.1) (2026-12-24)
 
 
