@@ -523,6 +523,16 @@ final class TypingUndoEditorTests: XCTestCase {
         }
     }
 
+    func testAYankIsAStepOfItsOwn() {
+        let editor = openEditor("")
+        type("ab", in: editor)
+        command(#selector(NSResponder.deleteToBeginningOfLine(_:)), in: editor)
+        type("cd ", in: editor)
+        command(#selector(NSResponder.yank(_:)), in: editor)
+        type("e", in: editor)
+        assertSteps(["cd abe¦", "cd ab¦", "cd ¦", "¦", "ab¦", "¦"], in: editor)
+    }
+
     // MARK: - Undo and Redo
 
     func testTypingAfterUndoOrRedoIsAStepOfItsOwn() {

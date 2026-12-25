@@ -522,7 +522,10 @@ public final class GalleyTextView: NSTextView {
             }
             isYanking = true
             defer { isYanking = false }
+            // Ctrl+Y is a paste, but AppKit types the text.
+            endTypingStep()
             super.doCommand(by: selector)
+            endTypingStep()
         } else {
             super.doCommand(by: selector)
         }
