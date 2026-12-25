@@ -244,7 +244,7 @@ final class NoLostTextSession {
     private func changeAFile() throws {
         if !halfWritten.isEmpty, below(2) == 0 {
             let (file, text) = halfWritten.removeFirst()
-            try others("finish \(file.lastPathComponent)") { try Data(text.utf8).write(to: file) }
+            try others("finish \(file.lastPathComponent)") { try overwrite(file, with: text) }
             return
         }
         if !deleted.isEmpty, below(4) == 0 {
@@ -252,7 +252,7 @@ final class NoLostTextSession {
             guard !FileManager.default.fileExists(atPath: file.path) else {
                 return
             }
-            try others("bring back \(file.lastPathComponent)") { try Data(text.utf8).write(to: file) }
+            try others("bring back \(file.lastPathComponent)") { try overwrite(file, with: text) }
             return
         }
         let free = markdownFiles().filter { file in !halfWritten.contains { $0.file == file } }
@@ -262,37 +262,70 @@ final class NoLostTextSession {
         let name = file.lastPathComponent
         switch below(20) {
         case 0..<5:
-            try others("append to \(name)") { try Data((text + "Added in step \(count).\n").utf8).write(to: file) }
+            try others("append to \(name)") { try overwrite(file, with: text + "Added in step \(count).\n") }
         case 5..<8:
             try others("replace \(name) with an insert at the top") {
-                try Data(("Inserted in step \(count).\n" + text).utf8).write(to: file, options: .atomic)
+                try replace(file, with: "Inserted in step \(count).\n" + text)
             }
         case 8..<11:
-            try others("rewrite \(name)") { try Data("# Rewritten in step \(count)\n\nOther text.\n".utf8).write(to: file) }
+            try others("rewrite \(name)") { try overwrite(file, with: "# Rewritten in step \(count)\n\nOther text.\n") }
         case 11..<13:
-            try others("empty \(name)") { try Data().write(to: file) }
+            try others("empty \(name)") { try overwrite(file, with: "") }
         case 13..<15:
             halfWritten.append((file, text + "Written in two parts, step \(count).\n"))
-            try others("begin \(name)") { try Data(String(text.prefix(text.count / 2)).utf8).write(to: file) }
+            try others("begin \(name)") { try overwrite(file, with: String(text.prefix(text.count / 2))) }
         case 15..<17:
             let folder = below(2) == 0 ? file.deletingLastPathComponent() : [files, notes][below(2)]
             let newFile = folder.appendingPathComponent("moved-\(count).md")
-            try others("rename \(name) to \(newFile.lastPathComponent)") { try FileManager.default.moveItem(at: file, to: newFile) }
+            try others("rename \(name) to \(newFile.lastPathComponent)") {
+                try FileManager.default.moveItem(at: file, to: newFile)
+                return ""
+            }
         case 17..<18:
             try others("save \(name) through a backup") {
                 let backup = file.appendingPathExtension("bak")
                 try? FileManager.default.removeItem(at: backup)
                 try FileManager.default.moveItem(at: file, to: backup)
-                try Data((text + "Saved through a backup, step \(count).\n").utf8).write(to: file)
+                let old = try String(contentsOf: backup, encoding: .utf8)
+                return try old + overwrite(file, with: text + "Saved through a backup, step \(count).\n")
             }
         default:
             deleted.append((file, text))
-            try others("delete \(name)") { try FileManager.default.removeItem(at: file) }
+            try others("delete \(name)") {
+                // Under another name first, so that nothing can come between the look and the end.
+                let gone = file.appendingPathExtension("gone")
+                try FileManager.default.moveItem(at: file, to: gone)
+                defer { try? FileManager.default.removeItem(at: gone) }
+                return try String(contentsOf: gone, encoding: .utf8)
+            }
         }
     }
 
-    /// What the other app removes from a file that Galley doesn't have open is not Galley's to keep.
-    private func others(_ what: String, _ change: () throws -> Void) throws {
+    /// Writes into the file that has this name now, and returns what was in it. A save of Galley puts a new file in its
+    /// place, so none can come between the look and the write.
+    private func overwrite(_ file: URL, with text: String) throws -> String {
+        let handle = FileHandle(fileDescriptor: Darwin.open(file.path, O_RDWR | O_CREAT, 0o644), closeOnDealloc: true)
+        let old = try handle.readToEnd() ?? Data()
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.close()
+        return String(decoding: old, as: UTF8.self)
+    }
+
+    /// Changes places with the file in one step, and returns what was in it at that moment.
+    private func replace(_ file: URL, with text: String) throws -> String {
+        let new = file.appendingPathExtension("new")
+        try Data(text.utf8).write(to: new)
+        guard renamex_np(new.path, file.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw fault("the other app could not replace \(file.lastPathComponent)")
+        }
+        defer { try? FileManager.default.removeItem(at: new) }
+        return try String(contentsOf: new, encoding: .utf8)
+    }
+
+    /// What the other app removes from a file that Galley doesn't have open is not Galley's to keep. `change` returns
+    /// what it wrote over, because a save can reach the disk right before it.
+    private func others(_ what: String, _ change: () throws -> String) throws {
         note("OTHER APP: \(what)")
         let before = lettersOnDisk()
         let screen = lettersOnScreen()
@@ -300,9 +333,9 @@ final class NoLostTextSession {
         if !atRisk.isEmpty {
             atRisk.subtract(try lettersInHistory())
         }
-        try change()
+        let removed = before.union(Self.letters(in: try change()))
         let after = lettersOnDisk()
-        removedByOthers.formUnion(before.subtracting(after))
+        removedByOthers.formUnion(removed.subtracting(after))
         owed.subtract(atRisk.subtracting(after))
     }
 
@@ -324,6 +357,7 @@ final class NoLostTextSession {
         let onlyInHistory = try lettersThatEndWithTheHistory(answering: answer)
         let page = Self.letters(in: session.text ?? "")
         let wasUnsaved = session.hasUnfinishedWork
+        let state = "dirty \(session.isDirty), being saved \(session.isBeingSaved), conflict \(desk.controller.hasDocumentConflict)"
         desk.questions = []
         desk.answers = [answer]
         action()
@@ -339,7 +373,7 @@ final class NoLostTextSession {
         } else if !desk.questions.isEmpty, answer == .discard {
             allowed.formUnion(page)
         }
-        try giveUp(allowed, after: what)
+        try giveUp(allowed, after: "\(what) (\(state), \(desk.questions.count) questions)")
     }
 
     /// Besides what is only in Undo, a save takes out of a file what the user has deleted on its page.
@@ -499,7 +533,7 @@ final class NoLostTextSession {
     /// Lets every save, reload and wait end. A page without unsaved text then shows what is in its file.
     private func settle() async throws {
         while let (file, text) = halfWritten.popLast() {
-            try others("finish \(file.lastPathComponent)") { try Data(text.utf8).write(to: file) }
+            try others("finish \(file.lastPathComponent)") { try overwrite(file, with: text) }
         }
         try await waitForSaves()
         for session in desk.controller.workspaces {
