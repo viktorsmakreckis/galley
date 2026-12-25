@@ -41,6 +41,18 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         keepTextInPlace { super.setFrameSize(newSize) }
     }
 
+    /// macOS changes it when somebody connects a mouse. Permanent scroll bars make the text narrower.
+    public override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set {
+            guard let keepTextInPlace, newValue != super.scrollerStyle else {
+                super.scrollerStyle = newValue
+                return
+            }
+            keepTextInPlace { super.scrollerStyle = newValue }
+        }
+    }
+
     /// AppKit scrolls then for a moment, when a bar is open.
     private(set) var isTiling = false
 

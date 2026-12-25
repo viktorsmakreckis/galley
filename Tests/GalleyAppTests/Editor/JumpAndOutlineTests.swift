@@ -365,6 +365,28 @@ final class JumpAndOutlineTests: XCTestCase {
         }
     }
 
+    /// macOS shows scroll bars for good when somebody connects a mouse, and the text gets narrower.
+    func testPermanentScrollBarsLeaveThePageAlone() throws {
+        for file in try documents() {
+            for fromEnd in [0, 3] {
+                let reader = try open(file)
+                let index = reader.symbols.count - 1 - fromEnd
+                reader.editor.scrollView.scrollerStyle = .overlay
+                reader.finishEvent()
+                reader.click(index)
+                reader.finishEvent()
+                assertHeight(of: reader.symbols[index], in: reader, file.lastPathComponent)
+                let width = reader.page.width
+                for style in [NSScroller.Style.legacy, .overlay] {
+                    reader.editor.scrollView.scrollerStyle = style
+                    reader.finishEvent()
+                    XCTAssertEqual(reader.page.width < width, style == .legacy)
+                    assertHeight(of: reader.symbols[index], in: reader, "\(file.lastPathComponent), style \(style.rawValue)")
+                }
+            }
+        }
+    }
+
     func testEditingAtTheEndLeavesThePageAlone() throws {
         for file in try documents().dropFirst() + [manyLines()] {
             let reader = try openAtTheEnd(.technicalIDE, file)
