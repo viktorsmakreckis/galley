@@ -675,6 +675,26 @@ final class TableSelectionAndNavigationTests: XCTestCase {
         XCTAssertEqual(failures, [])
     }
 
+    func testAnEscapedPipeIsSelectedWhole() {
+        let text = "Top\n\n| Name | Note |\n| --- | --- |\n| one | left \\| right |\n| two | plain |\n"
+        let editor = openEditor(text)
+        let pipe = editor.start(of: "| right")
+        editor.drag([pipe, editor.end(of: "right")])
+        XCTAssertEqual(editor.selected, "\\| right")
+        editor.textView.delete(nil)
+        XCTAssertEqual(editor.text, text.replacingOccurrences(of: "\\| right", with: ""))
+        editor.undo()
+        editor.select(NSRange(location: 0, length: 0))
+        editor.drag([editor.end(of: "right"), pipe])
+        XCTAssertEqual(editor.selected, "\\| right")
+        editor.select(NSRange(location: 0, length: 0))
+        editor.drag([editor.start(of: "left"), pipe])
+        XCTAssertEqual(editor.selected, "left ")
+        editor.select(NSRange(location: 0, length: 0))
+        editor.drag([pipe])
+        XCTAssertEqual(editor.caret, editor.range("\\| right").location, "a letter typed here must not split the two")
+    }
+
     func testShiftDownTakesOneLineAtATimeWhereTheTextWraps() {
         let editor = openEditor("\(wrapping)\n\nEnd\n")
         let lines = editor.fragment(of: "Words that").textLineFragments.map(\.characterRange)

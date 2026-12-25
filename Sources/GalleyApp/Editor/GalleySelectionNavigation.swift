@@ -140,7 +140,7 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
 
     /// Takes hidden Markdown off the end of selected text, such as the `**` after a bold word.
     private func trimmed(_ selections: [NSTextSelection]) -> [NSTextSelection] {
-        selections.map { selection in
+        selections.map(withWholeEscape).map { selection in
             guard let range = selection.textRanges.first, !range.isEmpty,
                   let row = fragment(at: range.endLocation), row.isRenderedTableRow,
                   let end = location(at: row.endOfFinishedText(before: offset(of: range.endLocation))),
@@ -151,6 +151,17 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
             }
             return NSTextSelection(range: text, affinity: selection.affinity, granularity: selection.granularity)
         }
+    }
+
+    private func withWholeEscape(_ selection: NSTextSelection) -> NSTextSelection {
+        guard let range = selection.textRanges.first, !range.isEmpty, let row = fragment(at: range.location),
+              let start = location(at: row.startOfEscape(at: offset(of: range.location))),
+              start.compare(range.location) == .orderedAscending,
+              let text = NSTextRange(location: start, end: range.endLocation)
+        else {
+            return selection
+        }
+        return NSTextSelection(range: text, affinity: selection.affinity, granularity: selection.granularity)
     }
 
     // MARK: Up and Down

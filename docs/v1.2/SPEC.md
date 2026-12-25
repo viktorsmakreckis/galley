@@ -163,6 +163,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- With the mouse, the row opens when the button goes up, and only if nothing is selected. No caret is drawn while the button is down. Otherwise the words move away as a drag begins.
 - **What gets selected.**
 	- A drag selects by character on the words you see. Across rows it reads like text, from the start point to the end of the first row and from the beginning of the last one. It is not a block of cells.
+	- `\|` counts as one character, so its backslash is never left behind.
 	- A double-click takes the word under the pointer. A triple-click takes the row.
 	- `Cmd+C` still copies the exact Markdown between the two ends. `Cmd+Shift+C` copies a real table.
 - **Up and Down keep the column** in tables and across blank lines in prose. TextKit 2 loses it in both today. The remembered column resets on any other key, click or edit. With Shift, the prototype is still off by one line where a line wraps. Fix that before release.

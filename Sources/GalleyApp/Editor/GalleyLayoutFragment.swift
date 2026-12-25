@@ -202,7 +202,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
     /// The caret and the character for a click in a finished row.
     func finishedPress(atContainerPoint containerPoint: CGPoint) -> (caret: Int, character: Int)? {
         hitTestRenderedTable(atContainerPoint: containerPoint).map {
-            ($0.nearestOffset + offsetShift, ($0.nearestCharacterOffset ?? $0.nearestOffset) + offsetShift)
+            (startOfEscape(at: $0.nearestOffset + offsetShift), ($0.nearestCharacterOffset ?? $0.nearestOffset) + offsetShift)
         }
     }
 
@@ -243,8 +243,22 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             let found = PipeTableLayoutEngine.offset(
                 atX: x, line: line, in: $0, cardRect: cardRectInContainer(for: $0), theme: decoration.theme
             )
-            return (found.offset + offsetShift, found.isAtLineEnd)
+            return (startOfEscape(at: found.offset + offsetShift), found.isAtLineEnd)
         }
+    }
+
+    /// `\|` is one character for the reader. Without its backslash the `|` would end the cell, so both go together.
+    func startOfEscape(at offset: Int) -> Int {
+        let start = Self.startOffset(of: textElement)
+        guard isRenderedTableRow, offset > start,
+              let text = (textElement as? NSTextParagraph)?.attributedString.string as NSString?,
+              offset - start < text.length,
+              text.character(at: offset - start - 1) == 0x5C, // a backslash
+              boxes(ofText: offset - 1..<offset, at: .zero).isEmpty
+        else {
+            return offset
+        }
+        return offset - 1
     }
 
     func endOfFinishedText(before offset: Int) -> Int {
