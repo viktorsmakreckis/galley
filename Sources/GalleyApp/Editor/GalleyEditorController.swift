@@ -29,6 +29,15 @@ struct ReloadDuringSaveAs: LocalizedError, Equatable {
     }
 }
 
+/// What the user asked to save, as it was at that moment.
+struct SaveRequest {
+    /// Goes up with each request.
+    let number: Int
+    let text: String
+    let buffer: UTF8GapBuffer
+    let editRevision: UInt64
+}
+
 extension BufferSyncState {
     var knownDiskSHA256: Data {
         switch self {
@@ -590,18 +599,24 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         as newURL: URL? = nil,
         replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
-        try await saveDocument(as: newURL, number: nextSaveNumber(), replacing: replaceable, keepingText: nil)
+        try await saveDocument(requestSave(), as: newURL, replacing: replaceable, keepingText: nil)
     }
 
-    /// The order in which the user asked for saves. A save that waits for another one takes its number first.
-    func nextSaveNumber() -> Int {
+    /// Call this at the moment the user asks. The save itself may have to wait for another one.
+    func requestSave() -> SaveRequest {
+        textView.breakUndoCoalescing()
         saveCount += 1
-        return saveCount
+        return SaveRequest(
+            number: saveCount,
+            text: textView.galleyTextStorage.string,
+            buffer: documentState.engine.buffer,
+            editRevision: editRevision
+        )
     }
 
     func saveDocument(
+        _ request: SaveRequest,
         as newURL: URL?,
-        number: Int,
         replacing replaceable: ReplaceableFile?,
         convertingTo encoding: TextEncoding? = nil,
         keepingText keepText: CoordinatedDocumentIO.KeepText?
@@ -612,17 +627,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let isOwnFile = isCurrentFile(fileURL)
         if newURL != nil, isOwnFile {
             // The user chose to stay, so an earlier Save As that is still running takes the document nowhere.
-            lastSaveAs = number
+            lastSaveAs = request.number
         }
         try checkThatVersionIsChosen(for: fileURL)
-        textView.breakUndoCoalescing()
 
-        let textToSave = textView.galleyTextStorage.string
-        let bufferToSave = documentState.engine.buffer
         let metadataBefore = documentState.metadata
         // The document only gets another encoding together with its file. After a failed save it is what it was.
         let metadataToSave = metadataBefore.converted(to: encoding)
-        let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
         filesBeingSaved.append(fileURL)
@@ -641,7 +652,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let savedMetadata: DocumentMetadata
         do {
             (result, savedMetadata) = try await documentIO.saveDocument(
-                text: textToSave,
+                text: request.text,
                 metadata: metadataToSave,
                 to: fileURL,
                 replacing: replaceable ?? replaceableFile(at: fileURL),
@@ -670,12 +681,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let isLatest = newURL == nil
             ? isStillOpen()
-            : documentLoadGeneration == capturedLoadGeneration && number >= lastSaveAs
+            : documentLoadGeneration == capturedLoadGeneration && request.number >= lastSaveAs
         guard isLatest else {
             return result
         }
         if newURL != nil {
-            lastSaveAs = number
+            lastSaveAs = request.number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
         if documentState.metadata == metadataBefore {
@@ -691,11 +702,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         dismissConflictDiffSheet()
         hideBanners()
 
-        // Typing and undoing it during the save changes nothing in the end. `textToSave` is no good for
-        // this: an optimized build turns `textToSave as NSString` back into the text storage it came
-        // from, which equals itself, and comparing it as a `String` is slow.
-        let holdsWhatWasSaved = editRevision == capturedEditRevision
-            || documentState.engine.buffer == bufferToSave
+        // Typing and undoing it during the save changes nothing in the end. The text of the request is no good
+        // for this: an optimized build turns `text as NSString` back into the text storage it came from, which
+        // equals itself, and comparing it as a `String` is slow.
+        let holdsWhatWasSaved = editRevision == request.editRevision
+            || documentState.engine.buffer == request.buffer
         if holdsWhatWasSaved {
             textView.breakUndoCoalescing()
             let cleanState: BufferSyncState = .clean(

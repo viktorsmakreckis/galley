@@ -107,9 +107,11 @@ final class SaveTargetTests: FileLifecycleTestCase {
         disk.letGo()
         try await waitForSaves(desk)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
-        for path in ["new.md", "notes/a.md", "notes/b.md"] {
-            XCTAssertEqual(try desk.contents(path), "two one # A\n", path)
-        }
+        // Each save has the text of its moment, and the last one went to the last place.
+        XCTAssertEqual(try desk.contents("new.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/b.md"), "two one # A\n")
+        XCTAssertEqual(desk.openFiles, ["b.md"])
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 

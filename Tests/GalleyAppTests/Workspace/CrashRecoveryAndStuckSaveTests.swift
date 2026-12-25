@@ -1031,6 +1031,40 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         }
     }
 
+    /// The first disk answers before the second one, so the save that waits runs while the document is still `a.md`.
+    func testASaveThatWaitsWritesTheTextOfItsMoment() async throws {
+        for goesElsewhere in [false, true] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("one ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            desk.type("two ")
+            desk.press("s")
+            let otherDisk = makeSlow(desk.url("other.md"))
+            if goesElsewhere {
+                saveCopy(desk, to: "other.md")
+                try await waitUntil { otherDisk.isHoldingASave }
+            }
+            desk.type("later ")
+            disk.letGo()
+            try await waitUntil { ["# A\n", "one # A\n"].contains(try? desk.contents("notes/a.md")) == false }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(try desk.contents("notes/a.md"), "two one # A\n", "elsewhere: \(goesElsewhere)")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+
+            otherDisk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(desk.openFiles, [goesElsewhere ? "other.md" : "a.md"])
+            XCTAssertEqual(desk.text, "later two one # A\n")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents(goesElsewhere ? "other.md" : "notes/a.md"), "later two one # A\n")
+            XCTAssertEqual(try desk.contents("notes/a.md"), goesElsewhere ? "two one # A\n" : "later two one # A\n")
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        }
+    }
+
     func testASaveDuringSaveAsGoesToTheNewFile() async throws {
         for isOldFileStuck in [false, true] {
             let desk = try makeDesk(notes)

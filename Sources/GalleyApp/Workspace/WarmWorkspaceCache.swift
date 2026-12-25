@@ -8,9 +8,8 @@ public final class WarmWorkspaceStack {
     public let lineNumberGutterView: LineNumberGutterView
     public let undoController: WorkspaceUndoController
 
-    /// Saves that were asked for and haven't ended. Each reads the text when its turn comes, so until
-    /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
-    /// file in it and quitting wait.
+    /// Saves that were asked for and haven't ended. Until this is zero the editor keeps its document: it
+    /// isn't evicted, and closing it, opening another file in it and quitting wait.
     var unfinishedSaves = 0
     /// The last save to each file. One that is stuck holds up no save to another place.
     var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
@@ -38,10 +37,8 @@ public final class WarmWorkspaceStack {
         self.undoController = undoController
     }
 
-    func beginSaveAs(to path: CanonicalFilePath) -> Int {
-        let number = editorController.nextSaveNumber()
+    func beginSaveAs(_ number: Int, to path: CanonicalFilePath) {
         newPlaces.append((number, path))
-        return number
     }
 
     func isOnItsWay(_ saveAs: Int) -> Bool {

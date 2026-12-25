@@ -476,11 +476,15 @@ final class FileLifecycleCoordinator {
         replacing replaceable: ReplaceableFile?
     ) {
         let editor = document.editorController
+        let request = editor.requestSave()
         let ownFile = editor.currentFileURL
         let path = chosenURL.map(CanonicalFilePath.init(url:))
             ?? document.nextFile
             ?? ownFile.map(CanonicalFilePath.init(url:))
-        let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
+        let saveAs = chosenURL == nil || isCopy ? nil : request.number
+        if saveAs != nil, let path {
+            document.beginSaveAs(request.number, to: path)
+        }
         document.unfinishedSaves += 1
         if let workspaceCoordinator = controller?.workspaceCoordinator,
            let session = workspaceCoordinator.workspace(holding: document)
@@ -489,7 +493,7 @@ final class FileLifecycleCoordinator {
         }
         let earlierSave = path.flatMap { document.lastSaves[$0] }
         // While this one waits, the user may have saved the text in another place, and it goes on from there. Then a save
-        // to the file from before writes nothing. It would take the text for that of the new file.
+        // to the file from before writes nothing.
         let isWanted = {
             let isForAnotherFile = chosenURL == nil && replaceable != nil
                 && editor.currentFileURL != ownFile && ownFile.map(editor.isCurrentFile) == false
@@ -500,7 +504,8 @@ final class FileLifecycleCoordinator {
             var wentWell = true
             if isWanted() {
                 wentWell = await self.writeNow(
-                    document,
+                    request,
+                    of: document,
                     to: chosenURL,
                     isCopy: isCopy,
                     saveAs: saveAs,
@@ -538,7 +543,8 @@ final class FileLifecycleCoordinator {
     }
 
     private func writeNow(
-        _ document: WarmWorkspaceStack,
+        _ request: SaveRequest,
+        of document: WarmWorkspaceStack,
         to chosenURL: URL?,
         isCopy: Bool,
         saveAs: Int?,
@@ -575,7 +581,6 @@ final class FileLifecycleCoordinator {
             }
             let editor = document.editorController
             let recovery = workspaceCoordinator.recovery
-            let text = editor.textView.galleyTextStorage.string
             let metadata = editor.documentState.metadata.converted(to: encoding)
             // A write into the file itself can stop halfway. Then this copy has the text.
             let keepText: CoordinatedDocumentIO.KeepText = {
@@ -583,7 +588,7 @@ final class FileLifecycleCoordinator {
                     guard let recovery else {
                         throw CocoaError(.featureUnsupported)
                     }
-                    try await recovery.keepText(text, metadata: metadata, of: document, for: writeID, to: fileURL)
+                    try await recovery.keepText(request.text, metadata: metadata, of: document, for: writeID, to: fileURL)
                 } catch {
                     let reason = SaveFailure.Reason.textNotKept(error.localizedDescription)
                     throw SaveFailure(fileName: fileURL.lastPathComponent, reason: reason)
@@ -591,7 +596,7 @@ final class FileLifecycleCoordinator {
             }
             guard !isCopy else {
                 _ = try await workspaceCoordinator.documentIO.saveDocument(
-                    text: text,
+                    text: request.text,
                     metadata: metadata,
                     to: fileURL,
                     replacing: replaceable,
@@ -603,8 +608,8 @@ final class FileLifecycleCoordinator {
                 document.forgetSaveAs(before: saveAs)
             }
             let written = try await editor.saveDocument(
+                request,
                 as: chosenURL,
-                number: saveAs ?? editor.nextSaveNumber(),
                 replacing: replaceable,
                 convertingTo: encoding,
                 keepingText: keepText
@@ -633,7 +638,8 @@ final class FileLifecycleCoordinator {
                             return true
                         }
                         return await writeNow(
-                            document,
+                            request,
+                            of: document,
                             to: chosenURL,
                             isCopy: isCopy,
                             saveAs: saveAs,
