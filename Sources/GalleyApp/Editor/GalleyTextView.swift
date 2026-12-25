@@ -21,7 +21,7 @@ public final class GalleyTextView: NSTextView {
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
-    internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var roomForText: ((_ heightOfText: CGFloat) -> CGFloat?)?
     internal var onDidLayOut: (() -> Void)?
     internal var onScrollToEnd: (() -> Void)?
     internal var onMoveToEnd: (() -> Void)?
@@ -868,17 +868,22 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func layout() {
+        layOutPage()
+        onDidLayOut?()
+    }
+
+    /// Also for a page that moves at the end of a pass. AppKit would leave it as it is.
+    func layOutPage() {
         layOutShortDocument()
         keepingPage { super.layout() }
         if !staysLaidOut {
-            if isBlank {
+            if isBlank || startsTooLow {
                 fillPage()
             }
             rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
         galleyTextLayoutManager.lastEdit = nil
-        onDidLayOut?()
     }
 
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
@@ -922,6 +927,17 @@ public final class GalleyTextView: NSTextView {
             return isBlank && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
         }
         return isBlank
+    }
+
+    /// macOS 15 sometimes starts the page with a line in the middle of it, and leaves the lines above without layout.
+    private var startsTooLow: Bool {
+        guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange, !viewport.isEmpty,
+              viewport.location.compare(galleyTextLayoutManager.documentRange.location) == .orderedDescending,
+              let line = galleyTextLayoutManager.textLayoutFragment(for: viewport.location)
+        else {
+            return false
+        }
+        return line.layoutFragmentFrame.minY > pageTop + 1
     }
 
     /// After a jump the guesses can put the lines for this page somewhere else, or no line at all where the page is.
@@ -1059,7 +1075,7 @@ public final class GalleyTextView: NSTextView {
         withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
     }
 
-    private var roomBelowText: CGFloat = 0
+    private(set) var roomBelowText: CGFloat = 0
 
     /// What AppKit asked for last.
     internal var heightWithoutRoom: CGFloat {
@@ -1081,7 +1097,7 @@ public final class GalleyTextView: NSTextView {
     public override func setFrameSize(_ newSize: NSSize) {
         // With another width or a new layer, AppKit passes on the height that the view has.
         let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
-        roomBelowText = roomForLastHeading?(height) ?? roomBelowText
+        roomBelowText = roomForText?(height) ?? roomBelowText
         holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {

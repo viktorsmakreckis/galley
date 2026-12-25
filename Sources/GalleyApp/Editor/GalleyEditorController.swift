@@ -351,11 +351,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.keepTextInPlace = keepTextInPlace
         scroll.keepTextInPlace = keepTextInPlace
-        editorView.roomForLastHeading = { [weak self] heightOfText in
-            guard let self, isNearEnd(ofHeight: heightOfText) else {
-                return nil
-            }
-            return roomForLastHeading(below: heightOfText)
+        editorView.roomForText = { [weak self] heightOfText in
+            self?.room(below: heightOfText)
         }
         editorView.onDidLayOut = { [weak self] in
             self?.handleDidLayOut()
@@ -2148,10 +2145,23 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Also takes room away. In the middle of a jump, the place of the last heading can be a guess that is far too low.
     private func updateRoomBelowText() {
-        let height = textView.heightWithoutRoom
-        if isNearEnd(ofHeight: height) {
-            textView.setRoomBelowText(roomForLastHeading(below: height))
+        let top = scrollView.contentView.bounds.minY
+        textView.setRoomBelowText(room(below: textView.heightWithoutRoom))
+        if scrollView.contentView.bounds.minY != top {
+            // The page went up with the end of the room, and the lines there are not on it yet.
+            textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+                textView.layOutPage()
+            }
+            syncViewportLineRangeFromLayout()
         }
+    }
+
+    private func room(below heightOfText: CGFloat) -> CGFloat {
+        guard isNearEnd(ofHeight: heightOfText) else {
+            // More than a page of it only stood in for height that AppKit had not counted yet.
+            return min(textView.roomBelowText, scrollView.bounds.height)
+        }
+        return roomForLastHeading(below: heightOfText)
     }
 
     /// Lets the last heading reach the top of the page. None when the text fits the page. A bar covers a part of the page

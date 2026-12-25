@@ -496,6 +496,44 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
+    /// The room for the last heading stood in for height that AppKit had not counted yet, and the text ended halfway down.
+    func testTheEndOfAnUnloadedWorkspaceIsNotBlank() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        let files = try [60_000, 90_000, 260_000].map { try write(Self.wrappedDocument(length: $0), as: "\($0).md") }
+        try forEachPlace(of: files, shares: [0.8]) { reader, place in
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            let lineCount = reader.lineCount
+            @MainActor func assertFull(_ moment: String) {
+                guard let first = reader.lines.first, let last = reader.lines.last else {
+                    return XCTFail("\(place), \(moment): the page is blank")
+                }
+                XCTAssertTrue(first.number == 1 || first.top <= 1, "\(place), \(moment): nothing above \(first)")
+                XCTAssertTrue(last.number == lineCount || last.bottom >= reader.pageHeight - 1, "\(place), \(moment): nothing below \(last)")
+            }
+            for withScroller in [false, true] {
+                reader.scroll(to: 0.8)
+                for other in others {
+                    try reader.controller.openStandaloneFile(at: other)
+                }
+                XCTAssertTrue(workspace.isDehydrated)
+                _ = try reader.controller.selectWorkspace(id: workspace.id)
+                reader.finishEvent()
+                assertFull("back")
+                if withScroller {
+                    reader.jump(to: 1)
+                    assertFull("scroller at the bottom")
+                }
+                for step in 1...20 {
+                    reader.turnWheel(by: 4_000)
+                    assertFull("step \(step)")
+                }
+                XCTAssertTrue(reader.isAtTheEnd, place)
+                // Before this, every height is a guess of TextKit.
+                XCTAssertEqual(reader.lines.last?.number, lineCount, "\(place): more than a page of room below the text")
+            }
+        }
+    }
+
     func testAWorkspaceKeepsItsLineWhileTheWindowChangesWithoutIt() throws {
         let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
         try forEachPlace(of: documents(), shares: [0, 0.42]) { reader, place in
