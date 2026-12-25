@@ -476,10 +476,10 @@ final class CodecTests: XCTestCase {
         let map = BufferDiff.lineMap(from: old, to: new)
         XCTAssertFalse(map.isComplete)
         let mark = (old: (old as NSString).range(of: "The mark").location, new: (new as NSString).range(of: "The mark").location)
-        for (offset, expected) in [(mark.old + 3, (mark.old + 3, mark.new + 3)), (mark.old - 4, mark), (mark.old + 9, mark)] {
+        for (offset, shift) in [(mark.old + 3, 3), (mark.old - 4, 0), (mark.old + 9, 0)] {
             let place = try XCTUnwrap(map.place(of: offset))
-            XCTAssertEqual(place.old, expected.0)
-            XCTAssertEqual(place.new, expected.1)
+            XCTAssertEqual(place.old, mark.old + shift)
+            XCTAssertEqual(place.new, mark.new + shift)
         }
 
         let unrelated = BufferDiff.lineMap(from: lines.joined(separator: "\n"), to: others[..<4_500].joined(separator: "\n"))
