@@ -547,19 +547,17 @@ final class FileLifecycleCoordinator {
         else {
             return true
         }
+        let writeID = UUID()
         document.filesBeingSaved.append(fileURL)
         defer {
             if let index = document.filesBeingSaved.firstIndex(of: fileURL) {
                 document.filesBeingSaved.remove(at: index)
             }
-            if let index = document.filesWrittenInPlace.firstIndex(of: fileURL) {
-                document.filesWrittenInPlace.remove(at: index)
-            }
             // A copy, or the file of a document that has another one by now.
             if !workspaceCoordinator.isInUse(fileURL) {
                 workspaceCoordinator.documentIO.unregisterBuffer(url: fileURL)
             }
-            workspaceCoordinator.recovery?.updateSoon()
+            workspaceCoordinator.recovery?.endWrite(writeID)
         }
         do {
             guard chosenURL == nil || !workspaceCoordinator.isInUse(fileURL, besides: session) else {
@@ -572,13 +570,24 @@ final class FileLifecycleCoordinator {
             }
             let editor = document.editorController
             let recovery = workspaceCoordinator.recovery
+            let text = editor.textView.galleyTextStorage.string
+            let metadata = editor.documentState.metadata.converted(to: encoding)
+            // A write into the file itself can stop halfway. Then this copy has the text.
             let keepText: CoordinatedDocumentIO.KeepText = {
-                try await Self.keepText(of: document, in: recovery, beforeWriting: fileURL)
+                do {
+                    guard let recovery else {
+                        throw CocoaError(.featureUnsupported)
+                    }
+                    try await recovery.keepText(text, metadata: metadata, of: document, for: writeID, to: fileURL)
+                } catch {
+                    let reason = SaveFailure.Reason.textNotKept(error.localizedDescription)
+                    throw SaveFailure(fileName: fileURL.lastPathComponent, reason: reason)
+                }
             }
             guard !isCopy else {
                 _ = try await workspaceCoordinator.documentIO.saveDocument(
-                    text: editor.textView.galleyTextStorage.string,
-                    metadata: editor.documentState.metadata.converted(to: encoding),
+                    text: text,
+                    metadata: metadata,
                     to: fileURL,
                     replacing: replaceable,
                     keepingText: keepText
@@ -653,23 +662,6 @@ final class FileLifecycleCoordinator {
             showSheet(for: waiting)
         }
         return isWanted
-    }
-
-    /// A write into the file itself can stop halfway. Then this copy has the text.
-    private static func keepText(
-        of document: WarmWorkspaceStack,
-        in recovery: RecoveryKeeper?,
-        beforeWriting fileURL: URL
-    ) async throws {
-        document.filesWrittenInPlace.append(fileURL)
-        do {
-            guard let recovery else {
-                throw CocoaError(.featureUnsupported)
-            }
-            try await recovery.keepText(of: document)
-        } catch {
-            throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .textNotKept(error.localizedDescription))
-        }
     }
 
     /// The sheet with the differences already asks which version to keep, so a sound is enough there. A

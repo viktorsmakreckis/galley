@@ -245,6 +245,110 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         XCTAssertEqual(copies(in: recovery), ["# A\n"], "Quit Anyway leaves what is on the page")
     }
 
+    /// What a crash leaves now, opened by the next start. `path` is damaged by then.
+    private func restart(_ desk: Desk, _ recovery: URL, damaging path: String? = nil) async throws -> Desk {
+        let left = recovery.appendingPathExtension("left-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: left) }
+        try FileManager.default.copyItem(at: recovery, to: left)
+        if let path {
+            try Data("dam".utf8).write(to: desk.url(path))
+        }
+        let next = try makeDesk(recovery: RecoveryStore(folderURL: left))
+        try next.controller.restoreSession()
+        try await letTheWatchersStart(next)
+        return next
+    }
+
+    private func texts(_ desk: Desk) -> [String: String] {
+        Dictionary(desk.controller.workspaces.map { ($0.activeFileURL?.lastPathComponent ?? "untitled", $0.text ?? "") }) { $1 }
+    }
+
+    /// The write to the former file hangs. The copy it needs is not the one of the text that is typed meanwhile.
+    func testTheCopyOfAWriteStaysWhenTheDocumentGoesOnElsewhere() async throws {
+        for isInFolder in [false, true] {
+            let disk = Disk()
+            let (desk, recovery) = try makeDesk(notes, disk: disk)
+            let keeper = desk.controller.workspaceCoordinator.recovery!
+            try FileManager.default.linkItem(at: desk.url("notes/a.md"), to: desk.url("other.md"))
+            _ = isInFolder
+                ? try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+                : try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("mine ")
+            disk.stuckFile = "a.md"
+            disk.isStuck = true
+            desk.press("s")
+            try await waitUntil { disk.isAsked }
+            saveCopy(desk, to: "new.md")
+            try await waitUntil { desk.controller.workspaces.contains { $0.activeFileURL == desk.url("new.md") && !$0.isDirty } }
+            keeper.delays = (.milliseconds(20), .milliseconds(100))
+            desk.type("later ")
+            var expected = ["a.md": "mine # A\n", "new.md": "later mine # A\n"]
+            if isInFolder {
+                _ = try desk.controller.selectWorkspace(atZeroBasedIndex: 0)
+                try desk.controller.openFile(atRelativePath: "b.md")
+                desk.type("beside ")
+                expected["b.md"] = "beside # B\n"
+            }
+            try await waitUntil("\(copies(in: recovery))") { self.copies(in: recovery).sorted() == expected.values.sorted() }
+
+            let next = try await restart(desk, recovery, damaging: "notes/a.md")
+            XCTAssertEqual(texts(next), expected, "in a folder: \(isInFolder)")
+            XCTAssertTrue(next.controller.workspaces.allSatisfy(\.isDirty))
+            let damaged = next.controller.workspaces.first { $0.activeFileURL?.lastPathComponent == "a.md" }
+            XCTAssertEqual(damaged?.hasConflict, true, "the user decides about the damaged file")
+
+            try Data("mine # A\n".utf8).write(to: desk.url("notes/a.md"))
+            try keeper.leaveForNextStart(without: [])
+            let names = try FileManager.default.contentsOfDirectory(atPath: recovery.path)
+            XCTAssertTrue(names.allSatisfy { !$0.contains(crashed.text) }, "Quit Anyway leaves them all: \(names)")
+            XCTAssertEqual(copies(in: recovery).sorted(), expected.values.sorted())
+        }
+    }
+
+    func testTheCopyOfAWriteGoesAwayWhenTheWriteEnds() async throws {
+        let disk = Disk()
+        let (desk, recovery) = try makeDesk(notes, disk: disk)
+        try FileManager.default.linkItem(at: desk.url("notes/a.md"), to: desk.url("other.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("mine ")
+        // The disk answers for the first time when the document has another file and other text by now.
+        let slow = try await startSlowSave(desk, of: "notes/a.md")
+        saveCopy(desk, to: "new.md")
+        try await waitUntil { desk.openFiles == ["new.md"] }
+        desk.controller.workspaceCoordinator.recovery?.delays = (.milliseconds(20), .milliseconds(100))
+        desk.type("later ")
+        try await waitUntil { self.copies(in: recovery) == ["later mine # A\n"] }
+        disk.stuckFile = "a.md"
+        disk.isStuck = true
+        slow.letGo()
+        try await waitUntil { disk.isAsked }
+        XCTAssertEqual(copies(in: recovery).sorted(), ["later mine # A\n", "mine # A\n"], "what is written, not what is typed")
+        disk.isStuck = false
+        try await waitForSaves(desk)
+        try await waitUntil { self.copies(in: recovery) == ["later mine # A\n"] }
+        XCTAssertEqual(try desk.contents("other.md"), "mine # A\n")
+        desk.press("s")
+        try await waitForSaves(desk)
+        try await waitUntil { self.copies(in: recovery).isEmpty }
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    func testACopyForAnotherFileComesBackAsThatFile() async throws {
+        let disk = Disk()
+        let (desk, recovery) = try makeDesk(notes, disk: disk)
+        try FileManager.default.linkItem(at: desk.url("notes/b.md"), to: desk.url("other.md"))
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        disk.isStuck = true
+        saveCopy(desk, to: "notes/b.md")
+        try await waitUntil { disk.isAsked }
+        let next = try await restart(desk, recovery, damaging: "notes/b.md")
+        XCTAssertEqual(texts(next), ["b.md": "# A\n"])
+        XCTAssertTrue(next.controller.hasDocumentConflict)
+
+        desk.controller.workspaceCoordinator.recovery?.end()
+        XCTAssertEqual(copies(in: recovery), ["# A\n"], "the write goes on")
+    }
+
     /// While another file than the document's own is written in place, the document can look saved.
     func testTheCopyStaysUntilTheWriteThatNeedsItHasEnded() async throws {
         let disk = Disk()
