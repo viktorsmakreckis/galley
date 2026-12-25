@@ -2058,6 +2058,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onReloadError = nil
         editorController.onCloseRequested = nil
         editorController.textView.onFollowLink = nil
+        editorController.textView.addressOfLink = nil
         editorController.onDidScroll = nil
     }
 

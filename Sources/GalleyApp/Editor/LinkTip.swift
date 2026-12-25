@@ -3,7 +3,7 @@ import GalleyCore
 
 /// Shows where a link goes, while Cmd is held over it.
 ///
-/// AppKit's own tooltip closes as soon as a key goes down, and it does not come up while the pointer rests.
+/// Not a tooltip of AppKit, because there is no way to show one at the moment that Cmd goes down.
 @MainActor
 final class LinkTip {
     private static let maximumTextWidth: CGFloat = 420
