@@ -544,6 +544,36 @@ final class SyntaxTests: XCTestCase {
         }
     }
 
+    /// With the same 50 ms for each of them, a short file of these blocked the window for seconds.
+    func testManyShortParagraphsThatNeverCloseCostLittle() {
+        let paragraph = String(repeating: "**a __b ", count: 192)
+        let engine = DualGrammarEngine((1...40).map { "p\($0) \(paragraph)" }.joined(separator: "\n\n"))
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let trees = engine.allInlineDescriptors().map { engine.withInlineRoot(for: $0, SyntaxNode.type(of:)) }
+        XCTAssertLessThan(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9, 1.7)
+        XCTAssertEqual(trees, Array(repeating: nil, count: 40))
+    }
+
+    /// A hidden app that reads a file again runs on slow cores. Dense text needs up to 7 ms for each kilobyte there, and a
+    /// paragraph that runs out of time stays plain until it is edited or read again. The time is not measured here, because
+    /// it depends on the machine.
+    func testTheTimeLimitLeavesRoomForParagraphsFullOfMarks() {
+        for (bytes, milliseconds) in [(1_000, 15), (2_000, 25), (4_500, 50), (16_000, 50)] as [(Int, UInt64)] {
+            XCTAssertEqual(ManagedTSParser.cpuTimeLimitNanoseconds(byteCount: bytes), milliseconds * 1_000_000, "\(bytes) bytes")
+        }
+        let texts = [
+            "*a* _b_ **c** __d__ ",
+            "**sail *and* rope** ~~oar~~ ![knot](k.png) ",
+            "* **deck:** mend the net ([#31](https://example.org/31)) ([f00d123](https://example.org/c/f00d123)), see [#7](https://example.org/7) ",
+        ]
+        for text in texts {
+            for kilobytes in [1, 2, 4] {
+                let bytes = Array(String(repeating: text, count: kilobytes * 1_024 / text.utf8.count).utf8)
+                XCTAssertNotNil(ManagedTSParser.forInlineText().parse(bytes: bytes), "\(kilobytes) KB of \(text)")
+            }
+        }
+    }
+
     func testAHeadingThatIsTooSlowToParseKeepsItsPlainTitleAndSlug() {
         let title = String(repeating: "**a __b ", count: 2_000).trimmingCharacters(in: .whitespaces)
         let symbols = DocumentSymbolExtractor.extract(from: DualGrammarEngine("# \(title)\n\n# After *it*\n"))

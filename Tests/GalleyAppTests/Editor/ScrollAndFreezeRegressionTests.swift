@@ -601,6 +601,65 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(reader.laidOutLineCount, reader.lineCount)
     }
 
+    // MARK: - Select All
+
+    /// The short document has the same lines at the start, and all of it is laid out.
+    func testSelectAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {
+        let long = try documentOfManyBlocks(lines: 3_000)
+        let short = try documentOfManyBlocks(lines: 900)
+        defer { [long.file, short.file].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let reader = try Reader(long.file, mode: .technicalIDE)
+        let expected = try Reader(short.file, mode: .technicalIDE)
+        let counters = [LayoutCounter(expected), LayoutCounter(reader)]
+        defer { withExtendedLifetime(counters) { [reader, expected].forEach { $0.close() } } }
+
+        func assertLooksLikeTheShortOne(_ moment: String) {
+            let pictures = expected.pictures
+            for part in [0.02, 0.2, 0.1] as [CGFloat] {
+                reader.jump(to: part)
+                let shown = reader.pictures
+                let lines = reader.lines.map(\.number).filter { $0 < 890 }
+                XCTAssertGreaterThan(lines.count, 5, moment)
+                XCTAssertEqual(lines.filter { shown[$0] != pictures[$0] }, [], "lines that look different \(moment), at \(part)")
+            }
+        }
+        [expected, reader].forEach { $0.jump(to: 0.1) }
+        let opened = counters[1].count
+        for selected in [expected, reader] {
+            selected.textView.selectAll(nil)
+            selected.finishEvent()
+        }
+        XCTAssertLessThan(counters[1].count - opened, 1_000, "lines")
+        assertLooksLikeTheShortOne("with everything selected")
+        let scrolled = counters[1].count
+        for selected in [expected, reader] {
+            selected.editor.setSelection(NSRange(location: 0, length: 0))
+            selected.finishEvent()
+        }
+        XCTAssertLessThan(counters[1].count - scrolled, 1_000, "lines")
+        assertLooksLikeTheShortOne("after a click")
+    }
+
+    /// The first key after a scroll brings the page back to the caret. It laid out all lines of the document on the way.
+    func testAKeyFarFromThePageLaysOutOnlyTheTextNearTheCaret() throws {
+        let document = try documentOfManyBlocks(lines: 4_000)
+        defer { try? FileManager.default.removeItem(at: document.file) }
+        for (pier, part) in [("Pier 60", 0.7), ("Pier 140", 0.3), ("Pier 120", 0.4)] as [(String, CGFloat)] {
+            let reader = try Reader(document.file, mode: .technicalIDE)
+            let counter = LayoutCounter(reader)
+            defer { withExtendedLifetime(counter) { reader.close() } }
+            // The line below the heading. A letter in a code fence would change all the text after it.
+            let caret = try XCTUnwrap(document.lines.firstIndex(of: "## \(pier)")) + 2
+            let start = document.lines.prefix(caret).reduce(0) { $0 + $1.utf16.count + 1 }
+            reader.editor.setSelection(NSRange(location: start, length: 0))
+            reader.jump(to: part)
+            let scrolled = counter.count
+            reader.type("a")
+            XCTAssertLessThan(counter.count - scrolled, 1_000, "lines, for \(pier)")
+            XCTAssertTrue(reader.lines.contains { $0.number == caret + 1 }, "page \(reader.lines.first?.number ?? 0)")
+        }
+    }
+
     // MARK: - Replace All
 
     func testReplaceAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {

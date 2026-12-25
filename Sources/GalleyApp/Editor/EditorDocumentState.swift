@@ -266,9 +266,11 @@ public final class EditorDocumentState {
         openTableRow = newOpenRow
         dropWhatWasDerived()
 
-        // Each step of a long selection only changes what is at its ends, and the plan only has to cover the screen.
-        let staysLong = isLongSelection && clampedSelection.map(isLong) ?? false
-        if staysLong, let linesOnScreen {
+        // The plan only has to cover the screen. Text far away gets its look when it is laid out.
+        let willBeLong = clampedSelection.map(isLong) ?? false
+        // Each step of a long selection only changes what is at its ends.
+        let staysLong = isLongSelection && willBeLong
+        if willBeLong, let linesOnScreen {
             viewportLineRange = Self.clampedLineRange(
                 lower: linesOnScreen.lowerBound.rawValue - Self.scrollOverscanLines,
                 upper: linesOnScreen.upperBound.rawValue + Self.scrollOverscanLines,
@@ -299,6 +301,8 @@ public final class EditorDocumentState {
             }
         } else if isLongSelection, let oldSelection {
             dirtyUTF16Ranges.append(oldSelection)
+        } else if willBeLong, linesOnScreen != nil, let clampedSelection {
+            dirtyUTF16Ranges.append(clampedSelection)
         }
 
         // A row that stays finished looks the same with and without a selection in it.
