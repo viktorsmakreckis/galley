@@ -474,16 +474,20 @@ final class FileLifecycleCoordinator {
         replacing replaceable: ReplaceableFile?
     ) {
         let editor = document.editorController
+        let ownFile = editor.currentFileURL
         let path = chosenURL.map(CanonicalFilePath.init(url:))
             ?? document.nextFile
-            ?? editor.currentFileURL.map(CanonicalFilePath.init(url:))
+            ?? ownFile.map(CanonicalFilePath.init(url:))
         let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
         document.unfinishedSaves += 1
         let earlierSave = path.flatMap { document.lastSaves[$0] }
         let save = Task { @MainActor in
             await earlierSave?.value
-            // Meanwhile the user may have saved the text in another place, and it goes on from there.
-            let isWanted = saveAs.map(document.isOnItsWay) ?? true
+            // Meanwhile the user may have saved the text in another place, and it goes on from there. Then a save to the
+            // file from before writes nothing. It would take the text for that of the new file.
+            let isForAnotherFile = chosenURL == nil && replaceable != nil
+                && editor.currentFileURL != ownFile && ownFile.map(editor.isCurrentFile) == false
+            let isWanted = !isForAnotherFile && saveAs.map(document.isOnItsWay) ?? true
             var wentWell = true
             if isWanted {
                 wentWell = await self.writeNow(
@@ -577,7 +581,12 @@ final class FileLifecycleCoordinator {
             if let saveAs, editor.isCurrentFile(fileURL) {
                 document.forgetSaveAs(before: saveAs)
             }
-            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable, keepingText: keepText)
+            let written = try await editor.saveDocument(
+                as: chosenURL,
+                number: saveAs ?? editor.nextSaveNumber(),
+                replacing: replaceable,
+                keepingText: keepText
+            )
             document.writtenVersions[path] = written.identity.sha256
             if chosenURL != nil,
                editor.currentFileURL == fileURL,
