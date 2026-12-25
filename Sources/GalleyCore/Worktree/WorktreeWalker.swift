@@ -31,7 +31,7 @@ public enum WorktreeWalker {
         state.listedAt[rootIdentity] = ""
 
         let root = Folder(name: WorktreePath.rootDisplayName(for: canonicalRoot), relativePath: "", path: canonicalRoot)
-        try walkDirectory(root, state: &state)
+        try walkFolders(from: root, state: &state)
         try followLinks(rootPath: canonicalRoot, state: &state)
 
         state.relativePaths.sort { $0.utf8.lexicographicallyPrecedes($1.utf8) }
@@ -39,7 +39,7 @@ public enum WorktreeWalker {
 
         return WorktreeSnapshot(
             rootPath: canonicalRoot,
-            root: root.makeNode(),
+            root: makeTree(from: &state.folders),
             relativePaths: state.relativePaths,
             skippedCyclicSymlinks: state.skippedCyclicSymlinks,
             ignoreMatcher: GitIgnoreMatcher(
@@ -80,10 +80,10 @@ public enum WorktreeWalker {
             relativePath: relativePath,
             path: WorktreePath.joinPath(rootPath, relativePath)
         )
-        try walkDirectory(folder, state: &state)
+        try walkFolders(from: folder, state: &state)
 
         return SubtreeWalkResult(
-            node: folder.makeNode(),
+            node: makeTree(from: &state.folders),
             directoryRules: state.directoryRules,
             relativePaths: state.relativePaths,
             hasFolderLinks: !state.links.isEmpty || !state.folderLinks.isEmpty
@@ -94,22 +94,22 @@ public enum WorktreeWalker {
         let name: String
         let relativePath: String
         let path: String
-        /// Files and closed entries.
+        unowned let parent: Folder?
+        /// Files and closed entries, and in the end also the folders.
         var entries: [WorktreeNode] = []
-        var subfolders: [Folder] = []
 
-        init(name: String, relativePath: String, path: String) {
+        init(name: String, relativePath: String, path: String, parent: Folder? = nil) {
             self.name = name
             self.relativePath = relativePath
             self.path = path
+            self.parent = parent
         }
+    }
 
-        func makeNode() -> WorktreeNode {
-            var children = entries
-            children.append(contentsOf: subfolders.map { $0.makeNode() })
-            children.sort(by: WorktreeNode.sidebarSortComparator)
-            return WorktreeNode(name: name, relativePath: relativePath, kind: .directory(children: children))
-        }
+    private struct Subfolder {
+        let folder: Folder
+        let identity: WorktreeFileIdentity
+        let ruleStack: [[GitIgnoreRule]]
     }
 
     private struct Link {
@@ -121,6 +121,8 @@ public enum WorktreeWalker {
     }
 
     private struct WalkState {
+        /// Every folder comes after the one it is in.
+        var folders: [Folder] = []
         var ruleStack: [[GitIgnoreRule]]
         let isCancelled: () -> Bool
         var directoryRules: [String: [GitIgnoreRule]] = [:]
@@ -173,9 +175,8 @@ public enum WorktreeWalker {
         state.folderLinks.walked[link.relativePath] = target
         state.ruleStack = link.ruleStack
         state.isBehindLink = true
-        let folder = Folder(name: link.name, relativePath: link.relativePath, path: target)
-        link.parent.subfolders.append(folder)
-        try walkDirectory(folder, state: &state)
+        let folder = Folder(name: link.name, relativePath: link.relativePath, path: target, parent: link.parent)
+        try walkFolders(from: folder, state: &state)
     }
 
     private static func closedEntry(_ name: String, at relativePath: String, for target: String) -> WorktreeNode {
@@ -190,198 +191,207 @@ public enum WorktreeWalker {
         return GitIgnoreRule.parseRules(fromUTF8Bytes: bytes, baseDirectory: "")
     }
 
-    private static func walkDirectory(_ folder: Folder, state: inout WalkState) throws {
+    /// Folders wait in a list and not on the stack, because a background thread has too little of it for a deep tree.
+    private static func walkFolders(from top: Folder, state: inout WalkState) throws {
+        var waiting = try readFolder(top, state: &state).reversed() as [Subfolder]
+        while let next = waiting.popLast() {
+            let folder = next.folder
+            if state.isBehindLink, let listedPath = state.listedAt[next.identity] {
+                folder.parent?.entries.append(closedEntry(folder.name, at: folder.relativePath, for: listedPath))
+                continue
+            }
+            state.listedAt[next.identity] = folder.relativePath
+            state.ruleStack = next.ruleStack
+            waiting.append(contentsOf: try readFolder(folder, state: &state).reversed())
+        }
+    }
+
+    private static func makeTree(from folders: inout [Folder]) -> WorktreeNode {
+        while true {
+            let folder = folders.removeLast()
+            let children = folder.entries.sorted(by: WorktreeNode.sidebarSortComparator)
+            let node = WorktreeNode(name: folder.name, relativePath: folder.relativePath, kind: .directory(children: children))
+            guard let parent = folder.parent else {
+                return node
+            }
+            parent.entries.append(node)
+        }
+    }
+
+    /// Returns the folders in `folder`.
+    private static func readFolder(_ folder: Folder, state: inout WalkState) throws -> [Subfolder] {
         guard !state.isCancelled() else {
             throw CancellationError()
         }
+        state.folders.append(folder)
         let relativePath = folder.relativePath
         guard let dir = opendir(folder.path) else {
             guard !relativePath.isEmpty else {
                 throw WorktreeError.unreadableDirectory(path: folder.path, errno: errno)
             }
-            return
+            return []
         }
+        defer { closedir(dir) }
+        var subfolders: [Subfolder] = []
 
-        var pushedLocalRules = false
-        defer {
-            if pushedLocalRules {
-                state.ruleStack.removeLast()
+        let dirFD = dirfd(dir)
+        if let gitIgnoreBytes = WorktreePath.readRegularFileBytes(dirFD: dirFD, name: ".gitignore") {
+            let localRules = GitIgnoreRule.parseRules(
+                fromUTF8Bytes: gitIgnoreBytes,
+                baseDirectory: relativePath
+            )
+            if !localRules.isEmpty {
+                state.directoryRules[relativePath] = localRules
+                state.ruleStack.append(localRules)
             }
         }
 
-        var pendingSubdirs: [(Folder, WorktreeFileIdentity)] = []
+        let relativePathBytes = Array(relativePath.utf8)
+        var childRelBytes: [UInt8] = []
+        childRelBytes.reserveCapacity(relativePathBytes.count + 64)
 
-        do {
-            defer { closedir(dir) }
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else {
+                let readErr = errno
+                if readErr != 0, relativePath.isEmpty {
+                    throw WorktreeError.unreadableDirectory(path: folder.path, errno: readErr)
+                }
+                break
+            }
+            // For every entry, because a long list of ignore rules can make each of them slow.
+            guard !state.isCancelled() else {
+                throw CancellationError()
+            }
 
-            let dirFD = dirfd(dir)
-            if let gitIgnoreBytes = WorktreePath.readRegularFileBytes(dirFD: dirFD, name: ".gitignore") {
-                let localRules = GitIgnoreRule.parseRules(
-                    fromUTF8Bytes: gitIgnoreBytes,
-                    baseDirectory: relativePath
-                )
-                if !localRules.isEmpty {
-                    state.directoryRules[relativePath] = localRules
-                    state.ruleStack.append(localRules)
-                    pushedLocalRules = true
+            let nameLength = Int(entry.pointee.d_namlen)
+            guard nameLength > 0 else {
+                continue
+            }
+
+            let shouldSkip = withUnsafePointer(to: &entry.pointee.d_name) { namePtr -> Bool in
+                namePtr.withMemoryRebound(to: UInt8.self, capacity: nameLength) { rawBytes in
+                    let nameBuffer = UnsafeBufferPointer(start: rawBytes, count: nameLength)
+                    if isReservedEntryName(nameBuffer) {
+                        return true
+                    }
+
+                    childRelBytes.removeAll(keepingCapacity: true)
+                    if !relativePathBytes.isEmpty {
+                        childRelBytes.append(contentsOf: relativePathBytes)
+                        childRelBytes.append(0x2F)
+                    }
+                    childRelBytes.append(contentsOf: nameBuffer)
+                    return false
+                }
+            }
+            if shouldSkip {
+                continue
+            }
+
+            var entryType = Int32(entry.pointee.d_type)
+            var preloadedStat: stat?
+            if entryType == DT_UNKNOWN {
+                var st = stat()
+                guard statEntry(dirFD: dirFD, entry: entry, length: nameLength, flags: AT_SYMLINK_NOFOLLOW, statOut: &st) == 0 else {
+                    continue
+                }
+                preloadedStat = st
+                switch st.st_mode & S_IFMT {
+                case S_IFREG: entryType = DT_REG
+                case S_IFDIR: entryType = DT_DIR
+                case S_IFLNK: entryType = DT_LNK
+                default: continue
                 }
             }
 
-            let relativePathBytes = Array(relativePath.utf8)
-            var entryCount = 0
-            var childRelBytes: [UInt8] = []
-            childRelBytes.reserveCapacity(relativePathBytes.count + 64)
-
-            while true {
-                errno = 0
-                guard let entry = readdir(dir) else {
-                    let readErr = errno
-                    if readErr != 0, relativePath.isEmpty {
-                        throw WorktreeError.unreadableDirectory(path: folder.path, errno: readErr)
-                    }
-                    break
-                }
-                entryCount += 1
-                if entryCount.isMultiple(of: 64), state.isCancelled() {
-                    throw CancellationError()
-                }
-
-                let nameLength = Int(entry.pointee.d_namlen)
-                guard nameLength > 0 else {
+            switch entryType {
+            case DT_REG:
+                if GitIgnoreMatcher.isDirectEntryIgnored(
+                    relativePathBytes: childRelBytes[...],
+                    isDirectory: false,
+                    ruleStack: state.ruleStack
+                ) {
                     continue
                 }
+                let name = decodeEntryName(entry: entry, length: nameLength)
+                let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
+                folder.entries.append(WorktreeNode(name: name, relativePath: childRelPath, kind: .file))
+                state.relativePaths.append(childRelPath)
 
-                let shouldSkip = withUnsafePointer(to: &entry.pointee.d_name) { namePtr -> Bool in
-                    namePtr.withMemoryRebound(to: UInt8.self, capacity: nameLength) { rawBytes in
-                        let nameBuffer = UnsafeBufferPointer(start: rawBytes, count: nameLength)
-                        if isReservedEntryName(nameBuffer) {
-                            return true
-                        }
-
-                        childRelBytes.removeAll(keepingCapacity: true)
-                        if !relativePathBytes.isEmpty {
-                            childRelBytes.append(contentsOf: relativePathBytes)
-                            childRelBytes.append(0x2F)
-                        }
-                        childRelBytes.append(contentsOf: nameBuffer)
-                        return false
-                    }
-                }
-                if shouldSkip {
+            case DT_DIR:
+                if GitIgnoreMatcher.isDirectEntryIgnored(
+                    relativePathBytes: childRelBytes[...],
+                    isDirectory: true,
+                    ruleStack: state.ruleStack
+                ) {
                     continue
                 }
-
-                var entryType = Int32(entry.pointee.d_type)
-                var preloadedStat: stat?
-                if entryType == DT_UNKNOWN {
+                let dirStat: stat
+                if let existing = preloadedStat {
+                    dirStat = existing
+                } else {
                     var st = stat()
                     guard statEntry(dirFD: dirFD, entry: entry, length: nameLength, flags: AT_SYMLINK_NOFOLLOW, statOut: &st) == 0 else {
                         continue
                     }
-                    preloadedStat = st
-                    switch st.st_mode & S_IFMT {
-                    case S_IFREG: entryType = DT_REG
-                    case S_IFDIR: entryType = DT_DIR
-                    case S_IFLNK: entryType = DT_LNK
-                    default: continue
-                    }
+                    dirStat = st
                 }
-
-                switch entryType {
-                case DT_REG:
-                    if GitIgnoreMatcher.isDirectEntryIgnored(
-                        relativePathBytes: childRelBytes[...],
-                        isDirectory: false,
+                let name = decodeEntryName(entry: entry, length: nameLength)
+                let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
+                subfolders.append(
+                    Subfolder(
+                        folder: Folder(
+                            name: name,
+                            relativePath: childRelPath,
+                            path: WorktreePath.joinPath(folder.path, name),
+                            parent: folder
+                        ),
+                        identity: WorktreeFileIdentity(stat: dirStat),
                         ruleStack: state.ruleStack
-                    ) {
-                        continue
-                    }
-                    let name = decodeEntryName(entry: entry, length: nameLength)
-                    let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
-                    folder.entries.append(WorktreeNode(name: name, relativePath: childRelPath, kind: .file))
-                    state.relativePaths.append(childRelPath)
-
-                case DT_DIR:
-                    if GitIgnoreMatcher.isDirectEntryIgnored(
-                        relativePathBytes: childRelBytes[...],
-                        isDirectory: true,
-                        ruleStack: state.ruleStack
-                    ) {
-                        continue
-                    }
-                    let dirStat: stat
-                    if let existing = preloadedStat {
-                        dirStat = existing
-                    } else {
-                        var st = stat()
-                        guard statEntry(dirFD: dirFD, entry: entry, length: nameLength, flags: AT_SYMLINK_NOFOLLOW, statOut: &st) == 0 else {
-                            continue
-                        }
-                        dirStat = st
-                    }
-                    let name = decodeEntryName(entry: entry, length: nameLength)
-                    let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
-                    pendingSubdirs.append(
-                        (
-                            Folder(
-                                name: name,
-                                relativePath: childRelPath,
-                                path: WorktreePath.joinPath(folder.path, name)
-                            ),
-                            WorktreeFileIdentity(stat: dirStat)
-                        )
                     )
+                )
 
-                case DT_LNK:
-                    // Git checks symlinks with isDirectory = false even when targeting directories.
-                    if GitIgnoreMatcher.isDirectEntryIgnored(
-                        relativePathBytes: childRelBytes[...],
-                        isDirectory: false,
-                        ruleStack: state.ruleStack
-                    ) {
-                        continue
-                    }
-                    let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
-                    var targetStat = stat()
-                    if statEntry(dirFD: dirFD, entry: entry, length: nameLength, flags: 0, statOut: &targetStat) != 0 {
-                        if errno == ELOOP {
-                            state.skippedCyclicSymlinks.append(childRelPath)
-                        }
-                        state.folderLinks.broken.insert(childRelPath)
-                        continue
-                    }
-                    let targetMode = targetStat.st_mode & S_IFMT
-                    let name = decodeEntryName(entry: entry, length: nameLength)
-                    if targetMode == S_IFREG {
-                        folder.entries.append(WorktreeNode(name: name, relativePath: childRelPath, kind: .file))
-                        state.relativePaths.append(childRelPath)
-                    } else if targetMode == S_IFDIR {
-                        state.links.append(
-                            Link(
-                                name: name,
-                                relativePath: childRelPath,
-                                parent: folder,
-                                targetIdentity: WorktreeFileIdentity(stat: targetStat),
-                                ruleStack: state.ruleStack
-                            )
-                        )
-                    }
-
-                default:
+            case DT_LNK:
+                // Git checks symlinks with isDirectory = false even when targeting directories.
+                if GitIgnoreMatcher.isDirectEntryIgnored(
+                    relativePathBytes: childRelBytes[...],
+                    isDirectory: false,
+                    ruleStack: state.ruleStack
+                ) {
                     continue
                 }
-            }
-        }
+                let childRelPath = String(decoding: childRelBytes, as: UTF8.self)
+                var targetStat = stat()
+                if statEntry(dirFD: dirFD, entry: entry, length: nameLength, flags: 0, statOut: &targetStat) != 0 {
+                    if errno == ELOOP {
+                        state.skippedCyclicSymlinks.append(childRelPath)
+                    }
+                    state.folderLinks.broken.insert(childRelPath)
+                    continue
+                }
+                let targetMode = targetStat.st_mode & S_IFMT
+                let name = decodeEntryName(entry: entry, length: nameLength)
+                if targetMode == S_IFREG {
+                    folder.entries.append(WorktreeNode(name: name, relativePath: childRelPath, kind: .file))
+                    state.relativePaths.append(childRelPath)
+                } else if targetMode == S_IFDIR {
+                    state.links.append(
+                        Link(
+                            name: name,
+                            relativePath: childRelPath,
+                            parent: folder,
+                            targetIdentity: WorktreeFileIdentity(stat: targetStat),
+                            ruleStack: state.ruleStack
+                        )
+                    )
+                }
 
-        for (subfolder, identity) in pendingSubdirs {
-            if state.isBehindLink, let listedPath = state.listedAt[identity] {
-                folder.entries.append(closedEntry(subfolder.name, at: subfolder.relativePath, for: listedPath))
+            default:
                 continue
             }
-            state.listedAt[identity] = subfolder.relativePath
-            folder.subfolders.append(subfolder)
-            try walkDirectory(subfolder, state: &state)
         }
+        return subfolders
     }
 
     @inline(__always)
