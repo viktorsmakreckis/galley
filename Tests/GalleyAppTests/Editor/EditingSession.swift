@@ -24,6 +24,8 @@ struct EditingSession {
     let seed: Int
     private var random: SplitMix64
     private let editor: EditorHarness
+    /// The steps that took over a second, without the time in which the machine itself stood still.
+    private(set) var slowSteps: [String] = []
 
     private var length: Int { editor.textView.galleyTextStorage.length }
     private var undoManager: UndoManager { editor.textView.undoManager! }
@@ -46,6 +48,15 @@ struct EditingSession {
         for step in 0..<150 {
             autoreleasepool {
                 let name = "session \(seed), step \(step)"
+                let watch = MachineWatch.shared
+                watch.restart()
+                let start = ContinuousClock.now
+                defer {
+                    let time = ContinuousClock.now - start
+                    if time - watch.longestPause > .seconds(1) {
+                        slowSteps.append("\(name): \(time), machine \(watch.longestPause)")
+                    }
+                }
                 switch random.below(100) {
                 case 0..<20:
                     report("\(name), caret")
@@ -125,6 +136,30 @@ private struct SplitMix64 {
         z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return Int((z ^ (z >> 31)) % UInt64(max(1, bound)))
+    }
+}
+
+/// Knows for how long the machine let nothing run. CI machines do that for some hundred milliseconds now and then.
+final class MachineWatch: @unchecked Sendable {
+    static let shared = MachineWatch()
+
+    private let lock = NSLock()
+    private var pause = Duration.zero
+    var longestPause: Duration { lock.withLock { pause } }
+
+    private init() {
+        Thread.detachNewThread { [self] in
+            while true {
+                let start = ContinuousClock.now
+                usleep(10_000)
+                let late = ContinuousClock.now - start - .milliseconds(10)
+                lock.withLock { pause = max(pause, late) }
+            }
+        }
+    }
+
+    func restart() {
+        lock.withLock { pause = .zero }
     }
 }
 

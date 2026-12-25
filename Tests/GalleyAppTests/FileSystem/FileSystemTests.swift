@@ -423,7 +423,7 @@ final class FileSystemTests: XCTestCase {
             XCTAssertEqual(error as? CoordinatedDocumentIOError, .notRegularFile(path: pipe.path(percentEncoded: false)))
             XCTAssertEqual(error.localizedDescription, "“pipe.md” isn’t a file Galley can open.")
         }
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
     }
 
     @MainActor
@@ -435,7 +435,7 @@ final class FileSystemTests: XCTestCase {
         XCTAssertThrowsError(try editor.loadFile(at: pipe)) { error in
             XCTAssertEqual(error as? CoordinatedDocumentIOError, .notRegularFile(path: pipe.path(percentEncoded: false)))
         }
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
         XCTAssertEqual(editor.textView.string, "kept")
     }
 

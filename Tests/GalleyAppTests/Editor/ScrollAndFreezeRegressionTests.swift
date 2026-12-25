@@ -694,6 +694,7 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             memory.restart()
             var session = EditingSession(seed: seed, isLong: isLong)
             session.run(reporting: memory.note)
+            XCTAssertEqual(session.slowSteps, [], "steps over a second")
         }
     }
 }
