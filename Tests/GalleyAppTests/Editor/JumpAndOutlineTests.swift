@@ -122,6 +122,12 @@ final class JumpAndOutlineTests: XCTestCase {
         return try write(lines.joined(separator: "\n") + "\n", as: "many-lines.md")
     }
 
+    /// Over 100,000 characters of real text. AppKit guesses the place of its end wrong, which not every long text shows.
+    private func longSpecification() throws -> URL {
+        let text = try String(contentsOf: Self.repositoryFile("docs/v1.2/SPEC.md"), encoding: .utf8)
+        return try write([text, text, text].joined(separator: "\n"), as: "long-specification.md")
+    }
+
     private func open(_ file: URL, _ mode: EditorChromeMode = .technicalIDE, animated: Bool = false) throws -> Reader {
         let reader = try Reader(file, mode: mode)
         reader.editor.reducesMotion = { !animated }
@@ -458,12 +464,8 @@ final class JumpAndOutlineTests: XCTestCase {
 
     /// The text above the end has no layout yet, and AppKit goes by a guess.
     func testCommandDownShowsTheLastLineOfALongDocument() throws {
-        let plan = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("docs/v1.2/PLAN.md")
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
-            let reader = try Reader(plan, mode: mode)
-            defer { reader.close() }
+            let reader = try open(longSpecification(), mode)
             for command in [#selector(NSTextView.moveToEndOfDocument), #selector(NSTextView.moveToEndOfDocumentAndModifySelection)] {
                 reader.textView.moveToBeginningOfDocument(nil)
                 reader.finishEvent()
@@ -480,8 +482,7 @@ final class JumpAndOutlineTests: XCTestCase {
 
     func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {
         // In the last one AppKit stops a little above the end, so the caret is not on the page.
-        for path in ["README.md", "docs/v1.2/SPEC.md", "docs/v1.2/PLAN.md"] {
-            let file = Self.repositoryFile(path)
+        for file in try [Self.repositoryFile("README.md"), Self.repositoryFile("docs/v1.2/SPEC.md"), longSpecification()] {
             for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
                 let reader = try open(file, mode)
                 reader.textView.moveToEndOfDocument(nil)
