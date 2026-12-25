@@ -358,12 +358,16 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             self?.handleDidLayOut()
         }
         editorView.onScrollToEnd = { [weak self] in
-            self?.scrollToEnd()
+            if let self {
+                scrollToEnd(withRoom: isAtEndOfText)
+            }
         }
-        editorView.onMoveToEnd = { [weak self] in
-            // AppKit went by a guess of the height, and can be some lines short.
-            if let self, scrollView.contentView.bounds.maxY < heightOfText - 1 {
-                scrollToEnd()
+        editorView.moveToEnd = { [weak self] move in
+            let wasAtEnd = self?.isAtEndOfText == true
+            move()
+            // AppKit goes by a guess of the height, and takes the room below the text for text.
+            if let self, !wasAtEnd || !isAtEndOfText {
+                scrollToEnd(withRoom: false)
             }
         }
         editorView.onScrollByKey = { [weak self] in
@@ -2202,12 +2206,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return bottom + 2 * textView.textContainerOrigin.y
     }
 
-    /// Stops where the text ends, and goes on into the room below it the next time.
-    private func scrollToEnd() {
+    private var isAtEndOfText: Bool {
+        scrollView.contentView.bounds.maxY > heightOfText - 1
+    }
+
+    /// The End key stops where the text ends, and goes on into the room below it the next time.
+    private func scrollToEnd(withRoom: Bool) {
         stopJump()
-        let page = scrollView.contentView.bounds
-        let isAtEnd = page.maxY > heightOfText - 1
-        scroll { isAtEnd ? .infinity : heightOfText - page.height }
+        scroll { withRoom ? .infinity : heightOfText - scrollView.contentView.bounds.height }
         reportScroll()
     }
 

@@ -478,6 +478,24 @@ final class JumpAndOutlineTests: XCTestCase {
         }
     }
 
+    /// The room stays there after a visit to the last heading, and AppKit counted it as text.
+    func testCommandDownStopsAtTheEndOfTheTextWithRoomBelowIt() throws {
+        for file in try [Self.repositoryFile("CHANGELOG.md"), manyLines()] {
+            for command in [#selector(NSTextView.moveToEndOfDocument), #selector(NSTextView.moveToEndOfDocumentAndModifySelection)] {
+                let reader = try openAtTheEnd(.technicalIDE, file)
+                reader.textView.doCommand(by: command)
+                reader.finishEvent()
+                assertHeight(of: reader.symbols.last!, in: reader, "\(command), the end was on the page:")
+                reader.textView.moveToBeginningOfDocument(nil)
+                reader.finishEvent()
+                reader.textView.doCommand(by: command)
+                reader.finishEvent()
+                let space = try XCTUnwrap(reader.spaceBelowText, "\(command)")
+                XCTAssertEqual(space, 24, accuracy: 1, "\(file.lastPathComponent), \(command)")
+            }
+        }
+    }
+
     // MARK: - The marked row
 
     func testTheEndOfTheDocumentMarksTheSectionOfTheCaret() throws {
