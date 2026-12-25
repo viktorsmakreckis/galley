@@ -21,7 +21,8 @@ jobs:
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Stops a run that hangs. The same tests take 21 to 30 minutes, depending on the runner.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
