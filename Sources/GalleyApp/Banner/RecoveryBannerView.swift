@@ -116,6 +116,10 @@ final class RecoveryBannerView: NSView {
 
     override func layout() {
         super.layout()
+        // Before the bar is shown it has no size, and an inset of that is no rectangle.
+        guard bounds.height > Self.inset * 2, bounds.width > Self.inset * 2 else {
+            return
+        }
         cardView.frame = bounds.insetBy(dx: Self.inset, dy: Self.inset)
         iconView.frame = NSRect(x: Self.inset, y: Self.inset + 1, width: Self.iconSize, height: Self.iconSize)
         label.frame = NSRect(
