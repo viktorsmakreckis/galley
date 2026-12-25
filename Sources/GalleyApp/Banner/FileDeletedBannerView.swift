@@ -100,11 +100,11 @@ public final class FileDeletedBannerView: NSView {
 
         iconView.frame = NSRect(x: inset, y: inset + 1, width: 14, height: 14)
         let titleX = iconView.frame.maxX + 6
-        let titleWidth = min(ceil(titleLabel.intrinsicContentSize.width), max(0, right - titleX))
+        let titleWidth = min(Self.width(of: titleLabel), max(0, right - titleX))
         titleLabel.frame = NSRect(x: titleX, y: inset, width: titleWidth, height: 16)
 
         // Half of it would say nothing.
-        let subtitleWidth = ceil(subtitleLabel.intrinsicContentSize.width)
+        let subtitleWidth = Self.width(of: subtitleLabel)
         subtitleLabel.isHidden = titleLabel.frame.maxX + inset + subtitleWidth > right
         subtitleLabel.frame = NSRect(x: right - subtitleWidth, y: inset + 1, width: subtitleWidth, height: 15)
 
@@ -117,6 +117,11 @@ public final class FileDeletedBannerView: NSView {
             )
             x = button.frame.maxX + 8
         }
+    }
+
+    /// A label cuts its text off when it gets no more than the width of the letters.
+    private static func width(of label: NSTextField) -> CGFloat {
+        ceil(label.intrinsicContentSize.width) + 4
     }
 
     @objc private func saveAgain(_ sender: Any?) {

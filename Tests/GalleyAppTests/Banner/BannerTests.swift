@@ -289,6 +289,10 @@ final class BannerTests: XCTestCase {
             XCTAssertFalse(bar.saveAgainButton.frame.intersects(bar.closeButton.frame))
             XCTAssertFalse(!bar.subtitleLabel.isHidden && bar.subtitleLabel.frame.intersects(bar.titleLabel.frame))
         }
+        for label in [bar.titleLabel, bar.subtitleLabel] {
+            let cut = label.cell?.expansionFrame(withFrame: label.bounds, in: label)
+            XCTAssertEqual(cut, .zero, "cut off in a wide window: \(label.stringValue)")
+        }
         XCTAssertTrue(editor.window.firstResponder === editor.controller.textView)
         XCTAssertEqual(bar.accessibilityLabel(), "“\(name)” was moved or deleted")
         XCTAssertEqual(bar.accessibilityChildren()?.count, 4)
