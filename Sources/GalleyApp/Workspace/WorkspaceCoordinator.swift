@@ -1652,8 +1652,8 @@ public final class WorkspaceCoordinator {
                     catchUp(session)
                     return
                 }
-                // A running save to this file catches up when it ends.
-                if let snapshot, !stack.filesBeingSaved.contains(fileURL) {
+                // A running save to this file catches up when it ends. So does Save As, which is about the text on screen.
+                if let snapshot, stack.nextFile == nil, !stack.filesBeingSaved.contains(fileURL) {
                     stack.editorController.showVersionOnDisk(snapshot)
                 }
             }

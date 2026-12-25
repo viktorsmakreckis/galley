@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
-    /// Never up together with the one about a conflict.
+    /// At most one of these two and `conflictBannerView` is up.
     let fileDeletedBannerView = FileDeletedBannerView(frame: .zero)
     let recoveryBannerView = RecoveryBannerView(frame: .zero)
     public private(set) var documentFindBar: FindBarView?
