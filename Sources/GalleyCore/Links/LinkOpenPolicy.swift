@@ -54,6 +54,10 @@ public enum LinkOpenPolicy {
     /// `https://` in it.
     static func hostNamed(by text: String) -> String? {
         let text = visible(text)
+        // `HTTP:404` is a status.
+        guard text.range(of: "^https?:[0-9]{3}$", options: [.regularExpression, .caseInsensitive]) == nil else {
+            return nil
+        }
         if let scheme = webScheme(atStartOf: text) {
             return host(afterScheme: text[scheme.upperBound...])
         }

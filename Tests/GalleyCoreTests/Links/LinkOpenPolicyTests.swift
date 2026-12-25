@@ -114,6 +114,19 @@ final class LinkOpenPolicyTests: XCTestCase {
         }
     }
 
+    func testAStatusIsNoHost() throws {
+        for text in ["HTTP:404", "http:500"] {
+            try assertOpens("[\(text)](https://example.com/x)")
+        }
+        for (text, host) in [("HTTP:404/apple.com", "404"), ("http://404", "404"), ("https:404.apple.com", "404.apple.com")] {
+            guard case .ask(let question) = try decision("[\(text)](https://example.com/x)") else {
+                XCTFail(text)
+                continue
+            }
+            XCTAssertTrue(["0.0.1.148", host].contains(question.falseHost), "\(text): \(question.falseHost ?? "-")")
+        }
+    }
+
     func testTextThatOnlyHasDotsInItIsNoHost() throws {
         for text in [
             "node.js", "README.md", "setup.py", "main.rs", "install.sh", "main.tf", "e.g.", "i.e.", "U.S.", "v1.2", "1.2.3.4",
