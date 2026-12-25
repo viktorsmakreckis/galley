@@ -893,6 +893,9 @@ public final class GalleyTextView: NSTextView {
         change()
         if let line {
             keepOnPage(line, mayStayPastAnEnd: wasPastAnEnd)
+        } else if !staysLaidOut, !wasPastAnEnd, isPastAnEnd, let line = firstLineOnPage() {
+            // After a long step no line is on both pages, and TextKit can move the page to where nothing is above line 1.
+            keepOnPage(line)
         }
     }
 
