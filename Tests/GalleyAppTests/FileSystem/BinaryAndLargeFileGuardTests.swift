@@ -356,25 +356,32 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         let line = Data((String(repeating: "word ", count: 2_000) + "\n").utf8)
         var start = Data()
         while start.count + line.count <= limit { start.append(line) }
-        for round in 0..<80 {
-            try start.write(to: url)
-            let writer = Task.detached {
-                let file = try FileHandle(forWritingTo: url)
-                defer { try? file.close() }
-                try file.seekToEnd()
-                usleep(UInt32(round % 40 * 50))
-                for _ in 0..<20 { try file.write(contentsOf: line) }
+        // To open it, and to load it again after a change.
+        let readers: [(String, (Bool) async throws -> DocumentSnapshot)] = [
+            ("open", { try GalleyEditorController.read(url, allowsLargeFile: $0) }),
+            ("reload", { try await CoordinatedDocumentIO().load(url: url, track: false, allowsLargeFile: $0) })
+        ]
+        for (name, read) in readers {
+            for round in 0..<80 {
+                try start.write(to: url)
+                let writer = Task.detached {
+                    let file = try FileHandle(forWritingTo: url)
+                    defer { try? file.close() }
+                    try file.seekToEnd()
+                    usleep(UInt32(round % 40 * 50))
+                    for _ in 0..<20 { try file.write(contentsOf: line) }
+                }
+                do {
+                    let length = try await read(false).text.utf8.count
+                    XCTAssertLessThanOrEqual(length, limit, "\(name), round \(round)")
+                } catch CoordinatedDocumentIOError.largeNonMarkdownFile {
+                    // It was seen in time.
+                }
+                try await writer.value
             }
-            do {
-                let length = try await CoordinatedDocumentIO().load(url: url, track: false).text.utf8.count
-                XCTAssertLessThanOrEqual(length, limit, "round \(round)")
-            } catch CoordinatedDocumentIOError.largeNonMarkdownFile {
-                // It was seen in time.
-            }
-            try await writer.value
+            let length = try await read(true).text.utf8.count
+            XCTAssertGreaterThan(length, limit, name)
         }
-        let read = try await CoordinatedDocumentIO().load(url: url, track: false, allowsLargeFile: true)
-        XCTAssertGreaterThan(read.text.utf8.count, limit)
     }
 
     func testALogThatGrowsVeryLargeSaysThatThePageIsOld() async throws {

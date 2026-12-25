@@ -61,7 +61,7 @@ public final class CoordinatedDocumentIO: Sendable {
         }
     }
 
-    private struct FileRead {
+    struct FileRead {
         let snapshot: DocumentSnapshot
         let bytes: Data
 
@@ -613,7 +613,7 @@ public final class CoordinatedDocumentIO: Sendable {
                 if case AtomicFileWriterError.leftDamaged = error {
                     // What is there now is no version of anybody. Known here, it doesn't show as a change of another app,
                     // and the next save may replace it.
-                    let left = try? Self.readSingleFD(
+                    let left = try? Self.readFile(
                         url: url,
                         readPath: fileURL.path(percentEncoded: false),
                         allowsLargeFile: true
@@ -704,7 +704,7 @@ public final class CoordinatedDocumentIO: Sendable {
                 return
             }
             readOutcome = Result {
-                try Self.readSingleFD(url: url, readPath: readPath, allowsLargeFile: allowsLargeFile)
+                try Self.readFile(url: url, readPath: readPath, allowsLargeFile: allowsLargeFile)
             }
         }
 
@@ -720,7 +720,8 @@ public final class CoordinatedDocumentIO: Sendable {
         return try readOutcome.get()
     }
 
-    private static func readSingleFD(url: URL, readPath: String, allowsLargeFile: Bool) throws -> FileRead {
+    /// The only way a document is read, without coordination.
+    static func readFile(url: URL, readPath: String, allowsLargeFile: Bool) throws -> FileRead {
         // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
         let fd = Darwin.open(readPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         if fd < 0 {
@@ -755,8 +756,13 @@ public final class CoordinatedDocumentIO: Sendable {
             }
             if bytesRead > 0 {
                 bytes.append(contentsOf: chunk[0..<bytesRead])
-                // Another app can still be writing, so the size from above may be too small by now.
-                try TextFileCheck.checkSize(Int64(bytes.count), path: readPath, allowsLargeFile: allowsLargeFile)
+                // Another app can still be writing, so the answer from above may be out of date by now.
+                try TextFileCheck.check(
+                    head: bytes.prefix(TextFileCheck.headLength),
+                    path: readPath,
+                    byteCount: Int64(bytes.count),
+                    allowsLargeFile: allowsLargeFile
+                )
             } else if bytesRead == 0 {
                 break
             } else {

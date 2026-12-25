@@ -6,7 +6,7 @@ import Foundation
 enum TextFileCheck {
     static let largestSizeWithoutAsking = 5 * 1024 * 1024
 
-    private static let headLength = 8 * 1024
+    static let headLength = 8 * 1024
     private static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"]
     /// UTF-16 text is full of zero bytes, and its mark says so.
     private static let byteOrderMarks: [[UInt8]] = [[0xFF, 0xFE], [0xFE, 0xFF], [0xEF, 0xBB, 0xBF]]
@@ -33,20 +33,21 @@ enum TextFileCheck {
 
     /// Leaves the position in the file where it is.
     static func check(_ fd: Int32, path: String, byteCount: Int64, allowsLargeFile: Bool) throws {
-        let head = head(of: fd)
+        try check(head: head(of: fd)[...], path: path, byteCount: byteCount, allowsLargeFile: allowsLargeFile)
+    }
+
+    /// `head` is the start of the file, no longer than `headLength`.
+    static func check(head: ArraySlice<UInt8>, path: String, byteCount: Int64, allowsLargeFile: Bool) throws {
         if head.contains(0), !byteOrderMarks.contains(where: head.starts(with:)) {
             throw CoordinatedDocumentIOError.binaryFile(path: path)
         }
-        try checkSize(byteCount, path: path, allowsLargeFile: allowsLargeFile)
-    }
-
-    static func checkSize(_ byteCount: Int64, path: String, allowsLargeFile: Bool) throws {
-        guard byteCount > largestSizeWithoutAsking, !allowsLargeFile else {
-            return
-        }
-        guard markdownExtensions.contains((path as NSString).pathExtension.lowercased()) else {
+        if byteCount > largestSizeWithoutAsking, !allowsLargeFile, !isMarkdown(path) {
             throw CoordinatedDocumentIOError.largeNonMarkdownFile(path: path, byteCount: byteCount)
         }
+    }
+
+    private static func isMarkdown(_ path: String) -> Bool {
+        markdownExtensions.contains((path as NSString).pathExtension.lowercased())
     }
 
     /// Whether the file holds the version with `sha256`, without keeping it in memory. `byteCount` is the size of that
