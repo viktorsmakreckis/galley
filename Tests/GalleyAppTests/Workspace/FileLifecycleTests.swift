@@ -43,6 +43,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
     func testANoteSavedIntoItsFolderJoinsThatWorkspace() async throws {
         let desk = try makeDesk(notes)
         let folder = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         desk.press("n")
         desk.type("note")
         let editor = desk.editor
@@ -133,6 +134,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         try original.write(to: old)
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: old.path)
         _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: old)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         let textAtOpen = desk.text
         desk.type("x")
         desk.editor.setSelection(NSRange(location: 4, length: 0))
@@ -148,8 +150,9 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), original.prefix(3) + Data("x".utf8) + original.dropFirst(3))
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int, 0o640)
         XCTAssertEqual(try Data(contentsOf: old), original)
-        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
-        XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["deep/er/copy.md", "old.md"])
+        try await waitUntil("the new folder never showed up") {
+            desk.controller.worktreeSidebarView.snapshot?.relativePaths == ["deep/er/copy.md", "old.md"]
+        }
         XCTAssertEqual(desk.editor.textView.selectedRange().location, 4)
         XCTAssertFalse(desk.controller.isDocumentDirty)
         XCTAssertNil(desk.controller.workspaceCoordinator.documentIO.syncState(for: old))
