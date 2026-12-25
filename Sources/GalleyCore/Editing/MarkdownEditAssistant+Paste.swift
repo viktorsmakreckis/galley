@@ -135,6 +135,16 @@ extension MarkdownEditAssistant {
         }
 
         place.prefix = container.prefix
+        if !restIsWholeLine, lines.count > 1, lines.last?.isEmpty == true, literalBlock(on: lastLine) == nil {
+            // Behind the text these are just blanks. At the start of a line they would make code of what follows.
+            let rest = lastLine.units[(selection.upperBound - lastLine.start)...]
+            let blanks = rest.prefix(while: \.isBlank)
+            if blanks.count < rest.count, caret > prefix.contentStart,
+               MarkdownListItem.columnWidth(of: blanks, from: container.width) >= Self.codeIndent
+            {
+                place.range = selection.lowerBound..<selection.upperBound + blanks.count
+            }
+        }
         if block == nil, lines.dropFirst().contains(where: { MarkdownListItem(pasted: $0) != nil }) {
             let above = restIsWholeLine ? source.line(before: lastLine) ?? line : lastLine
             place.prefix = prefixOfBlock(below: above, in: container) ?? container.prefix

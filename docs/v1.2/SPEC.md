@@ -282,7 +282,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 
 **Paste**
 
-- **Paste keeps the container.** When the caret stands inside the text of a line, every pasted line after the first gets the prefix that keeps it in the same list item, quote or code block. When the caret stands at or before the marker, pasted text stays as it is, because that is how people move whole lines. Pasting a list into an empty item replaces the empty marker. Blank pasted lines stay empty, except in a quote, where they get `>`. A drop takes the same path.
+- **Paste keeps the container.** When the caret stands inside the text of a line, every pasted line after the first gets the prefix that keeps it in the same list item, quote or code block. When the caret stands at or before the marker, pasted text stays as it is, because that is how people move whole lines. Pasting a list into an empty item replaces the empty marker. Blank pasted lines stay empty, except in a quote, where they get `>`. A drop takes the same path. When the text ends in a line break, four or more blanks behind the caret go, or what follows them would become code.
 - **Line endings** in pasted text become line feeds in the editor. Saving writes the endings of the file. Today, text with bare CR endings shows as a stack of cards with blank table rows.
 - **Paste never only deletes.** When the clipboard has nothing Galley can insert, such as a web image, the selected text stays. Today it disappears.
 - **Paste as Is** (`Cmd+Shift+Option+V`, `pasteAsIs`) inserts the text without a prefix.

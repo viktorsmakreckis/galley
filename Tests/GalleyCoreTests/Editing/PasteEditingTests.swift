@@ -85,6 +85,19 @@ final class PasteEditingTests: XCTestCase {
         ])
     }
 
+    func testBlanksBehindTheCaretDoNotTurnTheRestIntoCode() {
+        check([
+            ("- a¦     b", "x\n\n", "- ax\n\n  ¦b"),
+            ("- a¦\t\tb", "x\n", "- ax\n  ¦b"),
+            ("> a‹b›    c", "x\n\n", "> ax\n>\n> ¦c"),
+            // No code, no line break in front of them, or code already.
+            ("- a¦   b", "x\n\n", "- ax\n\n  ¦   b"),
+            ("- a¦     b", "x\ny", "- ax\n  y¦     b"),
+            ("- a¦     ", "x\n\n", "- ax\n\n  ¦     "),
+            ("- ```\n  a¦     b\n  ```", "x\n\n", "- ```\n  ax\n\n  ¦     b\n  ```")
+        ])
+    }
+
     func testAListTakesThePlaceOfAnEmptyItem() {
         check([
             ("- ¦", "- x\n- y", "- x\n- y¦"),
