@@ -232,6 +232,15 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("1. We meet on\n   ¦3. May", "1. We meet on\n\n   ¦3. May")
         assertEnter("- a\n ¦ wrapped", "- a\n\n ¦ wrapped")
         assertEnter("- a\n\n  ¦more", "- a\n\n\n  ¦more")
+        assertEnter("> 1. a\n>    ¦w\n> 2. b", "> 1. a\n>\n>    ¦w\n> 2. b")
+        assertEnter("> 1. a\n> ¦   w\n> 2. b", "> 1. a\n>\n> ¦   w\n> 2. b")
+        assertEnter("> 1. a\n>¦    w\n> 2. b", "> 1. a\n>\n>¦    w\n> 2. b")
+        assertEnter("> - a\n>\n>   ¦more", "> - a\n>\n>\n>   ¦more")
+        assertEnter("> > - a\r\n> >   ¦w\r\n> > - b", "> > - a\r\n> >\r\n> >   ¦w\r\n> > - b")
+        assertEnter("- > 1. a\n  >    ¦w\n  > 2. b", "- > 1. a\n  >\n  >    ¦w\n  > 2. b")
+        // No item inside the quote.
+        assertEnter("> a\n>  ¦w", "> a\n>  \n> ¦w")
+        assertEnter("- > a\n  > ¦w", "- > a\n  > \n  > ¦w")
         assertPlainEnter("a\n  ¦wrapped")
         assertPlainEnter("- a\n  w¦rapped")
     }

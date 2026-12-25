@@ -11,7 +11,7 @@ extension MarkdownEditAssistant {
     ///   below an item or quote is part of it.
     /// - A nested empty item moves out one level, or goes away when that would make the items below its children.
     /// - When an item goes away and the one below would end up inside of the one above, that moves left just far enough.
-    /// - With the caret in or before the marker, the whole line moves down.
+    /// - With the caret in or before the marker, or in the blanks before more text of an item, the whole line moves down.
     /// - Code starts the new line with the indentation of the current one. HTML gets what keeps it in its container.
     ///
     /// Pass the `openStyles` of the last toggle, as for `toggle`.
@@ -28,12 +28,13 @@ extension MarkdownEditAssistant {
         }
 
         let prefix = source.prefix(of: line)
+        if selection.isEmpty, isBeforeTextOfItem(caret, on: line, prefix: prefix) {
+            // The line above ends the paragraph, so this text needs its indentation to stay in the item.
+            let quotes = prefix.continuation()
+            let blankLine = quotes.dropLast(quotes.suffix(while: \.isBlank).count)
+            return plan([.insert(blankLine + newline, at: line.start, pushesSelection: true)], selection: selection)
+        }
         guard let lastContainer = prefix.containers.last else {
-            let isBeforeText = !line.isBlank && line.units[..<caret].allSatisfy(\.isBlank)
-            if isBeforeText, selection.isEmpty, container(on: line, at: caret) != nil {
-                // The line above ends the paragraph, so this text needs its indentation to stay in the item.
-                return plan([.insert(newline, at: line.start, pushesSelection: true)], selection: selection)
-            }
             return endingStyles(at: selection, openStyles: openStyles).flatMap {
                 breakLine(replacing: $0.range, with: $0.text + newline)
             }
@@ -91,6 +92,18 @@ extension MarkdownEditAssistant {
     }
 
     private static let emptyCheckbox = Array("[ ] ".utf16)
+
+    /// Whether `caret` is in the blanks before text that belongs to an item from a line above.
+    private func isBeforeTextOfItem(_ caret: Int, on line: SourceLine, prefix: MarkdownLinePrefix) -> Bool {
+        guard prefix.containers.allSatisfy(\.marker.isQuote), prefix.containers.last?.isPassed(by: caret) != false,
+              !prefix.isContentBlank, caret <= MarkdownLinePrefix.skipBlanks(in: line.units, from: prefix.contentStart),
+              let container = container(on: line, at: caret)
+        else {
+            return false
+        }
+        // Inside a quote, only an item asks for more blanks.
+        return prefix.containers.isEmpty || container.width > 0
+    }
 
     /// Return in code, HTML or frontmatter.
     private func breakLiteral(
