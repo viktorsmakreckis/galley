@@ -83,13 +83,13 @@ extension WorkspaceCoordinator {
     private func follow(_ session: WorkspaceSession, to newURL: URL) {
         session.editorInMemory?.fileWasMoved(to: newURL)
         _ = rebind(session, to: newURL, mayChangeWorkspace: false)
-        watchLinkedFile(of: session)
+        watchOpenFile(of: session)
         onFileMoved?(session)
         readAgain(session)
     }
 
     /// The file can have changed too, and the watcher of its new folder may not be running yet.
-    private func readAgain(_ session: WorkspaceSession) {
+    func readAgain(_ session: WorkspaceSession) {
         guard let fileURL = session.activeFileURL else {
             return
         }

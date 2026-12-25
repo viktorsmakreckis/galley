@@ -8,12 +8,97 @@ import XCTest
 final class WatchedPlacesTests: FileLifecycleTestCase {
     private let files = FileManager.default
 
+    private func link(_ path: String, to target: String, on desk: Desk) throws {
+        try files.createDirectory(at: desk.url(path).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? files.removeItem(at: desk.url(path))
+        try files.createSymbolicLink(atPath: desk.url(path).path, withDestinationPath: target)
+    }
+
     private func write(_ text: String, to path: String, on desk: Desk) throws {
         try Data(text.utf8).write(to: desk.url(path))
     }
 
     private func waitForText(_ text: String, on desk: Desk, _ what: String, line: UInt = #line) async throws {
         try await waitUntil("\(what): \(desk.text)", line: line) { desk.text == text }
+    }
+
+    // MARK: - Links
+
+    func testALinkOnTheWayToTheFileLeadsElsewhere() async throws {
+        let contents = ["real/v1/x.md": "one\n", "real/v2/x.md": "two\n", "notes/a.md": ""]
+        let ways: [(name: String, links: [(String, String)], change: (String, String), file: String, folder: String?)] = [
+            ("a folder", [("far/now", "../real/v1")], ("far/now", "../real/v2"), "far/now/x.md", nil),
+            ("a second link", [("notes/l.md", "../far/m.md"), ("far/m.md", "../real/v1/x.md")],
+             ("far/m.md", "../real/v2/x.md"), "notes/l.md", nil),
+            ("a second link, from an open folder", [("notes/l.md", "../far/m.md"), ("far/m.md", "../real/v1/x.md")],
+             ("far/m.md", "../real/v2/x.md"), "notes/l.md", "notes"),
+            ("a link in an open folder", [("notes/l.md", "../real/v1/x.md")],
+             ("notes/l.md", "../real/v2/x.md"), "notes/l.md", "notes")
+        ]
+        for (name, links, change, file, folder) in ways {
+            let desk = try makeDesk(contents, watches: true)
+            for (path, target) in links {
+                try link(path, to: target, on: desk)
+            }
+            if let folder {
+                try desk.controller.openWorkspace(at: desk.url(folder), initialFileURL: desk.url(file))
+            } else {
+                try desk.controller.openStandaloneFile(at: desk.url(file))
+            }
+            try await letTheWatchersStart(desk)
+            XCTAssertEqual(desk.text, "one\n", name)
+
+            try link(change.0, to: change.1, on: desk)
+            try await waitForText("two\n", on: desk, name)
+            try await letTheWatchersStart(desk)
+            try write("theirs\n", to: "real/v2/x.md", on: desk)
+            try await waitForText("theirs\n", on: desk, "\(name), later change")
+            try write("old place\n", to: "real/v1/x.md", on: desk)
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(desk.text, "theirs\n", name)
+            XCTAssertTrue(desk.errors.isEmpty, "\(name) \(desk.errors)")
+        }
+    }
+
+    func testAFileAloneBecomesALinkIntoASubfolder() async throws {
+        let desk = try makeDesk(["notes/a.md": "alone\n", "notes/sub/b.md": "real\n", "notes/sub/c.md": "other\n"], watches: true)
+        try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+
+        try link("notes/a.md", to: "sub/b.md", on: desk)
+        try await waitForText("real\n", on: desk, "the link")
+        try await letTheWatchersStart(desk)
+        try write("theirs\n", to: "notes/sub/b.md", on: desk)
+        try await waitForText("theirs\n", on: desk, "the file behind it")
+        try link("notes/a.md", to: "sub/c.md", on: desk)
+        try await waitForText("other\n", on: desk, "the link again")
+    }
+
+    /// Both Workspaces share what is known about the file, whichever was opened first.
+    func testALinkLeavesAFileThatAnotherWorkspaceShows() async throws {
+        for linkComesFirst in [false, true] {
+            let desk = try makeDesk(
+                ["notes/in.md": "in\n", "links/x.md": "", "far/other.md": "other\n"], watches: true
+            )
+            try link("links/l.md", to: "../notes/in.md", on: desk)
+            let openFile = { try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/in.md")) }
+            let openLink = {
+                try desk.controller.openWorkspace(at: desk.url("links"), initialFileURL: desk.url("links/l.md"))
+            }
+            let viaLink = linkComesFirst ? try openLink() : nil
+            let plain = try openFile()
+            let linked = try viaLink ?? openLink()
+            try await letTheWatchersStart(desk)
+
+            try link("links/l.md", to: "../far/other.md", on: desk)
+            try await waitUntil("the link, first: \(linkComesFirst)") { linked.text == "other\n" }
+            try await letTheWatchersStart(desk)
+            try write("theirs\n", to: "notes/in.md", on: desk)
+            try await waitUntil("the file, link first: \(linkComesFirst)") { plain.text == "theirs\n" }
+            try write("more\n", to: "far/other.md", on: desk)
+            try await waitUntil("the other file, link first: \(linkComesFirst)") { linked.text == "more\n" }
+            XCTAssertEqual(plain.text, "theirs\n")
+        }
     }
 
     // MARK: - When the watcher is late

@@ -972,7 +972,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         switch event {
         case .worktreeUpdated, .treeUnreadable:
             return
-        case .documentMissing:
+        case .documentMissing, .linkChanged:
             // `WorkspaceCoordinator` looks for the file. It knows which places belong to the workspace.
             return
         case .watcherError(let message):

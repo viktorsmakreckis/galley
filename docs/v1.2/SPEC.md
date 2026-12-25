@@ -223,7 +223,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- When the target file is missing, Galley creates it where the link points. When its folder is missing, or the links go in a circle, the save fails with a message and nothing changes.
 	- `AtomicFileWriter.followingLinks(_:)` runs before the file coordination starts. Save As uses it too.
 	- A stranger's folder can hold a `README.md` that is a link to `~/.zshrc`. When a link in an open folder leads outside that folder, the title shows the real path. The first save asks "This is a link to ~/.zshrc. Save there?". After **Save**, Galley doesn't ask about that link again until it quits, in any Workspace, unless the link leads to another file by then.
-	- Galley also watches the real file when it lies outside the open folder. The extra watcher checks only that document and never walks the folder.
+	- When a link leads to the open file, Galley also watches that link, any further link on the way, and the real file. The extra watcher checks only that document and never walks a folder. When a link changes, Galley shows the file it leads to now, and watches that one.
 - **Mixed line endings (#43).** Compare at save time. Keep the text as it was last read or saved, and run `BufferDiff` between it and the text on screen (`LineEndingBase` in `GalleyCore/Codec`).
 	- An untouched line keeps its ending. A changed line keeps the ending of the line it replaced. A new line gets the ending of the line above it, or of the line below at the top of the file.
 	- The issue suggests moving endings along with each edit. That breaks Undo, which works today.

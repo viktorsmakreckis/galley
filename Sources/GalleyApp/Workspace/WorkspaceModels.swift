@@ -55,21 +55,6 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
             return nil
         }
     }
-
-    /// Asks the disk about a file that was opened alone.
-    public var watchRootURL: URL? {
-        switch self {
-        case .directory(let rootURL):
-            return rootURL
-        case .standaloneFile(let fileURL):
-            // Only the folder of a link tells when the link itself is moved or deleted.
-            var info = stat()
-            let isLink = lstat(fileURL.path(percentEncoded: false), &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
-            return isLink ? fileURL.deletingLastPathComponent() : fileURL
-        case .scratch:
-            return nil
-        }
-    }
 }
 
 extension GalleyEditorController {

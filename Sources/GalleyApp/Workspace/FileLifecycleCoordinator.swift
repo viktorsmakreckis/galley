@@ -526,7 +526,7 @@ final class FileLifecycleCoordinator {
             {
                 workspaceCoordinator.catchUp(on: fileURL)
                 if let session = workspaceCoordinator.workspace(holding: document) {
-                    workspaceCoordinator.watchLinkedFile(of: session)
+                    workspaceCoordinator.watchOpenFile(of: session)
                 }
             }
             document.unfinishedSaves -= 1

@@ -151,6 +151,6 @@ extension WorkspaceCoordinator {
             }
         }
         startWatching(session)
-        watchLinkedFile(of: session)
+        watchOpenFile(of: session)
     }
 }
