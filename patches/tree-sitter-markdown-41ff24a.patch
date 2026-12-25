@@ -1,4 +1,4 @@
-Eight fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
+Seven fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
 Apply them with scripts/regenerate-markdown-parser.sh.
 
 1. grammar.js: a table cell may be empty, as in `||b|` and `|a|||`.
@@ -6,9 +6,8 @@ Apply them with scripts/regenerate-markdown-parser.sh.
 3. scanner.c: a list right below text starts only with the number 1, so `1986. A year` stays text and `01.` is a list.
 4. scanner.c: every list marker ends a table, also `2.` and an empty item.
 5. scanner.c: a row of dashes inside a table is an ordinary row, not the start of another table.
-6. scanner.c: a line with only `|` ends a table.
-7. scanner.c: the header of a table with one column needs no closing pipe, as in `| A`.
-8. scanner.c: `- |` below text is a list item, not the row of dashes of a table.
+6. scanner.c: the header of a table with one column needs no closing pipe, as in `| A`.
+7. scanner.c: `- |` below text is a list item, not the row of dashes of a table.
 
 --- a/tree-sitter-markdown/grammar.js
 +++ b/tree-sitter-markdown/grammar.js
@@ -123,27 +122,7 @@ Apply them with scripts/regenerate-markdown-parser.sh.
          return false;
      }
  
-@@ -1385,6 +1407,19 @@
-     return true;
- }
- 
-+// Galley: a line with nothing but one '|' has no cell, so it ends a table.
-+static bool parse_lone_pipe(Scanner *s, TSLexer *lexer) {
-+    if (lexer->lookahead != '|') {
-+        return false;
-+    }
-+    advance(s, lexer);
-+    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-+        advance(s, lexer);
-+    }
-+    return lexer->lookahead == '\n' || lexer->lookahead == '\r' ||
-+           lexer->eof(lexer);
-+}
-+
- static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
-     // Once `MAX_OPEN_BLOCKS` blocks are open, block markers are parsed as text
-     bool limited_valid_symbols[NUM_TOKEN_TYPES];
-@@ -1586,8 +1621,26 @@
+@@ -1586,8 +1608,19 @@
                  }
              }
              bool all_will_be_matched = s->matched == s->open_blocks.size;
@@ -160,15 +139,8 @@ Apply them with scripts/regenerate-markdown-parser.sh.
 +                }
 +                // Nor does a row of dashes in it start another table.
 +                interrupt_symbols[PIPE_TABLE_START] = false;
-+                while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-+                    s->indentation += advance(s, lexer);
-+                }
 +            }
-+            // Galley: `scan` moves past the `1` of `1|`, so look for '|' first.
-+            bool at_pipe =
-+                valid_symbols[PIPE_TABLE_LINE_ENDING] && lexer->lookahead == '|';
-+            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols) &&
-+                !(at_pipe && parse_lone_pipe(s, lexer))) {
++            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols)) {
                  s->matched = matched_temp;
                  // If the last line break ended a paragraph and no new block
                  // opened, the last line break should have been a soft line

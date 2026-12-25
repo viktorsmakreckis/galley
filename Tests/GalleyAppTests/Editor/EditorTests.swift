@@ -2351,6 +2351,34 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testNoKeyOfANewRowTakesAnotherRowOutOfTheTable() throws {
+        let hosted = HostedEditor(chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        let piped = (table: "| Name | Role |\n|---|---|\n| Ann | Lead |\n| Bob | Dev |", rows: ["| Cy | 1 |", "||", "| - |"])
+        let open = (table: "Name|Role\n---|---\nAnn|Lead\nBob|Dev", rows: ["Cy|1", "|1", "12|Cy"])
+        for (table, rows) in [piped, open] {
+            for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                for (row, above) in rows.flatMap({ [($0, "Lead"), ($0, "Dev")] }) {
+                    let lines = first + table.replacingOccurrences(of: "\n", with: "\n" + rest)
+                    controller.loadDocument(text: "# Top\n\n\(lines)\n\nAfter\n")
+                    let string = controller.textView.galleyTextStorage.string as NSString
+                    let lineEnd = NSMaxRange(string.lineRange(for: string.range(of: above))) - 1
+                    controller.setSelection(NSRange(location: lineEnd, length: 0))
+                    for key in ["\n" + rest] + row.map(String.init) {
+                        controller.textView.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
+                        hosted.refreshLayout()
+                        // The empty line right after Return ends the table, as in any Markdown.
+                        if key != "\n" + rest {
+                            let counts = controller.documentState.currentPlan.pipeTables.map(\.rows.count)
+                            XCTAssertEqual(counts, [5], controller.textView.galleyTextStorage.string)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testTextAfterACodeBlockInAListIsNotDrawnAsCode() throws {
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
             let hosted = HostedEditor(chromeMode: mode)
