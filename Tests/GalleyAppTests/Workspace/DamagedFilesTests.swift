@@ -97,6 +97,21 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         }
     }
 
+    func testAnEditThatLeavesAsManyDamagedBytesAsLettersKeepsTheEncoding() async throws {
+        let desk = try await open(bytes("Rīga, Ērgļi ¿¡\n"))
+        XCTAssertTrue(encoding(desk).hasPrefix("UTF-8"))
+        select("Ērgļi", desk)
+        desk.typeKeys("ā")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), bytes("Rīga, ā ¿¡\n"))
+
+        let next = try makeDesk()
+        try onDisk(desk).write(to: next.url("notes/a.md"))
+        _ = try next.controller.openStandaloneFile(at: next.url("notes/a.md"))
+        XCTAssertTrue(encoding(next).hasPrefix("UTF-8"))
+        XCTAssertEqual(next.text, "Rīga, ā \(standIn)\u{10FF81}\n")
+    }
+
     func testReloadsAndUndoKeepTheBytesOfTheirVersion() async throws {
         let damaged = bytes(latvian + "¿ one\n")
         // Its last character is no stand-in.
@@ -338,6 +353,23 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(try onDisk(desk), Data("“café”\r\n\u{81}\n".utf8), "it stays UTF-8")
         XCTAssertEqual(desk.conversionQuestions.count, 3)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+
+    func testUndoOfAReloadFromBeforeAConversionBringsTheEncodingBack() async throws {
+        let desk = try await open(windowsFile, watches: true)
+        try (Data("new ".utf8) + windowsFile).write(to: desk.url("notes/a.md"), options: .atomic)
+        try await waitUntil("not reloaded") { desk.text == "new " + self.windowsText }
+        desk.type("😀")
+        desk.agreesToConvert = true
+        try await save(desk)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        undo(desk)
+        XCTAssertEqual(encoding(desk), "UTF-8")
+        undo(desk)
+        XCTAssertEqual(desk.text, windowsText)
+        XCTAssertEqual(encoding(desk), "Windows-1252")
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk), windowsFile)
     }
 
     func testAConversionThatFailsChangesNothing() async throws {

@@ -205,6 +205,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 **What happens today.** One click on **Reload from Disk** can throw away an hour of work, and `Cmd+Z` does nothing. A clean file that another app empties or damages replaces the good text on screen, also without Undo. And one `Cmd+Z` after typing removes everything you typed, pauses and paragraphs included. The next letter then ends Redo as well.
 
 - **A reload is one undo step** named "Reload from Disk". Undo brings back the old text, encoding and line endings as unsaved text. Earlier undo steps stay. Each silent reload is a step of its own, because joining them would lose lines that another app had added in between. Only a version that was empty or cut off joins the one after it.
+	- Undo of a reload from before a **Convert to UTF-8** (1.14) brings the old encoding back too.
 	- Undo and Redo of a reload keep the reader's line, like the reload itself.
 	- After Undo, the version Galley just read stays the known version on disk. The next `Cmd+S` writes without a question. If the disk changed again, the conflict bar shows.
 	- Redo marks the text as saved only if the disk still holds that version.
@@ -359,7 +360,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 	- Keep the widths until an edit inside this table, a width change or a mode change. Then lay out every row of the table again.
 	- The row with the caret counts as if its marks were hidden, so opening a row moves no column.
 - **One damaged byte.** Today one bad byte turns a whole UTF-8 file into Latin-1. `# Rīga` shows as `# RÄ«ga`, and the file can then refuse to save.
-	- A file with more valid multi-byte characters than bad bytes stays UTF-8. Each bad byte becomes one private character, from U+10FF80 for byte 80 to U+10FFFF for byte FF. It is drawn as `�`, copied as `�` and written back unchanged. A file that already contains one of these characters is not read this way.
+	- A file with at least as many valid multi-byte characters as bad bytes stays UTF-8. Each bad byte becomes one private character, from U+10FF80 for byte 80 to U+10FFFF for byte FF. It is drawn as `�`, copied as `�` and written back unchanged. A file that already contains one of these characters is not read this way.
 	- Read the remaining files as Windows-1252, not Latin-1, and map its five unused bytes to themselves.
 	- When a character doesn't fit the encoding, the message offers **Convert to UTF-8**. Galley never converts unasked.
 - **`matrix[i][j]` shows every character.** Today it shows as `matrixi`. `[text]` looks like a link only when its definition exists.

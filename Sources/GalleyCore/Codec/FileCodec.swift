@@ -435,7 +435,7 @@ public enum FileCodec: Sendable {
         )
     }
 
-    /// `nil` unless the file has more characters of several bytes than damaged bytes. Also `nil` when one of those characters
+    /// `nil` when the file has fewer characters of several bytes than damaged bytes. Also `nil` when one of those characters
     /// is a stand-in already, because a save would turn it into a byte.
     private static func decodeDamagedUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> (payload: DecodedPayload, hasBOM: Bool)? {
         let hasBOM = bytes.starts(with: utf8BOM)
@@ -468,7 +468,7 @@ public enum FileCodec: Sendable {
                 i &+= 1
             }
         }
-        guard characters > damagedBytes else {
+        guard characters >= damagedBytes else {
             return nil
         }
         let payload = DecodedPayload(
