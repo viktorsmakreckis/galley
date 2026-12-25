@@ -385,7 +385,7 @@ final class ConfigAndSessionLiveTests: XCTestCase {
             reloaded.snapshot.workspaces.first?.activeFile?.verticalScrollOffset.bitPattern,
             repairedFile.verticalScrollOffset.bitPattern
         )
-        XCTAssertEqual(try directoryEntries(at: sandbox.supportDirURL), ["session.json"])
+        XCTAssertEqual(try directoryEntries(at: sandbox.supportDirURL), ["session.json", "session.json.damaged"])
     }
 
     func testStaleTempFileRecoveryOnRealDisk() throws {
