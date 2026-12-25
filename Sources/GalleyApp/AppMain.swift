@@ -614,6 +614,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.workspaceCoordinator.recovery?.end()
+        // The rest asks the disk about open files, and could wait for the one that doesn't answer.
+        guard windowController?.fileLifecycle.isQuittingAnyway != true else {
+            return
+        }
         if let windowController, windowController.workspaceCoordinator.keepsSession {
             _ = try? windowController.saveSession()
         }

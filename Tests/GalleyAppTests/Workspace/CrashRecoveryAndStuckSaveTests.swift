@@ -536,4 +536,285 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         }
         XCTAssertNil(try makeDesk().controller.workspaceCoordinator.recovery)
     }
+    // MARK: - A save that never ends
+
+    /// Edits `path`, and returns when its save is stuck.
+    private func makeStuck(_ desk: Desk, _ path: String = "notes/a.md") async throws -> SlowDisk {
+        _ = try desk.controller.openStandaloneFile(at: desk.url(path))
+        desk.type("edit ")
+        return try await startSlowSave(desk, of: path)
+    }
+
+    private func waitForSheet(_ desk: Desk, line: UInt = #line) async throws -> NSWindow {
+        let window = desk.controller.window!
+        window.orderBack(nil)
+        try await waitUntil("no sheet", line: line) {
+            self.texts(in: window.attachedSheet).contains { $0.hasSuffix("is still being saved.") }
+        }
+        return try XCTUnwrap(window.attachedSheet)
+    }
+
+    private func answers(in sheet: NSWindow) -> Set<String> {
+        Set(views(NSButton.self, in: sheet).map(\.title)).subtracting([""])
+    }
+
+    private func trackedFiles(_ desk: Desk) -> [String] {
+        desk.controller.workspaceCoordinator.documentIO.trackedBuffers().map(\.url.lastPathComponent)
+    }
+
+    func testSaveAsGoesElsewhereWhileASaveIsStuck() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await makeStuck(desk)
+        saveCopy(desk, to: "other.md")
+        try await waitUntil { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
+        XCTAssertEqual(try desk.contents("other.md"), "edit # A\n")
+
+        desk.type("more ")
+        desk.press("s")
+        try await waitUntil { !desk.controller.isDocumentDirty }
+        XCTAssertEqual(try desk.contents("other.md"), "more edit # A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
+
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        XCTAssertEqual(try desk.contents("other.md"), "more edit # A\n")
+        XCTAssertEqual(desk.editor.currentFileURL, desk.url("other.md"))
+        XCTAssertEqual(desk.text, "more edit # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(trackedFiles(desk), ["other.md"])
+        XCTAssertTrue(desk.errors.isEmpty)
+    }
+
+    func testAStuckSaveThatFailsLeavesTheNextFileAlone() async throws {
+        let desk = try makeDesk(notes)
+        let disk = try await makeStuck(desk)
+        saveCopy(desk, to: "other.md")
+        try await waitUntil { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
+        try Data("theirs\n".utf8).write(to: desk.url("notes/a.md"))
+        disk.letGo()
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.text, "edit # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+        XCTAssertEqual(try desk.contents("other.md"), "edit # A\n")
+        XCTAssertEqual(desk.errors as? [SaveFailure], [SaveFailure(fileName: "a.md", reason: .nameTakenMeanwhile)])
+    }
+
+    func testTheSaveAsThatWasAskedForLastDecides() async throws {
+        for endsFirst in ["one.md", "two.md"] {
+            let desk = try makeDesk(notes)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            var disks: [String: SlowDisk] = [:]
+            for name in ["one.md", "two.md"] {
+                let disk = makeSlow(desk.url(name))
+                disks[name] = disk
+                saveCopy(desk, to: name)
+                try await waitUntil { disk.isHoldingASave }
+            }
+            disks[endsFirst]?.letGo()
+            try await waitUntil { desk.openFiles == [endsFirst] }
+            disks.values.forEach { $0.letGo() }
+            try await waitForSaves(desk)
+            XCTAssertEqual(desk.openFiles, ["two.md"], "\(endsFirst) ended first")
+            XCTAssertEqual(desk.editor.currentFileURL, desk.url("two.md"))
+            XCTAssertEqual(trackedFiles(desk), ["two.md"])
+
+            desk.type("more ")
+            desk.press("s")
+            try await waitUntil { !desk.controller.isDocumentDirty }
+            XCTAssertEqual(try desk.contents("one.md"), "edit # A\n")
+            XCTAssertEqual(try desk.contents("two.md"), "more edit # A\n")
+        }
+    }
+
+    func testASaveDuringSaveAsGoesToTheNewFile() async throws {
+        for isOldFileStuck in [false, true] {
+            let desk = try makeDesk(notes)
+            if isOldFileStuck {
+                _ = try await makeStuck(desk)
+            } else {
+                _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+                desk.type("edit ")
+            }
+            let otherDisk = makeSlow(desk.url("other.md"))
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { otherDisk.isHoldingASave }
+            desk.type("late ")
+            desk.press("s")
+            otherDisk.letGo()
+            try await waitUntil { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
+            XCTAssertEqual(try desk.contents("other.md"), "late edit # A\n", "stuck: \(isOldFileStuck)")
+            XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n", "stuck: \(isOldFileStuck)")
+        }
+    }
+
+    func testASaveDuringSaveAsGoesToTheOldFileWhenThatFails() async throws {
+        let desk = try makeDesk(notes)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
+        saveCopy(desk, to: "missing/other.md")
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.errors.count, 1)
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+    }
+
+    func testACopyLeavesTheDocumentAsItIs() async throws {
+        for isQuitting in [false, true] {
+            let desk = try makeDesk(notes)
+            let disk = try await makeStuck(desk)
+            if isQuitting {
+                XCTAssertEqual(desk.quit(), .terminateLater)
+            } else {
+                desk.press("w")
+            }
+            desk.saveTo = desk.url("copy.md")
+            try await click("Save a Copy…", in: waitForSheet(desk))
+            XCTAssertEqual(desk.suggestions.last?.fileName, "a.md")
+            XCTAssertNotEqual(desk.suggestions.last?.folder, desk.root, "that disk may be the one that is stuck")
+            try await waitUntil { (try? desk.contents("copy.md")) == "edit # A\n" }
+
+            let sheet = try await waitForSheet(desk)
+            XCTAssertEqual(desk.openFiles, ["a.md"])
+            XCTAssertEqual(desk.editor.currentFileURL, desk.url("notes/a.md"))
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            XCTAssertEqual(trackedFiles(desk), ["a.md"])
+            XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
+            try click("Stop Waiting", in: sheet)
+            XCTAssertEqual(desk.replies, isQuitting ? [false] : [])
+
+            desk.type("late ")
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+            XCTAssertEqual(try desk.contents("copy.md"), "edit # A\n")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            XCTAssertTrue(desk.errors.isEmpty)
+        }
+    }
+
+    func testASaveThatEndsWhileTheUserPicksAPlaceEndsTheWait() async throws {
+        for hasPicked in [false, true] {
+            let desk = try makeDesk(notes)
+            let disk = try await makeStuck(desk)
+            var choose: ((URL?) -> Void)?
+            desk.controller.askWhereToSave = { _, _, completion in choose = completion }
+            XCTAssertEqual(desk.quit(), .terminateLater)
+            try await click("Save a Copy…", in: waitForSheet(desk))
+            disk.letGo()
+            try await waitUntil { !desk.controller.isDocumentDirty }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(desk.replies, [], "the panel is still open")
+            choose?(hasPicked ? desk.url("copy.md") : nil)
+            try await waitUntil { desk.replies == [true] }
+            XCTAssertEqual(try? desk.contents("copy.md"), hasPicked ? "edit # A\n" : nil)
+            XCTAssertNil(desk.controller.window?.attachedSheet)
+        }
+    }
+
+    func testACopyThatCannotBeWrittenIsReported() async throws {
+        let desk = try makeDesk(notes)
+        _ = try await makeStuck(desk)
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        desk.saveTo = desk.url("notes/a.md")
+        try await click("Save a Copy…", in: waitForSheet(desk))
+        XCTAssertEqual(desk.errors.count, 1, "that would wait for the stuck save")
+
+        desk.saveTo = desk.url("missing/copy.md")
+        try await click("Save a Copy…", in: waitForSheet(desk))
+        try await waitUntil { desk.replies == [false] }
+        XCTAssertEqual(desk.errors.count, 2)
+        XCTAssertEqual(desk.text, "edit # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
+    func testQuitAnywayBringsTheTextBack() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        // Only the quit itself writes what is typed last.
+        keeper(of: desk).delays = (.seconds(60), .seconds(60))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.type("not wanted ")
+        _ = try await makeStuck(desk)
+        desk.answers = [.discard]
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        XCTAssertEqual(desk.questions, [UnsavedChangesQuestion(fileName: "b.md")])
+        let sheet = try await waitForSheet(desk)
+        XCTAssertEqual(answers(in: sheet), ["Stop Waiting", "Save a Copy…", "Quit Anyway"])
+        try desk.controller.selectWorkspace(atZeroBasedIndex: 1)
+        desk.type("late ")
+        try click("Quit Anyway", in: sheet)
+        XCTAssertEqual(desk.replies, [true])
+        XCTAssertEqual(texts(in: folder), ["late edit # A\n"], "written before Galley lets go")
+        // What `applicationWillTerminate` does.
+        keeper(of: desk).end()
+        XCTAssertEqual(texts(in: folder), ["late edit # A\n"])
+        XCTAssertFalse(names(in: folder).contains { $0.contains(crashed.text) }, "it belongs to the next start")
+
+        let next = try makeDesk(recovery: RecoveryStore(folderURL: folder))
+        try next.controller.restoreSession()
+        XCTAssertEqual(next.openFiles, ["a.md"])
+        XCTAssertEqual(next.text, "late edit # A\n")
+        XCTAssertTrue(next.controller.isDocumentDirty)
+        XCTAssertEqual(bar(next).label.stringValue, unsavedText)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
+    }
+
+    func testANoteWhoseFirstSaveIsStuckComesBack() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        desk.press("n")
+        desk.type("note")
+        desk.saveTo = desk.url("new.md")
+        desk.answers = [.save]
+        let disk = makeSlow(desk.url("new.md"))
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        try await waitUntil { disk.isHoldingASave }
+        try await click("Quit Anyway", in: waitForSheet(desk))
+        XCTAssertEqual(desk.replies, [true])
+
+        let next = try makeDesk(recovery: RecoveryStore(folderURL: folder))
+        try next.controller.restoreSession()
+        XCTAssertEqual(next.openFiles, ["untitled"])
+        XCTAssertEqual(next.text, "note")
+        XCTAssertTrue(next.controller.isDocumentDirty)
+    }
+
+    func testGalleyStaysOpenWhenTheTextCannotBeKept() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        _ = try await makeStuck(desk)
+        try await waitUntil { self.texts(in: folder) == ["edit # A\n"] }
+        XCTAssertEqual(desk.quit(), .terminateLater)
+        let sheet = try await waitForSheet(desk)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        desk.type("late ")
+        try click("Quit Anyway", in: sheet)
+        XCTAssertEqual(desk.replies, [false])
+        XCTAssertEqual(desk.errors.map(\.localizedDescription), ["The unsaved text couldn’t be kept for the next start."])
+        XCTAssertFalse(desk.controller.fileLifecycle.isQuittingAnyway)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        desk.type("more ")
+        try await waitUntil("it goes on as before") { self.texts(in: folder) == ["more late edit # A\n"] }
+    }
+
+    func testQuitAnywayIsOnlyThereWhenTheTextComesBack() async throws {
+        for isQuitting in [false, true] {
+            let desk = isQuitting ? try makeDesk(notes) : try makeDesk(notes, in: makeFolder())
+            _ = try await makeStuck(desk)
+            if isQuitting {
+                XCTAssertEqual(desk.quit(), .terminateLater)
+            } else {
+                desk.press("w")
+            }
+            let sheet = try await waitForSheet(desk)
+            XCTAssertEqual(answers(in: sheet), ["Stop Waiting", "Save a Copy…"])
+            try click("Stop Waiting", in: sheet)
+        }
+    }
 }

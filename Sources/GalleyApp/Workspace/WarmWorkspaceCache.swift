@@ -12,8 +12,13 @@ public final class WarmWorkspaceStack {
     /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
     /// file in it and quitting wait.
     var unfinishedSaves = 0
-    var lastSave: Task<Void, Never>?
-    var fileBeingSaved: URL?
+    /// The last save to each file. One that is stuck holds up no save to another place.
+    var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
+    /// The oldest comes first.
+    var filesBeingSaved: [URL] = []
+    /// What the last Save As gives the document, until that has ended.
+    var nextFile: CanonicalFilePath?
+    var saveAsCount = 0
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
     /// before one of these may replace it.
     var writtenVersions: [CanonicalFilePath: Data] = [:]

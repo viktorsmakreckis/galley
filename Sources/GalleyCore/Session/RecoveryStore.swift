@@ -307,6 +307,20 @@ public final class RecoveryWriter: Sendable {
         }
     }
 
+    /// Returns when these copies are on the disk for sure and belong to the next start. When one can't be written, all of
+    /// them stay with this process.
+    public func leaveForNextStart(_ copies: [RecoveryCopy]) throws {
+        try queue.sync {
+            for copy in copies {
+                try store.write(copy, isDurable: true)
+            }
+            for copy in copies {
+                // Without the new name, the next start still finds a copy of a process that has ended.
+                try? store.leaveForNextStart(copy.id)
+            }
+        }
+    }
+
     /// Runs `work` once all that was asked for before is done.
     public func perform(_ work: @escaping @Sendable (RecoveryStore) -> Void) {
         queue.async { [self] in

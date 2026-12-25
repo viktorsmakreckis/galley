@@ -1652,8 +1652,8 @@ public final class WorkspaceCoordinator {
                     catchUp(session)
                     return
                 }
-                // A running save catches up when it ends.
-                if let snapshot, stack.fileBeingSaved == nil {
+                // A running save to this file catches up when it ends.
+                if let snapshot, !stack.filesBeingSaved.contains(fileURL) {
                     if stack.editorController.isFileMissing {
                         stack.editorController.fileCameBack(with: snapshot)
                     } else {

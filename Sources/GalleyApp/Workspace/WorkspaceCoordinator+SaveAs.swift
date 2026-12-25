@@ -2,13 +2,12 @@ import Foundation
 import GalleyCore
 
 extension WorkspaceCoordinator {
-    /// Whether another workspace shows `fileURL` or is writing its document there right now.
-    func isInUse(_ fileURL: URL, besides session: WorkspaceSession) -> Bool {
+    /// Whether a workspace other than `session` shows `fileURL` or is writing its document there right now.
+    func isInUse(_ fileURL: URL, besides session: WorkspaceSession? = nil) -> Bool {
         let target = CanonicalFilePath(url: fileURL)
         return workspaces.contains { other in
-            other !== session && [other.activeFileURL, other.warmStack?.fileBeingSaved].contains {
-                $0.map(CanonicalFilePath.init(url:)) == target
-            }
+            let files = [other.activeFileURL].compactMap { $0 } + (other.warmStack?.filesBeingSaved ?? [])
+            return other !== session && files.contains { CanonicalFilePath(url: $0) == target }
         }
     }
 

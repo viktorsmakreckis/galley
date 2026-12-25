@@ -182,20 +182,22 @@ final class SlowSaveTests: FileLifecycleTestCase {
         }
     }
 
-    func testClosingWaitsForAQueuedCopy() async throws {
+    func testClosingWaitsForTheSaveOfTheFormerFile() async throws {
         let desk = try makeDesk(notes.merging(["target.md": "old target\n"]) { $1 })
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("edit ")
         let disk = try await startSlowSave(desk, of: "notes/a.md")
         saveCopy(desk, to: "target.md")
         desk.press("w")
+        try await waitUntil { desk.openFiles == ["target.md"] }
         try await giveWrongFollowUpsTime()
-        XCTAssertEqual(desk.openFiles, ["a.md"])
-        XCTAssertEqual(try desk.contents("target.md"), "old target\n")
+        XCTAssertEqual(desk.openFiles, ["target.md"])
+        XCTAssertEqual(try desk.contents("target.md"), "edit # A\n", "a stuck save holds up no other file")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "# A\n")
 
         disk.letGo()
         try await waitUntil { desk.controller.workspaces.isEmpty }
-        try await giveWrongFollowUpsTime()
-        XCTAssertEqual(try desk.contents("target.md"), "# A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
         XCTAssertTrue(desk.questions.isEmpty)
         XCTAssertTrue(desk.errors.isEmpty)
     }
@@ -423,6 +425,7 @@ final class SlowSaveTests: FileLifecycleTestCase {
         saveCopy(desk, to: "notes/second.md")
         disk.letGo()
         try await waitUntil { desk.openFiles == ["second.md"] }
+        try await waitForSaves(desk)
         XCTAssertTrue(desk.controller.activeWorkspace === folder)
         XCTAssertEqual(desk.editor.currentFileURL, folder.activeFileURL)
         XCTAssertEqual(try desk.contents("notes/first.md"), "note")

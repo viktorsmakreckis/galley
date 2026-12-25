@@ -105,8 +105,12 @@ final class RecoveryKeeper {
         }
     }
 
+    private func editor(of session: WorkspaceSession) -> GalleyEditorController? {
+        session.warmStack?.editorController ?? session.dehydratedState?.detachedEditorController
+    }
+
     private func write(_ session: WorkspaceSession) {
-        guard let editor = session.warmStack?.editorController ?? session.dehydratedState?.detachedEditorController else {
+        guard let editor = editor(of: session) else {
             return
         }
         let version = Version(editor, in: session)
@@ -116,35 +120,40 @@ final class RecoveryKeeper {
         }
         copy.version = version
         copies[session.id] = copy
+        let workspaceID = session.id
+        writer.write(copy.id, makeCopy: makeCopy(copy.id, of: editor, in: session)) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.copies[workspaceID]?.version = nil
+            }
+        }
+    }
 
+    /// Taking the buffer copies nothing. The text is put together on the queue of the writer.
+    private func makeCopy(_ id: UUID, of editor: GalleyEditorController, in session: WorkspaceSession) -> RecoveryWriter.MakeCopy {
         // A conflict knows the version on the disk only, and the text isn't based on that.
         var baseSHA256: Data?
-        if case .dirty(_, let sha256) = version.syncState {
+        if case .dirty(_, let sha256) = editor.bufferSyncState {
             baseSHA256 = sha256
         }
-        let workspaceID = session.id
-        let id = copy.id
-        // Taking the buffer copies nothing. The text is put together on the queue of the writer.
         let buffer = editor.documentState.engine.buffer
+        let metadata = editor.documentState.metadata
+        let filePath = session.activeFileURL?.path(percentEncoded: false)
+        let workspace = session.kind.rootPath.map { RecoveryCopy.Workspace(id: session.id, rootPath: $0) }
         let place = session.dehydratedState?.place ?? editor.place
         let noteFolderPath = session.untitledOriginFolder?.path(percentEncoded: false)
         let date = Date()
-        writer.write(id) { [baseSHA256] in
+        return { [baseSHA256] in
             RecoveryCopy(
                 id: id,
                 text: buffer.fullString(),
-                filePath: version.fileURL?.path(percentEncoded: false),
+                filePath: filePath,
                 baseSHA256: baseSHA256,
-                metadata: version.metadata,
-                workspace: version.kind.rootPath.map { RecoveryCopy.Workspace(id: workspaceID, rootPath: $0) },
+                metadata: metadata,
+                workspace: workspace,
                 noteFolderPath: noteFolderPath,
                 place: place,
                 date: date
             )
-        } onFailure: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.copies[workspaceID]?.version = nil
-            }
         }
     }
 
@@ -181,6 +190,22 @@ final class RecoveryKeeper {
     /// `editor` shows the text of this copy now, in `session`.
     func adopt(_ id: UUID, for session: WorkspaceSession, in editor: GalleyEditorController) {
         copies[session.id] = Copy(id: id, version: Version(editor, in: session))
+    }
+
+    /// For a quit that doesn't wait for a save. Returns when all unsaved text is on the disk, except that of `discarded`.
+    func leaveForNextStart(without discarded: Set<WorkspaceID>) throws {
+        var left: [RecoveryCopy] = []
+        for session in coordinator?.workspaces ?? [] where session.isDirty && !discarded.contains(session.id) {
+            guard let editor = editor(of: session) else {
+                continue
+            }
+            let id = copies[session.id]?.id ?? UUID()
+            copies[session.id] = Copy(id: id)
+            left.append(makeCopy(id, of: editor, in: session)())
+        }
+        try writer.leaveForNextStart(left)
+        copies = copies.filter { _, copy in !left.contains { $0.id == copy.id } }
+        end()
     }
 
     /// For a normal quit, when every question has its answer.

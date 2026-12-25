@@ -166,6 +166,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     var onUnsavedTextChange: ((_ isSaved: Bool) -> Void)?
     private var documentLoadGeneration: UInt64 = 0
     private var openRequestGeneration: UInt64 = 0
+    private var saveCount = 0
+    /// The number of the save that gave the document its file.
+    private var lastSaveAs = 0
     /// Goes up when the user asks for a reload, and when they decide against it while the disk is still answering.
     private var reloadRequest: UInt64 = 0
     /// The last reload nobody asked for, and the `editRevision` it left.
@@ -540,7 +543,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Writes the text to `newURL` and makes that the document's file, or to the file it has. The undo
     /// history stays, and the file the document had before isn't touched. When the editor loads
-    /// something else during the write, it stays with that. While the conflict banner is up, only a save
+    /// something else during the write, it stays with that. Of two saves under new names, the one that was
+    /// asked for last decides, whichever ends first. While the conflict banner is up, only a save
     /// under another name goes through.
     ///
     /// `replaceable` is what was there when the user asked for the save, if that wasn't just now.
@@ -562,6 +566,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
         let isOwnFile = isCurrentFile(fileURL)
+        saveCount += 1
+        let number = saveCount
+        // A save that takes long can end when the document has another file.
+        func isStillOpen() -> Bool {
+            documentLoadGeneration == capturedLoadGeneration && currentFileURL == capturedFileURL
+        }
 
         let result: AtomicWriteResult
         let savedMetadata: DocumentMetadata
@@ -572,8 +582,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 to: fileURL,
                 replacing: replaceable ?? replaceableFile(at: fileURL)
             )
-        } catch CoordinatedDocumentIOError.atomicWriteError(.targetChanged) where isOwnFile {
+        } catch let error as CoordinatedDocumentIOError {
+            guard case .atomicWriteError(.targetChanged) = error, isOwnFile, isStillOpen() else {
+                throw error
+            }
             let newerVersion = try await documentIO.load(url: fileURL)
+            guard isStillOpen() else {
+                throw error
+            }
             showVersionOnDisk(newerVersion)
             try checkThatVersionIsChosen(for: fileURL)
             return AtomicWriteResult(
@@ -583,8 +599,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             )
         }
 
-        guard documentLoadGeneration == capturedLoadGeneration, currentFileURL == capturedFileURL else {
+        let isLatest = newURL == nil
+            ? isStillOpen()
+            : documentLoadGeneration == capturedLoadGeneration && number > lastSaveAs
+        guard isLatest else {
             return result
+        }
+        if newURL != nil {
+            lastSaveAs = number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
         if documentState.metadata == metadataToSave {
