@@ -238,14 +238,14 @@ final class FindEditorTests: XCTestCase {
     func testAMatchFarAwayIsCenteredAtOnceWithoutAnimation() {
         let editor = openEditor(numbered)
         editor.window.orderOut(nil)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         let line = editor.frame(at: editor.range("Line 1500 ").location)
         XCTAssertEqual(line.midY, editor.textView.visibleRect.midY, accuracy: 1)
     }
 
     func testAStallDoesNotLeaveTheScrollingUnfinished() {
         let editor = openEditor(numbered)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
         Thread.sleep(forTimeInterval: 0.5)
         editor.waitForScrolling()
@@ -255,7 +255,7 @@ final class FindEditorTests: XCTestCase {
 
     func testANewDocumentStopsTheScrollingInTheOldOne() {
         let editor = openEditor(numbered)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         editor.controller.loadDocument(text: numbered, stabilize: true)
         editor.waitForScrolling()
         XCTAssertEqual(editor.scrollY, 0)

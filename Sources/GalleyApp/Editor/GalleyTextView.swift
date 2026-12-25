@@ -21,6 +21,10 @@ public final class GalleyTextView: NSTextView {
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+    internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var onDidLayOut: (() -> Void)?
+    internal var onScrollToEnd: (() -> Void)?
+    internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
@@ -459,7 +463,7 @@ public final class GalleyTextView: NSTextView {
     /// off screen by itself, and laying them out again would take longer with every line.
     nonisolated static let fullLayoutLimit = (characters: 100_000, lines: 2_000)
 
-    private var staysLaidOut: Bool {
+    var staysLaidOut: Bool {
         galleyTextStorage.length <= Self.fullLayoutLimit.characters
             && documentState.engine.bridge.lineCount <= Self.fullLayoutLimit.lines
     }
@@ -495,18 +499,42 @@ public final class GalleyTextView: NSTextView {
     public override func layout() {
         layOutShortDocument()
         keepingPage { super.layout() }
-        if !staysLaidOut, isBlank {
-            fillPage()
+        if !staysLaidOut {
+            if isBlank {
+                fillPage()
+            }
+            rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
+        onDidLayOut?()
     }
 
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
     func keepingPage(during change: () -> Void) {
         let line = staysLaidOut ? nil : firstLineOnPage()
+        let wasPastAnEnd = isPastAnEnd
         change()
         if let line {
-            keepOnPage(line)
+            keepOnPage(line, mayStayPastAnEnd: wasPastAnEnd)
+        }
+    }
+
+    /// While the page bounces, or after the text got a new height.
+    private var isPastAnEnd: Bool {
+        guard let clipView = enclosingScrollView?.contentView else {
+            return false
+        }
+        return abs(clipView.constrainBoundsRect(clipView.bounds).minY - clipView.bounds.minY) > 0.01
+    }
+
+    /// The first line on the page, and where it stood, after the last layout pass.
+    private var lastFirstLine: (start: any NSTextLocation, frame: Range<CGFloat>)?
+
+    private func rememberFirstLine() {
+        lastFirstLine = nil
+        if let line = firstLineOnPage(), let fragment = galleyTextLayoutManager.textLayoutFragment(for: line.range.location) {
+            let top = fragment.layoutFragmentFrame.minY
+            lastFirstLine = (line.range.location, top..<max(top, fragment.layoutFragmentFrame.maxY))
         }
     }
 
@@ -572,16 +600,24 @@ public final class GalleyTextView: NSTextView {
                 return true
             }
         }
-        // A line without layout was just edited, and it has to grow downwards.
-        guard let first, first.state == .layoutAvailable, first.layoutFragmentFrame.minY < page.upperBound else {
+        if let first, first.state == .layoutAvailable {
+            let top = first.layoutFragmentFrame.minY
+            return top < page.upperBound ? (first.rangeInElement, top - page.lowerBound) : nil
+        }
+        // The line was just edited, or it is the only one below the place that TextKit reports. It still starts where it
+        // did, and it has to grow downwards.
+        guard let last = lastFirstLine, last.frame.overlaps(page),
+              let line = galleyTextLayoutManager.textLayoutFragment(for: last.start),
+              line.rangeInElement.location.compare(last.start) == .orderedSame
+        else {
             return nil
         }
-        return (first.rangeInElement, first.layoutFragmentFrame.minY - page.lowerBound)
+        return (line.rangeInElement, last.frame.lowerBound - page.lowerBound)
     }
 
     /// TextKit guesses the height of lines it has not laid out. When lines above the page turn out taller or shorter,
     /// the text would jump under the reader, so the page moves along with it.
-    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat)) {
+    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat), mayStayPastAnEnd: Bool = false) {
         guard let scrollView = enclosingScrollView else {
             return
         }
@@ -605,8 +641,10 @@ public final class GalleyTextView: NSTextView {
                     continue
                 }
             }
-            // Without a shift the page stays as it is, also while it bounces past an end.
-            guard abs(shift) > 0.01, abs(page.minY - clipView.bounds.minY) > 0.01 else {
+            // Without a shift the page stays as it is, also while it bounces past an end. But AppKit can put it there too,
+            // when the text above turns out shorter.
+            let hasToMove = abs(shift) > 0.01 || !mayStayPastAnEnd && isPastAnEnd
+            guard hasToMove, abs(page.minY - clipView.bounds.minY) > 0.01 else {
                 // macOS 15 sometimes builds the page from other lines, as if two lines stood in one place. And the
                 // guesses can put the first line so low that no line stands at the top of the page.
                 let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange
@@ -634,7 +672,7 @@ public final class GalleyTextView: NSTextView {
     /// AppKit scrolls here, to a line of its own choice. The text far from the screen gets the new width only now.
     public override func viewDidEndLiveResize() {
         func end() {
-            super.viewDidEndLiveResize()
+            holdingViewportRange { super.viewDidEndLiveResize() }
             galleyTextLayoutManager.isInLiveResize = false
         }
         guard let keepTextInPlace else {
@@ -643,8 +681,36 @@ public final class GalleyTextView: NSTextView {
         keepTextInPlace(end)
     }
 
+    /// While it takes a new size, NSTextView uses the range of the lines on the page without holding on to it. A layout
+    /// pass in between puts another range in its place, and AppKit then used freed memory.
+    private func holdingViewportRange(during resize: () -> Void) {
+        withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
+    }
+
+    private var roomBelowText: CGFloat = 0
+
+    /// What AppKit asked for last.
+    internal var heightWithoutRoom: CGFloat {
+        frame.height - roomBelowText
+    }
+
+    /// Not while AppKit scrolls. For a mouse wheel macOS 15 scrolls twice, and the second time to a share of the height.
+    /// With another height that is another place.
+    internal func setRoomBelowText(_ room: CGFloat) {
+        let text = heightWithoutRoom
+        if room != roomBelowText {
+            roomBelowText = room
+            holdingViewportRange { super.setFrameSize(NSSize(width: frame.width, height: text + room)) }
+        }
+    }
+
+    /// AppKit asks for the height of the text. The room below it has to change in the same step. In a second one, the page
+    /// would be too short in between, and that scrolls it.
     public override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
+        // With another width or a new layer, AppKit passes on the height that the view has.
+        let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
+        roomBelowText = roomForLastHeading?(height) ?? roomBelowText
+        holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
             return
@@ -762,6 +828,29 @@ public final class GalleyTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+    }
+
+    public override func scrollPageUp(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageUp(sender)
+    }
+
+    public override func scrollPageDown(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageDown(sender)
+    }
+
+    public override func scrollToBeginningOfDocument(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollToBeginningOfDocument(sender)
+    }
+
+    public override func scrollToEndOfDocument(_ sender: Any?) {
+        onScrollByKey?()
+        guard let onScrollToEnd else {
+            return super.scrollToEndOfDocument(sender)
+        }
+        onScrollToEnd()
     }
 
     public override func moveRight(_ sender: Any?) {

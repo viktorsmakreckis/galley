@@ -48,13 +48,14 @@ private extension Reader {
         screenLines.first { $0.top >= editor.scrollView.contentView.frame.minY - 0.5 }
     }
 
-    /// The last line of the text stands at the bottom of the page, above the room that the page leaves there.
+    /// The last line of the text stands at the bottom of the page, above the margin there, or the page cannot go further
+    /// down because the last heading is at its top.
     var isAtTheEnd: Bool {
         let page = editor.scrollView.contentView
-        guard let last = screenLines.last else {
+        guard let last = screenLines.last, last.end == textView.galleyTextStorage.length else {
             return false
         }
-        return last.end == textView.galleyTextStorage.length && page.frame.maxY - last.top < 80
+        return page.frame.maxY - last.top < 80 || textView.frame.height - page.bounds.maxY < 1
     }
 
     func scroll(to share: CGFloat) {
@@ -233,27 +234,36 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
-    /// Text that gets shorter cannot leave its first line where it was. The page then ends with the text.
+    /// Text that gets shorter cannot leave its first line where it was. The page then ends with the text, or with the room
+    /// that lets the last heading reach the top.
     func testTheEndOfTheTextStaysOnThePage() throws {
         try forEachPlace(of: documents(), shares: [1]) { reader, place in
-            let before = reader.topLine
-            XCTAssertTrue(reader.isAtTheEnd, place)
-            let changes: [(String, () -> Void)] = [
-                ("1440 wide", { reader.setWidth(1_440) }),
-                ("the other view mode", { reader.controller.toggleViewMode(nil) }),
-                ("narrower", { reader.setWidth(1_000) }),
-                ("the first view mode", { reader.controller.toggleViewMode(nil) })
-            ]
-            for (name, change) in changes {
-                change()
-                reader.finishEvent()
-                if !reader.isAtTheEnd {
-                    assertStays(before, in: reader, "\(place), \(name)")
-                }
-            }
-            reader.setWidth(1_280)
-            assertStays(before, in: reader, "\(place), as before")
+            assertTheEndStays(in: reader, "\(place), below the text")
+            reader.scroll(to: 0)
+            reader.textView.scrollToEndOfDocument(nil)
+            reader.finishEvent()
+            assertTheEndStays(in: reader, "\(place), end of the text")
         }
+    }
+
+    private func assertTheEndStays(in reader: Reader, _ place: String) {
+        let before = reader.topLine
+        XCTAssertTrue(reader.isAtTheEnd, place)
+        let changes: [(String, () -> Void)] = [
+            ("1440 wide", { reader.setWidth(1_440) }),
+            ("the other view mode", { reader.controller.toggleViewMode(nil) }),
+            ("narrower", { reader.setWidth(1_000) }),
+            ("the first view mode", { reader.controller.toggleViewMode(nil) })
+        ]
+        for (name, change) in changes {
+            change()
+            reader.finishEvent()
+            if !reader.isAtTheEnd {
+                assertStays(before, in: reader, "\(place), \(name)")
+            }
+        }
+        reader.setWidth(1_280)
+        assertStays(before, in: reader, "\(place), as before")
     }
 
     // MARK: - View mode

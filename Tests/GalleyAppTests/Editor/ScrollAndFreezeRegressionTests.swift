@@ -599,6 +599,30 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(reader.laidOutLineCount, reader.lineCount)
     }
 
+    // MARK: - Changes to every line
+
+    func testReplaceAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-replace-\(UUID().uuidString).md")
+        // One list, and its first and last item stay the same. So the parser marks more lines than the edit covers.
+        let text = "- first\n" + (1...3_000).map { "- word \($0)\n" }.joined() + "- last\n"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .monospaceWriter)
+        defer { reader.close() }
+        let find = reader.editor.find
+        find.open(showingReplace: true)
+        find.bar.query = "word"
+        find.findBarQueryDidChange(find.bar)
+        find.bar.replacementField.stringValue = "text"
+        reader.finishEvent()
+        let counter = LayoutCounter(reader)
+        find.findBarReplaceAll(find.bar)
+        reader.finishEvent()
+        XCTAssertFalse(reader.textView.string.contains("word"))
+        XCTAssertGreaterThan(counter.count, 0)
+        XCTAssertLessThan(counter.count, 1_000, "lines")
+    }
+
     // MARK: - Freezes
 
     /// Sessions 60, 84, 92, 130 and 201 froze v1.1.0. Session 143 froze once the pruning was gone and the document
@@ -631,5 +655,33 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             var session = EditingSession(seed: seed, isLong: isLong)
             session.run(reporting: memory.note)
         }
+    }
+}
+
+/// Counts the lines that TextKit makes a layout for.
+@MainActor
+private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
+    private let delegate: any NSTextLayoutManagerDelegate
+    private(set) var count = 0
+
+    init(_ reader: Reader) {
+        let layoutManager = reader.textView.galleyTextLayoutManager
+        delegate = layoutManager.delegate!
+        super.init()
+        layoutManager.delegate = self
+    }
+
+    nonisolated func textLayoutManager(
+        _ layoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in element: NSTextElement
+    ) -> NSTextLayoutFragment {
+        nonisolated(unsafe) let (layoutManager, location, element) = (layoutManager, location, element)
+        nonisolated(unsafe) var fragment: NSTextLayoutFragment!
+        MainActor.assumeIsolated {
+            count += 1
+            fragment = delegate.textLayoutManager!(layoutManager, textLayoutFragmentFor: location, in: element)
+        }
+        return fragment
     }
 }

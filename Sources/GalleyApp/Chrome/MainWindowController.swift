@@ -969,8 +969,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func jumpToAnchor(_ anchor: String) throws {
         if anchor.isEmpty {
-            editorController.setSelection(NSRange(location: 0, length: 0))
-            editorController.textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            jump(to: 0)
             return
         }
         refreshMetadataImmediately()
@@ -1376,26 +1375,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     public func jumpToSymbol(_ symbol: DocumentSymbol) {
-        let storageLength = editorController.textView.galleyTextStorage.length
-        let targetLocation = min(max(0, symbol.contentUTF16Range.lowerBound.rawValue), storageLength)
-        let targetRange = NSRange(location: targetLocation, length: 0)
+        jump(to: symbol.contentUTF16Range.lowerBound.rawValue)
+    }
 
-        let contentStorage = editorController.textView.galleyContentStorage
-        let layoutManager = editorController.textView.galleyTextLayoutManager
-        let docStart = contentStorage.documentRange.location
-        if let startLoc = contentStorage.location(docStart, offsetBy: targetLocation),
-           let endLoc = contentStorage.location(
-               docStart,
-               offsetBy: min(storageLength, max(targetLocation, symbol.utf16Range.upperBound.rawValue))
-           ),
-           let textRange = NSTextRange(location: startLoc, end: endLoc)
-        {
-            layoutManager.ensureLayout(for: textRange)
-        }
-
-        editorController.setSelection(targetRange)
-        editorController.textView.scrollRangeToVisible(targetRange)
-        editorController.layoutVisibleViewport()
+    private func jump(to character: Int) {
+        let caret = NSRange(location: character, length: 0)
+        editorController.setSelection(caret)
+        editorController.jump(to: caret, placing: .top)
         updateCursorAndActiveSymbol()
         lineNumberGutterView.needsDisplay = true
         focusEditor()
@@ -1687,6 +1673,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         activeSymbolIndex = session.activeSymbolIndex
         scratchDirty = session.scratchDirty
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
         isUpdatingSplitViewProgrammatically = true
         chromeRootView.mountEditor(
@@ -1717,6 +1704,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         cursorCoordinates = session.cursorCoordinates
         activeSymbolIndex = session.activeSymbolIndex
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
         worktreeSidebarView.setActiveFile(relativePath: activeRelativePath)
         syncVisibleOutlineViewsIfNeeded(force: true)
@@ -1891,6 +1879,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onSaveRequested = nil
         editorController.onReloadError = nil
         editorController.textView.onFollowLink = nil
+        editorController.onDidScroll = nil
     }
 
     private func routeSaveRequests(of editor: GalleyEditorController) {
@@ -1901,6 +1890,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func bindActiveEditor(_ editor: GalleyEditorController) {
         editorController = editor
+        editor.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
 
         editor.onSyncStateChange = { [weak self, weak editor] _ in
             guard let self, editor === self.editorController else {
@@ -1927,6 +1917,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         editor.textView.onFollowLink = { [weak self] target in
             self?.followLink(to: target)
+        }
+
+        editor.onDidScroll = { [weak self, weak editor] in
+            guard let self, editor === self.editorController else {
+                return
+            }
+            self.updateCursorAndActiveSymbol()
         }
 
         let center = NotificationCenter.default
@@ -2106,10 +2103,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let bridge = editorController.documentState.engine.bridge
         let caret = editorController.textView.selectedRange().location
         let nextCursor = CursorCoordinates.compute(utf16Offset: caret, bridge: bridge)
-        let nextActiveIndex = OutlinePopoverModel.activeIndex(
-            forLine: nextCursor.line - 1,
-            in: symbols
-        )
+        editorController.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
+        let nextActiveIndex = editorController.markedLine.map {
+            OutlinePopoverModel.activeIndex(forLine: $0.rawValue, in: symbols)
+        } ?? activeSymbolIndex
 
         let cursorChanged = nextCursor != cursorCoordinates
         let activeChanged = nextActiveIndex != activeSymbolIndex
@@ -2155,6 +2152,12 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             )
             chromeRootView.updateFloatingOutlineFrame()
         }
+    }
+
+    /// Another document can have the same row marked, and its outline still has to scroll there.
+    private func forgetMarkedRows() {
+        documentSymbolsView.updateActiveSymbol(index: nil)
+        floatingOutlinePopoverView.updateActiveSymbol(index: nil)
     }
 
     private func syncChromeModels(refreshDirtyWindow: Bool) {
