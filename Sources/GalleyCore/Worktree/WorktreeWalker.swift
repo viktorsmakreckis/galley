@@ -406,7 +406,8 @@ public enum WorktreeWalker {
         case 4:
             return bytes[0] == 0x2E && bytes[1] == 0x67 && bytes[2] == 0x69 && bytes[3] == 0x74
         default:
-            return false
+            // The watcher doesn't report them, so one that is listed here would stay in the list.
+            return bytes.first == 0x2E && AtomicFileWriter.isTemporaryFile(named: String(decoding: bytes, as: UTF8.self))
         }
     }
 

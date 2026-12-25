@@ -254,6 +254,11 @@ final class WorktreeLinkTests: XCTestCase {
         wait(for: [isWalked], timeout: 10)
     }
 
+    func testAFileThatASaveIsWritingIsNotListed() throws {
+        try write("a.md", ".galley-tmp-3F2504E0-4F89-11D3-9A0C-0305E82C3301.tmp", "notes/.galley-tmp-1.tmp", "notes/.galley-tmp.md")
+        XCTAssertEqual(try WorktreeWalker.walk(rootPath: root.path).relativePaths, ["a.md", "notes/.galley-tmp.md"])
+    }
+
     /// A folder like this crashed Galley: each link goes on where the deepest path ends.
     func testAChainOfDeepLinksEndsWhereAPathEnds() throws {
         let depth = (Int(PATH_MAX) - root.path.utf8.count - 60) / 2

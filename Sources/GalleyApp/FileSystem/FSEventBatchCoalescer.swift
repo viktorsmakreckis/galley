@@ -1,4 +1,5 @@
 import Foundation
+import GalleyCore
 import os
 
 public struct CoalescedFSEventBatch: Sendable, Equatable {
@@ -136,7 +137,7 @@ public struct FSEventCoalescerState: Sendable, Equatable {
         } else {
             basename = path[...]
         }
-        return basename.hasPrefix(".galley-tmp-") && basename.hasSuffix(".tmp")
+        return AtomicFileWriter.isTemporaryFile(named: basename)
     }
 }
 

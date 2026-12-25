@@ -53,6 +53,13 @@ public enum AtomicFileWriter: Sendable {
     private static let maxXattrRangeRetries = 8
     /// As many as the kernel follows.
     private static let maxLinks = 32
+    private static let temporaryPrefix = ".galley-tmp-"
+    private static let temporarySuffix = ".tmp"
+
+    /// Whether a save uses `name` for the file it writes before it takes the place of the real one.
+    public static func isTemporaryFile(named name: some StringProtocol) -> Bool {
+        name.hasPrefix(temporaryPrefix) && name.hasSuffix(temporarySuffix)
+    }
 
     /// The file a save to `destinationURL` has to write: the one at the end of every link, also when it
     /// doesn't exist yet. `write` replaces what is at its path, so a link there would become a file.
@@ -159,7 +166,7 @@ public enum AtomicFileWriter: Sendable {
         }
         let resolvedPermissions = (targetExists ? UInt16(existingStat.st_mode) : permissionsOfNewFile) & 0o7777
 
-        let tempName = ".galley-tmp-\(UUID().uuidString).tmp"
+        let tempName = "\(temporaryPrefix)\(UUID().uuidString)\(temporarySuffix)"
         let tempPath = destinationURL
             .deletingLastPathComponent()
             .appendingPathComponent(tempName, isDirectory: false)
