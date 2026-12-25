@@ -109,10 +109,12 @@ public struct RecoveryStore: Sendable {
 
     public let folderURL: URL
     private let process: ProcessIdentity
+    private let disk: DiskCalls
 
-    public init(folderURL: URL, process: ProcessIdentity = .current) {
+    public init(folderURL: URL, process: ProcessIdentity = .current, disk: DiskCalls = DiskCalls()) {
         self.folderURL = folderURL
         self.process = process
+        self.disk = disk
     }
 
     /// Hands over the copies of processes that have ended, the newest first. They belong to this process from here on.
@@ -152,21 +154,32 @@ public struct RecoveryStore: Sendable {
         guard descriptor >= 0 else {
             throw Self.currentError()
         }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var isOpen = true
         do {
-            try file.write(contentsOf: data)
+            try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).write(contentsOf: data)
             // A power cut must not leave the new name on a file whose text never got to the disk.
-            guard fcntl(descriptor, F_BARRIERFSYNC) == 0 || fsync(descriptor) == 0,
-                  rename(temporaryPath, path(of: copy.id)) == 0
-            else {
+            try check(disk.sync(descriptor, F_BARRIERFSYNC))
+            isOpen = false
+            try check(disk.close(descriptor))
+            guard rename(temporaryPath, path(of: copy.id)) == 0 else {
                 throw Self.currentError()
             }
         } catch {
+            if isOpen {
+                close(descriptor)
+            }
             unlink(temporaryPath)
             throw error
         }
-        if isDurable, fcntl(descriptor, F_FULLFSYNC) != 0, fsync(descriptor) != 0 {
-            throw Self.currentError()
+        if isDurable {
+            try check(disk.flush(path(of: copy.id)).code)
+        }
+    }
+
+    /// A disk that can't tell counts as one that failed, because the user's file is written only once the copy is safe.
+    private func check(_ code: Int32) throws {
+        if code != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
     }
 

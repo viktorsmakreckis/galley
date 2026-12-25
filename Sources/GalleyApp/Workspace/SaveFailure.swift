@@ -15,7 +15,7 @@ struct SaveFailure: LocalizedError, Equatable {
         case diskNotAnswering
         /// The file has to be written in place, and the copy that has to come first couldn't be made.
         case textNotKept(String)
-        case leftDamaged
+        case leftDamaged(isDiskFull: Bool, isTextKept: Bool)
         case other(String)
     }
 
@@ -27,8 +27,9 @@ struct SaveFailure: LocalizedError, Equatable {
         self.reason = reason
     }
 
-    init(fileName: String, error: any Error) {
-        self.init(fileName: fileName, reason: Self.reason(for: error))
+    /// `isTextKept` says whether the text is in the Recovery folder too.
+    init(fileName: String, error: any Error, isTextKept: Bool = false) {
+        self.init(fileName: fileName, reason: Self.reason(for: error, isTextKept: isTextKept))
     }
 
     var errorDescription: String? {
@@ -71,15 +72,18 @@ struct SaveFailure: LocalizedError, Equatable {
             return "Galley can only write into the file itself, and an interruption would damage it. "
                 + "So a copy of your text has to be kept first, and that failed: \(explanation) "
                 + "The file is as it was. Save again, or choose Save As to use another name."
-        case .leftDamaged:
-            return "The disk failed during the save, so the file may be damaged now. All of your text is still in Galley, "
-                + "and a copy is kept in case Galley closes. Save again, or choose Save As to use another disk."
+        case .leftDamaged(let isDiskFull, let isTextKept):
+            return (isDiskFull ? "The disk is full" : "The disk failed during the save")
+                + ", so the file may be damaged now. All of your text is still in Galley"
+                + (isTextKept ? ", and a copy is kept in case Galley closes. " : ". ")
+                + (isDiskFull ? "Make some room and save again" : "Save again")
+                + ", or choose Save As to use another disk."
         case .other(let explanation):
             return "\(explanation). Your text is still in Galley."
         }
     }
 
-    private static func reason(for error: any Error) -> Reason {
+    private static func reason(for error: any Error, isTextKept: Bool) -> Reason {
         switch error {
         case let failure as SaveFailure:
             return failure.reason
@@ -101,8 +105,8 @@ struct SaveFailure: LocalizedError, Equatable {
             return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
         case CoordinatedDocumentIOError.atomicWriteError(.readOnly(_, let reason)):
             return .readOnly(reason)
-        case CoordinatedDocumentIOError.atomicWriteError(.leftDamaged):
-            return .leftDamaged
+        case CoordinatedDocumentIOError.atomicWriteError(.leftDamaged(_, let code)):
+            return .leftDamaged(isDiskFull: code == ENOSPC || code == EDQUOT, isTextKept: isTextKept)
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, ENOSPC, _)),
              CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EDQUOT, _)):
             return .diskFull

@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
@@ -9,7 +10,11 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
     /// No process has this number, so the next start finds that it has crashed.
     private let crashed = ProcessIdentity(pid: 999_999, startMicroseconds: 1)
 
-    private func makeDesk(_ files: [String: String], disk: Disk, watches: Bool = false) throws -> (desk: Desk, recovery: URL) {
+    /// `calls` are those for the files of the user, and `callsForCopies` those for the Recovery folder.
+    private func makeDesk(
+        _ files: [String: String], disk: Disk, calls: DiskCalls = DiskCalls(), callsForCopies: DiskCalls = DiskCalls(),
+        watches: Bool = false
+    ) throws -> (desk: Desk, recovery: URL) {
         let recovery = FileManager.default.temporaryDirectory.appendingPathComponent("galley-in-place-\(UUID().uuidString)")
         addTeardownBlock {
             disk.isStuck = false
@@ -19,8 +24,8 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         let desk = try makeDesk(
             files,
             watches: watches,
-            recovery: RecoveryStore(folderURL: recovery, process: crashed),
-            documentIO: CoordinatedDocumentIO(flush: disk.flush)
+            recovery: RecoveryStore(folderURL: recovery, process: crashed, disk: callsForCopies),
+            documentIO: CoordinatedDocumentIO(disk: calls, flush: disk.flush)
         )
         // Only a write in place asks for a copy here.
         desk.controller.workspaceCoordinator.recovery?.delays = (.seconds(60), .seconds(60))
@@ -121,7 +126,7 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         desk.press("s")
         try await waitForSaves(desk)
         try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(reasons(desk), [.leftDamaged])
+        XCTAssertEqual(reasons(desk), [.leftDamaged(isDiskFull: false, isTextKept: true)])
         XCTAssertTrue(desk.controller.isDocumentDirty)
         XCTAssertFalse(desk.editor.conflictBannerState.isVisible, "nobody else changed the file")
         XCTAssertEqual(copies(in: recovery), ["new # A\n"])
@@ -135,6 +140,77 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
         XCTAssertEqual(try desk.contents("other.md"), "new # A\n")
         try await waitUntil { self.copies(in: recovery).isEmpty }
+    }
+
+    /// It takes all of the text, keeps three bytes, and says so only when the file is closed.
+    func testAShareThatIsFullOnlyInTheEnd() async throws {
+        let isFull = OSAllocatedUnfairLock(initialState: true)
+        var share = DiskCalls()
+        share.close = { fd in
+            let isFull = isFull.withLock { $0 } && Darwin.fcntl(fd, F_GETFL) & O_ACCMODE != O_RDONLY
+            if isFull {
+                Darwin.ftruncate(fd, 3)
+            }
+            Darwin.close(fd)
+            return isFull ? ENOSPC : 0
+        }
+        let (desk, recovery) = try makeDesk(notes, disk: Disk(), calls: share, watches: true)
+        try FileManager.default.linkItem(at: desk.url("notes/a.md"), to: desk.url("other.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        desk.type("mine ")
+        desk.press("s")
+        try await waitForSaves(desk)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(reasons(desk), [.leftDamaged(isDiskFull: true, isTextKept: true)])
+        XCTAssertEqual(try desk.contents("other.md"), "min")
+        XCTAssertEqual(desk.text, "mine # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+        XCTAssertEqual(copies(in: recovery), ["mine # A\n"])
+        XCTAssertFalse(desk.editor.conflictBannerState.isVisible)
+
+        desk.errors = []
+        isFull.withLock { $0 = false }
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+        XCTAssertEqual(try desk.contents("other.md"), "mine # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        try await waitUntil { self.copies(in: recovery).isEmpty }
+    }
+
+    func testACopyThatTheDiskRefusesLateStopsTheWrite() async throws {
+        let (desk, _) = try makeDesk(notes, disk: Disk(), callsForCopies: .refusingToClose)
+        try FileManager.default.linkItem(at: desk.url("notes/a.md"), to: desk.url("other.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("new ")
+        desk.press("s")
+        try await waitForSaves(desk)
+        guard case .textNotKept? = reasons(desk)?.first else {
+            return XCTFail("\(desk.errors)")
+        }
+        XCTAssertEqual(try desk.contents("other.md"), "# A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+    }
+
+    /// Its text is in its own file, and no copy stays.
+    func testNoCopyIsPromisedForADocumentWithoutUnsavedText() async throws {
+        let (desk, recovery) = try makeDesk(notes, disk: Disk(), calls: .refusingToClose)
+        try FileManager.default.linkItem(at: desk.url("notes/b.md"), to: desk.url("other.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        for text in ["", "typed "] {
+            desk.errors = []
+            if !text.isEmpty {
+                desk.type(text)
+            }
+            saveCopy(desk, to: "notes/b.md")
+            try await waitForSaves(desk)
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(reasons(desk), [.leftDamaged(isDiskFull: true, isTextKept: !text.isEmpty)])
+            let message = (desk.errors.first as? SaveFailure)?.recoverySuggestion ?? ""
+            XCTAssertEqual(message.contains("a copy is kept"), !copies(in: recovery).isEmpty, message)
+            XCTAssertEqual(copies(in: recovery), text.isEmpty ? [] : ["typed # A\n"])
+        }
     }
 
     func testAfterACrashDuringAWriteInPlaceTheTextIsThere() async throws {
@@ -302,6 +378,18 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         let attributes = try FileManager.default.attributesOfItem(atPath: desk.url("notes/b.md").path)
         XCTAssertEqual(attributes[.creationDate] as? Date, date)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+    }
+}
+
+private extension DiskCalls {
+    static var refusingToClose: DiskCalls {
+        var disk = DiskCalls()
+        disk.close = { fd in
+            let isWritten = Darwin.fcntl(fd, F_GETFL) & O_ACCMODE != O_RDONLY
+            Darwin.close(fd)
+            return isWritten ? ENOSPC : 0
+        }
+        return disk
     }
 }
 

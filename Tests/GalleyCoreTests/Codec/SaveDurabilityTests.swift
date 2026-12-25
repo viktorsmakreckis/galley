@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import GalleyCore
 
@@ -161,27 +162,12 @@ final class SaveDurabilityTests: XCTestCase {
     }
 
     func testAFullDiskAndADiskThatGoesAwayDuringAWriteInPlace() throws {
-        let volume = folder.appendingPathComponent("volume", isDirectory: true)
-        let image = folder.appendingPathComponent("volume.dmg").path
-        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
-        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint", volume.path, image]
-        try XCTSkipUnless(
-            run("/usr/bin/hdiutil", "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "Galley", image)
-                && run("/usr/bin/hdiutil", attach),
-            "no disk image here"
-        )
+        let (volume, attach) = try makeVolume("HFS+", size: "8m")
         defer { run("/usr/bin/hdiutil", "detach", "-quiet", "-force", volume.path) }
         let file = volume.appendingPathComponent("a.md")
         let old = Data(repeating: UInt8(ascii: "o"), count: 100_000)
         try old.write(to: file)
-        let filler = volume.appendingPathComponent("filler")
-        FileManager.default.createFile(atPath: filler.path, contents: nil)
-        let fd = open(filler.path, O_WRONLY)
-        for size in [65_536, 512] {
-            let bytes = [UInt8](repeating: 1, count: size)
-            while Darwin.write(fd, bytes, size) == size {}
-        }
-        close(fd)
+        fill(volume)
 
         XCTAssertThrowsError(
             try AtomicFileWriter.writeInPlace(Data(repeating: UInt8(ascii: "n"), count: 900_000), to: file)
@@ -209,10 +195,142 @@ final class SaveDurabilityTests: XCTestCase {
             try AtomicFileWriter.writeInPlace(Data(short.reversed().dropLast(9)), to: file, replacing: known) { _ in
                 XCTAssertTrue(self.run("/usr/bin/hdiutil", "detach", "-quiet", "-force", volume.path))
             }
-        ) { XCTAssertEqual($0 as? AtomicFileWriterError, .leftDamaged(path: file.path), "nobody knows what is there") }
+        ) { XCTAssertEqual($0 as? AtomicFileWriterError, .leftDamaged(path: file.path, code: EIO), "nobody knows what is there") }
+    }
+
+    /// Two files share their blocks, so even a text of the same length needs room. APFS says so only when it is asked.
+    func testAFullDiskThatSaysSoLate() throws {
+        let (volume, _) = try makeVolume("APFS", size: "24m")
+        defer { run("/usr/bin/hdiutil", "detach", "-quiet", "-force", volume.path) }
+        let file = volume.appendingPathComponent("a.md")
+        let old = Data(repeating: UInt8(ascii: "o"), count: 3_000_000)
+        try old.write(to: file)
+        try AtomicFileWriter.flush(file)
+        XCTAssertEqual(clonefile(file.path, volume.appendingPathComponent("b.md").path, 0), 0)
+        fill(volume)
+        XCTAssertThrowsError(
+            try AtomicFileWriter.writeInPlace(Data(repeating: UInt8(ascii: "n"), count: old.count), to: file)
+        ) { XCTAssertEqual($0 as? AtomicFileWriterError, .leftDamaged(path: file.path, code: ENOSPC)) }
+        XCTAssertEqual(try Data(contentsOf: file), old)
+    }
+
+    // MARK: - Disks that take the text and refuse it later
+
+    func testAWriteInPlaceThatIsRefusedLateIsNotSaved() throws {
+        let fsyncFailed = { (path: String, code: Int32) in
+            AtomicFileWriterError.posixError(operation: "fsync", code: code, path: path)
+        }
+        let damaged = { (path: String, code: Int32) in AtomicFileWriterError.leftDamaged(path: path, code: code) }
+        let cases: [(name: String, new: String, disk: DiskCalls, code: Int32, error: ((String, Int32) -> AtomicFileWriterError)?)] = [
+            ("said once, before the length changes", "new", .refusing(fsync: ENOSPC, once: true) { $0 == 8 }, ENOSPC, fsyncFailed),
+            ("said once, after the length changed", "new", .refusing(fsync: ENOSPC, once: true) { $0 == 3 }, ENOSPC, fsyncFailed),
+            ("no room for a longer text", "longer than before", .refusing(fsync: ENOSPC), ENOSPC, fsyncFailed),
+            ("a server that is gone", "new", .refusing(fsync: ESTALE, once: true), ESTALE, fsyncFailed),
+            ("the old text is refused too", "new text", .refusing(fsync: EDQUOT), EDQUOT, damaged),
+            ("said by close only", "new", .refusing(close: ENOSPC), ENOSPC, damaged),
+            ("close refuses the old text", "new", .refusing(fsync: EIO, close: EIO, once: true), EIO, damaged),
+            ("the cache shows the new text already", "old text", .refusing(fsync: ENOSPC), ENOSPC, damaged),
+            ("a disk that can't tell", "new", .refusing(fsync: ENOTSUP), 0, nil)
+        ]
+        for (name, new, disk, code, error) in cases {
+            let file = try makeFile("\(name).md", "old text")
+            guard let error else {
+                _ = try AtomicFileWriter.writeInPlace(Data(new.utf8), to: file, disk: disk)
+                XCTAssertEqual(try text(file), new, name)
+                continue
+            }
+            XCTAssertThrowsError(try AtomicFileWriter.writeInPlace(Data(new.utf8), to: file, disk: disk), name) {
+                XCTAssertEqual($0 as? AtomicFileWriterError, error(file.path, code), name)
+            }
+            if name != "said by close only" {
+                XCTAssertEqual(try text(file), "old text", name)
+            }
+        }
+    }
+
+    func testANewFileThatIsRefusedLateReplacesNothing() throws {
+        let file = try makeFile("a.md", "old")
+        let refusals: [(disk: DiskCalls, operation: String, code: Int32)] = [
+            (.refusing(fcntl: ENOSPC), "fsync", ENOSPC),
+            (.refusing(fcntl: ENOTTY, fsync: EDQUOT), "fsync", EDQUOT),
+            (.refusing(close: ENOSPC), "close", ENOSPC)
+        ]
+        for (disk, operation, code) in refusals {
+            XCTAssertThrowsError(try AtomicFileWriter.write(Data("new".utf8), to: file, disk: disk), operation) {
+                guard case AtomicFileWriterError.posixError(operation, code, _) = $0 else {
+                    return XCTFail("\($0)")
+                }
+            }
+            XCTAssertEqual(try text(file), "old")
+        }
+        _ = try AtomicFileWriter.write(Data("new".utf8), to: file, disk: .refusing(fcntl: ENOTTY, fsync: ENOTSUP))
+        XCTAssertEqual(try text(file), "new", "a disk that can't tell")
+        XCTAssertEqual(try names(), ["a.md"])
+    }
+
+    func testAFlushSaysWhatTheDiskSays() throws {
+        let file = try makeFile("a.md", "text")
+        let answers: [(disk: DiskCalls, operation: String, code: Int32, isRefusal: Bool)] = [
+            // Whoever asks again with `fsync` hears that all is well.
+            (.refusing(fcntl: EIO), "fsync", EIO, true),
+            (.refusing(fcntl: ENOTTY, fsync: ENOSPC), "fsync", ENOSPC, true),
+            (.refusing(fcntl: ENOTTY, fsync: ENOTSUP, close: ENOSPC), "close", ENOSPC, true),
+            (.refusing(fcntl: ENOTTY, fsync: ENOTSUP), "fsync", ENOTSUP, false)
+        ]
+        for (disk, operation, code, isRefusal) in answers {
+            XCTAssertThrowsError(try AtomicFileWriter.flush(file, disk: disk)) {
+                let error = $0 as? AtomicFileWriterError
+                XCTAssertEqual(error, .posixError(operation: operation, code: code, path: file.path))
+                XCTAssertEqual(error?.isRefusal, isRefusal, operation)
+            }
+        }
+        for code in [ENOTTY, EPERM] {
+            XCTAssertNoThrow(try AtomicFileWriter.flush(file, disk: .refusing(fcntl: code)), "`fsync` did it")
+        }
+    }
+
+    func testAFileOfAnotherOwnerIsWrittenInPlace() throws {
+        let file = try makeFile("a.md", "old")
+        var disk = DiskCalls()
+        disk.fstat = { fd, info in
+            let code = Darwin.fstat(fd, info)
+            info.pointee.st_uid += 1
+            return code
+        }
+        XCTAssertThrowsError(try AtomicFileWriter.write(Data("new".utf8), to: file, disk: disk)) {
+            XCTAssertEqual($0 as? AtomicFileWriterError, .needsWriteInPlace(path: file.path))
+        }
+        XCTAssertEqual(try text(file), "old")
+        XCTAssertEqual(try names(), ["a.md"])
     }
 
     // MARK: - Helpers
+
+    private func makeVolume(_ format: String, size: String) throws -> (volume: URL, attach: [String]) {
+        let volume = folder.appendingPathComponent("volume", isDirectory: true)
+        let image = folder.appendingPathComponent("volume.dmg").path
+        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
+        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint", volume.path, image]
+        try XCTSkipUnless(
+            run("/usr/bin/hdiutil", "create", "-quiet", "-size", size, "-fs", format, "-volname", "Galley", image)
+                && run("/usr/bin/hdiutil", attach),
+            "no disk image here"
+        )
+        return (volume, attach)
+    }
+
+    private func fill(_ volume: URL) {
+        let fd = open(volume.appendingPathComponent("filler").path, O_WRONLY | O_CREAT, 0o600)
+        defer { close(fd) }
+        // What is written first can take more room once it is on the disk.
+        for _ in 0..<2 {
+            for size in [1 << 20, 65_536, 512] {
+                let bytes = [UInt8](repeating: 1, count: size)
+                while Darwin.write(fd, bytes, size) == size {}
+            }
+            fsync(fd)
+        }
+    }
 
     private func makeFile(_ name: String, _ text: String) throws -> URL {
         let file = folder.appendingPathComponent(name)
@@ -276,5 +394,36 @@ final class SaveDurabilityTests: XCTestCase {
         }
         process.waitUntilExit()
         return process.terminationStatus == 0
+    }
+}
+
+extension DiskCalls {
+    /// Does what it is asked, and answers with these errors all the same. With `once`, only the first `fsync` does,
+    /// as on NFS, and with `size`, only while the file has a size that fits.
+    static func refusing(
+        fcntl: Int32 = 0, fsync: Int32 = 0, close: Int32 = 0, once: Bool = false,
+        size: @escaping @Sendable (off_t) -> Bool = { _ in true }
+    ) -> DiskCalls {
+        let hasRefused = OSAllocatedUnfairLock(initialState: false)
+        var disk = DiskCalls()
+        disk.fcntl = { fd, command in
+            _ = Darwin.fcntl(fd, command)
+            return fcntl
+        }
+        disk.fsync = { fd in
+            var info = stat()
+            Darwin.fstat(fd, &info)
+            Darwin.fsync(fd)
+            guard size(info.st_size), !once || !hasRefused.withLock({ $0 }) else {
+                return 0
+            }
+            hasRefused.withLock { $0 = true }
+            return fsync
+        }
+        disk.close = { fd in
+            Darwin.close(fd)
+            return close
+        }
+        return disk
     }
 }

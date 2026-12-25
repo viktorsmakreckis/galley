@@ -577,7 +577,9 @@ final class FileLifecycleCoordinator {
             }
             return true
         } catch {
-            let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error)
+            // Text that is in the document's own file needs no copy, and the one made for this save goes away.
+            let isTextKept = workspaceCoordinator.workspace(holding: document)?.isDirty == true
+            let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error, isTextKept: isTextKept)
             if failure != document.lastSaveFailure {
                 report(failure, about: document)
             }

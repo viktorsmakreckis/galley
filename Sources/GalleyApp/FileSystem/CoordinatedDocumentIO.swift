@@ -88,15 +88,18 @@ public final class CoordinatedDocumentIO: Sendable {
     typealias KeepText = @MainActor @Sendable () async throws -> Void
 
     private let queueLabel: String
+    private let disk: DiskCalls
     private let flush: @Sendable (URL) throws -> Void
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
 
     public init(
         queueLabel: String = "com.galley.filesystem.io",
-        flush: @escaping @Sendable (URL) throws -> Void = AtomicFileWriter.flush
+        disk: DiskCalls = DiskCalls(),
+        flush: (@Sendable (URL) throws -> Void)? = nil
     ) {
         self.queueLabel = queueLabel
-        self.flush = flush
+        self.disk = disk
+        self.flush = flush ?? { try AtomicFileWriter.flush($0, disk: disk) }
     }
 
     public var mainThreadIOBlockCount: Int {
@@ -154,9 +157,11 @@ public final class CoordinatedDocumentIO: Sendable {
             let saved = try await save(inPlace: true)
             do {
                 try await flushFile(at: url)
-            } catch AtomicFileWriterError.posixError(_, let code, _) where AtomicFileWriter.writeErrors.contains(code) {
-                throw CoordinatedDocumentIOError.atomicWriteError(.leftDamaged(path: path))
-            } catch {}
+            } catch let error as AtomicFileWriterError {
+                if case .posixError(_, let code, _) = error, error.isRefusal {
+                    throw CoordinatedDocumentIOError.atomicWriteError(.leftDamaged(path: path, code: code))
+                }
+            }
             return saved
         }
     }
@@ -545,7 +550,7 @@ public final class CoordinatedDocumentIO: Sendable {
             do {
                 let result = inPlace
                     ? try AtomicFileWriter.writeInPlace(
-                        encoded, to: coordinatedURL, replacing: replaceable, beforeWriting: expectOwnChange
+                        encoded, to: coordinatedURL, replacing: replaceable, disk: disk, beforeWriting: expectOwnChange
                     )
                     : try AtomicFileWriter.write(
                         encoded,
@@ -553,6 +558,7 @@ public final class CoordinatedDocumentIO: Sendable {
                         // Someone who saves a read-only file under a new name wants to go on writing there.
                         permissionsOfNewFile: metadata.posixPermissions.map { $0 | 0o600 } ?? 0o644,
                         replacing: replaceable,
+                        disk: disk,
                         beforeRename: expectOwnChange
                     )
 

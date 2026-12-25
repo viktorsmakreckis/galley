@@ -33,7 +33,16 @@ public enum AtomicFileWriterError: Error, Sendable, Equatable {
     /// allowed. Bring the text to safety and call `writeInPlace`.
     case needsWriteInPlace(path: String)
     /// A write in place stopped halfway, and the file holds neither the old text nor the new one for sure.
-    case leftDamaged(path: String)
+    case leftDamaged(path: String, code: Int32)
+
+    /// Whether `flush` found out that the disk doesn't have the text. A file that can't be opened again says nothing
+    /// about that, because it can have been moved, unless the disk is gone.
+    public var isRefusal: Bool {
+        guard case .posixError(let operation, let code, _) = self else {
+            return false
+        }
+        return operation == "open" ? code == EIO || code == ENXIO : DiskCalls.isRefusal(code)
+    }
 }
 
 public enum AtomicFileWriter: Sendable {
@@ -104,6 +113,7 @@ public enum AtomicFileWriter: Sendable {
         to destinationURL: URL,
         permissionsOfNewFile: UInt16 = 0o644,
         replacing replaceable: ReplaceableFile? = nil,
+        disk: DiskCalls = DiskCalls(),
         beforeRename: ((FileIdentity) -> Void)? = nil
     ) throws -> AtomicWriteResult {
         guard destinationURL.isFileURL, !destinationURL.hasDirectoryPath else {
@@ -187,8 +197,9 @@ public enum AtomicFileWriter: Sendable {
         let digest = FileIdentity.sha256(of: data)
 
         var tempStat = stat()
-        if Darwin.fstat(fd, &tempStat) != 0 {
-            throw AtomicFileWriterError.posixError(operation: "fstat", code: errno, path: tempPath)
+        let statCode = disk.fstat(fd, &tempStat)
+        guard statCode == 0 else {
+            throw AtomicFileWriterError.posixError(operation: "fstat", code: statCode, path: tempPath)
         }
         // Nobody but the administrator can give a file away.
         if isRegularFile, existingStat.st_uid != tempStat.st_uid
@@ -201,23 +212,25 @@ public enum AtomicFileWriter: Sendable {
             try copyExtendedAttributes(from: targetPath, to: fd, tempPath: tempPath)
             setCreationDate(existingStat.st_birthtimespec, of: fd)
         }
-        // Last, because they can forbid the steps before.
-        if Darwin.fchmod(fd, mode_t(resolvedPermissions)) != 0 {
-            throw AtomicFileWriterError.posixError(operation: "fchmod", code: errno, path: tempPath)
-        }
+        // Last, because rules and mode can forbid the steps above. The rules go first, because the mode alone can let
+        // somebody in whom they keep out.
         if targetExists, let rules = AccessRules(at: targetPath), !rules.set(at: tempPath) {
             throw AtomicFileWriterError.needsWriteInPlace(path: targetPath)
         }
+        if Darwin.fchmod(fd, mode_t(resolvedPermissions)) != 0 {
+            throw AtomicFileWriterError.posixError(operation: "fchmod", code: errno, path: tempPath)
+        }
 
-        // A power cut must not leave the name on a file whose text never got to the disk. Some shares tell only here
-        // that they had no room for it.
-        if Darwin.fcntl(fd, F_BARRIERFSYNC) != 0, Darwin.fsync(fd) != 0, writeErrors.contains(errno) {
-            throw AtomicFileWriterError.posixError(operation: "fsync", code: errno, path: tempPath)
+        // A power cut must not leave the name on a file whose text never got to the disk.
+        let syncCode = disk.sync(fd, F_BARRIERFSYNC)
+        guard !DiskCalls.isRefusal(syncCode) else {
+            throw AtomicFileWriterError.posixError(operation: "fsync", code: syncCode, path: tempPath)
         }
 
         fdOpen = false
-        if Darwin.close(fd) != 0 {
-            throw AtomicFileWriterError.posixError(operation: "close", code: errno, path: tempPath)
+        let closeCode = disk.close(fd)
+        guard closeCode == 0 else {
+            throw AtomicFileWriterError.posixError(operation: "close", code: closeCode, path: tempPath)
         }
 
         try replaceable?.check(path: targetPath)
@@ -252,11 +265,17 @@ public enum AtomicFileWriter: Sendable {
         _ data: Data,
         to fileURL: URL,
         replacing replaceable: ReplaceableFile? = nil,
+        disk: DiskCalls = DiskCalls(),
         beforeWriting: ((FileIdentity) -> Void)? = nil
     ) throws -> AtomicWriteResult {
         let path = fileURL.path(percentEncoded: false)
         let fd = try openForWriting(path, O_RDWR)
-        defer { _ = Darwin.close(fd) }
+        var fdOpen = true
+        defer {
+            if fdOpen {
+                _ = Darwin.close(fd)
+            }
+        }
         // From here on, everything is about the open file, even if another one gets its name.
         let old = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()
         var info = stat()
@@ -270,9 +289,9 @@ public enum AtomicFileWriter: Sendable {
 
         let identity = FileIdentity(inode: UInt64(info.st_ino), sha256: FileIdentity.sha256(of: data))
         beforeWriting?(identity)
-        if data != old {
-            try replaceContents(of: fd, old: old, with: data, path: path)
-        }
+        // Also when nothing seems to change. After a write that a share refused, its cache can still show the new text.
+        fdOpen = false
+        try replaceContents(of: fd, old: old, with: data, path: path, disk: disk)
 
         var current = stat()
         guard Darwin.lstat(path, &current) == 0 else {
@@ -288,43 +307,73 @@ public enum AtomicFileWriter: Sendable {
         )
     }
 
-    private static func replaceContents(of fd: Int32, old: Data, with new: Data, path: String) throws {
-        var isOldTextTouched = false
-        do {
-            // Only the part that makes the file longer needs room. It goes first, while the old text is still whole.
-            try writeAllBytes(new.dropFirst(old.count), to: fd, at: old.count, path: path)
-            isOldTextTouched = true
-            try writeAllBytes(new.prefix(old.count), to: fd, path: path)
-            guard Darwin.ftruncate(fd, off_t(new.count)) == 0 else {
+    /// Closes `fd` as well, because that can be the only call that fails.
+    private static func replaceContents(
+        of fd: Int32, old: Data, with new: Data, path: String, disk: DiskCalls
+    ) throws {
+        func sync() throws {
+            let code = disk.fsync(fd)
+            if DiskCalls.isRefusal(code) {
+                throw AtomicFileWriterError.posixError(operation: "fsync", code: code, path: path)
+            }
+        }
+        func setLength(_ length: Int) throws {
+            guard Darwin.ftruncate(fd, off_t(length)) == 0 else {
                 throw AtomicFileWriterError.posixError(operation: "ftruncate", code: errno, path: path)
             }
+        }
+        func put(_ text: Data) throws {
+            try writeAllBytes(text.prefix(old.count), to: fd, path: path)
+            // NFS forgets that a write failed when the length changes.
+            try sync()
+            try setLength(text.count)
+            try sync()
+        }
+        func leftDamaged(_ error: any Error) -> AtomicFileWriterError {
+            guard case AtomicFileWriterError.posixError(_, let code, _) = error else {
+                return .leftDamaged(path: path, code: EIO)
+            }
+            return .leftDamaged(path: path, code: code)
+        }
+
+        // Most disks need room only for the part that makes the file longer. It goes first, while the old text is
+        // still whole.
+        if new.count > old.count {
+            do {
+                try writeAllBytes(new.dropFirst(old.count), to: fd, at: old.count, path: path)
+                try sync()
+            } catch {
+                defer { _ = disk.close(fd) }
+                guard (try? setLength(old.count)) != nil else {
+                    throw leftDamaged(error)
+                }
+                throw error
+            }
+        }
+        do {
+            try put(new)
         } catch {
-            guard !isOldTextTouched || (try? writeAllBytes(old, to: fd, path: path)) != nil,
-                  Darwin.ftruncate(fd, off_t(old.count)) == 0
-            else {
-                throw AtomicFileWriterError.leftDamaged(path: path)
+            let isOldTextBack = (try? put(old)) != nil
+            guard disk.close(fd) == 0, isOldTextBack else {
+                throw leftDamaged(error)
             }
             throw error
+        }
+        let code = disk.close(fd)
+        guard code == 0 else {
+            throw AtomicFileWriterError.leftDamaged(path: path, code: code)
         }
     }
 
     /// Waits until the disk has the file for good. Until then a power cut can bring the old text back. A slow disk
     /// takes seconds for this, and many USB disks and network shares can't do it.
-    public static func flush(_ fileURL: URL) throws {
+    public static func flush(_ fileURL: URL, disk: DiskCalls = DiskCalls()) throws {
         let path = fileURL.path(percentEncoded: false)
-        let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else {
-            throw AtomicFileWriterError.posixError(operation: "open", code: errno, path: path)
-        }
-        defer { _ = Darwin.close(fd) }
-        if Darwin.fcntl(fd, F_FULLFSYNC) != 0, Darwin.fsync(fd) != 0 {
-            throw AtomicFileWriterError.posixError(operation: "fsync", code: errno, path: path)
+        let (operation, code) = disk.flush(path)
+        guard code == 0 else {
+            throw AtomicFileWriterError.posixError(operation: operation, code: code, path: path)
         }
     }
-
-    /// What `fsync` says when the text didn't get to the disk. Anything else means that the disk doesn't know how to
-    /// tell, which is no reason for a save to fail.
-    public static let writeErrors: Set<Int32> = [EIO, ENXIO, ENOSPC, EDQUOT]
 
     private static func openForWriting(_ path: String, _ access: Int32) throws -> Int32 {
         let fd = Darwin.open(path, access | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

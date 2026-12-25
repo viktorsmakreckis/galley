@@ -163,6 +163,31 @@ final class RecoveryStoreTests: XCTestCase {
         XCTAssertEqual(self.store(of: ended()).takeOver(), [copy])
     }
 
+    /// The user's file is written over once the copy is safe, so nothing that a disk refuses may count as a copy.
+    func testACopyThatTheDiskRefusesLateIsNoCopy() throws {
+        let copy = makeCopy("first")
+        try store().write(copy)
+        let refusals: [DiskCalls] = [
+            .refusing(fcntl: ENOSPC),
+            .refusing(fcntl: ENOTTY, fsync: EIO),
+            .refusing(fcntl: ENOTTY, fsync: ENOTSUP),
+            .refusing(close: ENOSPC)
+        ]
+        for (index, disk) in refusals.enumerated() {
+            for isDurable in [false, true] {
+                let store = RecoveryStore(folderURL: folder, disk: disk)
+                XCTAssertThrowsError(try store.write(makeCopy("second", id: copy.id), isDurable: isDurable), "\(index)")
+            }
+            XCTAssertEqual(try names(), ["\(copy.id).\(ProcessIdentity.current.text).json"], "\(index)")
+        }
+        var refusingTheName = DiskCalls()
+        refusingTheName.fcntl = { _, command in command == F_FULLFSYNC ? EIO : 0 }
+        let last = RecoveryStore(folderURL: folder, disk: refusingTheName)
+        XCTAssertThrowsError(try last.write(makeCopy("another"), isDurable: true))
+        try store().leaveForNextStart(copy.id)
+        XCTAssertTrue(store(of: ended()).takeOver().contains(copy), "the version before is still there")
+    }
+
     func testACopyInAFolderThatCannotBeWrittenStillShowsUp() throws {
         let copy = makeCopy("typed")
         try store(of: ended()).write(copy)
