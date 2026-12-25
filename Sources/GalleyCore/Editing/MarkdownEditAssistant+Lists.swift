@@ -255,6 +255,8 @@ struct ListWalk {
         case insertAbove
         /// The last item on the first line goes away.
         case remove
+        /// All items on the first line go away, and their list with them. Numbers stay.
+        case end
     }
 
     /// An item, or the space outside all items, that lines can be inside.
@@ -561,6 +563,9 @@ struct ListWalk {
                 )
             }
             placed.contentColumn = item.contentColumn(indent: indent, digits: digits)
+            if direction == nil, oldParent == outermostChanged, placed.column < item.column {
+                keepText(of: item, in: &placed)
+            }
         }
 
         if start == firstItem.line.start {
@@ -574,6 +579,22 @@ struct ListWalk {
         let isUnchanged = placed.parent == oldParent && placed.column == item.column
             && placed.number == item.number && placed.contentColumn == item.contentColumn
         return !(isPastSelection && isUnchanged && oldParent == outermostChanged)
+    }
+
+    /// When Return takes an item away and the next one has to go left to stay out of the one above, more space behind
+    /// its marker keeps its other lines where they are.
+    private mutating func keepText(of item: MarkdownListItem, in placed: inout Container) {
+        let padding = item.line.units[item.markerRange.upperBound..<item.contentStart]
+        let missing = item.contentColumn - placed.contentColumn
+        guard missing > 0, padding.count + missing <= Self.codeIndent, padding.allSatisfy({ $0 == .space }),
+              let text = item.line.units[item.contentStart...].first, !text.isBlank,
+              assistant.extent(of: item).lastLine.start > item.line.start
+        else {
+            return
+        }
+        let start = item.line.start + item.contentStart
+        splices.append(.insert([UInt16](repeating: .space, count: missing), at: start, pushesSelection: false))
+        placed.contentColumn = item.contentColumn
     }
 
     private mutating func append(_ placed: Container, to oldParent: Int) {
@@ -613,6 +634,11 @@ struct ListWalk {
             let isOnlyItemOnLine = open.count == outermost
             containers[parent].lastItem = isOnlyItemOnLine ? siblingBefore.lastItem : nil
             containers[parent].lastItemIsOpen = isOnlyItemOnLine && siblingBefore.lastItemIsOpen
+            outermostChanged = parent
+        case .end:
+            let parent = containers[open[outermost - 1]].parent
+            containers[parent].lastItem = siblingBefore.lastItem
+            containers[parent].lastItemIsOpen = siblingBefore.lastItemIsOpen
             outermostChanged = parent
         }
     }
@@ -702,6 +728,9 @@ struct ListWalk {
 
     private func renumber(_ placed: inout Container, _ item: MarkdownListItem, from oldParent: Int, isMoved: Bool) {
         placed.number = item.number
+        if case .end = change {
+            return
+        }
         // Right below text, only a list that starts with 1 is one.
         let isBelowText = !previousLineIsBlank && !containers[placed.parent].lastItemIsOpen
         guard let number = item.number, !isBelowText || number != 1 else {

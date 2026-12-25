@@ -75,6 +75,26 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("Buy\n- milk\n- ¦", "Buy\n- milk\n\n¦")
     }
 
+    /// `b` has two spaces, which is enough to be inside of `- a` but not of the item in between.
+    func testEndingAListKeepsTheItemBelowOutOfTheOneAbove() {
+        assertEnter("- a\n1. ¦\n  1. b", "- a\n\n¦\n 1. b")
+        assertEnter("- a\n1. [ ] ¦\n  1. b\n     - c\n  2. d", "- a\n\n¦\n 1.  b\n     - c\n  2. d")
+        assertEnter("- a\n1. ¦\n  1.    b\n        - c", "- a\n\n¦\n 1.    b\n       - c")
+        assertEnter("- a\n1. ¦\n  1.    b\n        - c\n          d", "- a\n\n¦\n 1.    b\n       - c\n         d")
+        assertEnter("> - a\n> 1. ¦\n>   1. b", "> - a\n>\n> ¦\n>  1. b")
+        assertEnter("- a\n\n1. ¦\n  1. b", "- a\n\n¦\n 1. b")
+        assertEnter("9. a\n10. ¦\n   11. b", "9. a\n\n¦\n  11. b")
+        // Nothing holds the item below, so it stays where it is.
+        assertEnter("1. ¦\n  1. b", "¦\n  1. b")
+        assertEnter("1. a\n2. ¦\n3. b", "1. a\n\n¦\n3. b")
+    }
+
+    /// The same for an item that goes away inside another one.
+    func testRemovingAnItemKeepsTheItemBelowOutOfTheOneAbove() {
+        assertEnter("- a\n  - b\n   - ¦\n    - c", "- a\n  - b¦\n   - c")
+        assertEnter("1. a\n   - b\n   1. ¦\n     1. c", "1. a\n   - b¦\n    1. c")
+    }
+
     func testEmptyItemOnlyLosesItsMarkerWhenNoListIsRightAbove() {
         assertEnter("- ¦", "¦")
         assertEnter("- ¦\n- two", "¦\n- two")

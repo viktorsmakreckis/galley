@@ -773,12 +773,16 @@ private struct Outline {
         lines[line].number.count
     }
 
-    /// Lines of `after` that changed without a longer or shorter number as the reason. Lines in `moved` may move.
-    func lineProblems(in after: Outline, contentOf moved: String? = nil) -> [String] {
-        guard lines.map(\.text) == after.lines.map(\.text) else {
+    /// Lines of `after` that changed without a longer or shorter number as the reason. Lines in `moved` may move, and
+    /// items next to `removed` may go left.
+    func lineProblems(in after: Outline, contentOf moved: String? = nil, nextTo removed: String? = nil) -> [String] {
+        let sameText = lines.count == after.lines.count && zip(lines, after.lines).allSatisfy { old, new in
+            old.text == new.text || removed != nil && new.isMovedMarker(of: old)
+        }
+        guard sameText else {
             return ["the text of a line changed"]
         }
-        var result = ShiftedOutline(before: self, selected: [])
+        var result = ShiftedOutline(before: self, selected: removed.map { [$0] } ?? [])
         if let moved {
             result.takenOver.formUnion(pieces.indices.filter { pieces[$0].path.contains(moved) && pieces[$0].item != moved })
         }
@@ -1080,7 +1084,7 @@ private struct ReturnedOutline {
         // Code has a place right below a list only while the last item there has a wide marker.
         let expected = placesWithoutItem.filter { !$0.value.isCode || $0.value.path != parent }
         return problems + left.endingProblems + after.differences(from: expected)
-            + before.lineProblems(in: after.replacingLines(item.line..<line + 1, withLine: item.line, of: before))
+            + before.lineProblems(in: after.replacingLines(item.line..<line + 1, withLine: item.line, of: before), nextTo: item.name)
     }
 
     private func problemsWithItemRemoved(at line: Int, added: Int, after end: MarkedText) throws -> [String] {
@@ -1091,7 +1095,7 @@ private struct ReturnedOutline {
         let after = try left.outline()
         let caretProblems = left.selection(from: line, to: line).selection == end.selection ? [] : ["the caret is not at the end of the line"]
         return caretProblems + left.endingProblems + after.differences(from: placesWithoutItem)
-            + before.lineProblems(in: after.replacingLines(item.line..<item.line, withLine: item.line, of: before))
+            + before.lineProblems(in: after.replacingLines(item.line..<item.line, withLine: item.line, of: before), nextTo: item.name)
             + before.numberProblems(in: after)
     }
 
@@ -1131,6 +1135,12 @@ private struct ListLine {
 
     var isBlank: Bool {
         text.isEmpty
+    }
+
+    /// Whether only the marker went left, and the text behind it is where it was.
+    func isMovedMarker(of old: ListLine) -> Bool {
+        let added = String(repeating: " ", count: max(0, old.width - width))
+        return number == old.number && String(text) == old.text.prefix(1) + added + old.text.dropFirst()
     }
 
     var isFence: Bool {
