@@ -125,9 +125,6 @@ public final class WorkspaceSession {
     /// Whether `tryAgain` waits for the disk.
     fileprivate(set) var isBeingRead = false
 
-    /// Files the user agreed to save to. Galley asks once when a link leads to one outside the folder.
-    var agreedSavePlaces: Set<CanonicalFilePath> = []
-
     internal let watcherBox = WorkspaceWatcherBox()
     /// For an open file that a link takes out of the folder `watcherBox` watches.
     internal let linkedFileWatcherBox = WorkspaceWatcherBox()

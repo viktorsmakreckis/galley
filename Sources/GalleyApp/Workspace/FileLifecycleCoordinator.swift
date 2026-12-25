@@ -36,6 +36,10 @@ final class FileLifecycleCoordinator {
     /// The process ends although a save hasn't, so nothing may wait for the disk any more.
     private(set) var isQuittingAnyway = false
 
+    /// Where the user agreed that a link leads out of an open folder, by the path of that link. Another link to the same
+    /// file can come from somebody else.
+    private var agreedPlaces: [String: CanonicalFilePath] = [:]
+
     /// Tells the user that a command was ignored because a question has to be answered first.
     var signalIgnoredCommand: () -> Void = { NSSound.beep() }
 
@@ -436,10 +440,11 @@ final class FileLifecycleCoordinator {
             finish(true)
             return
         }
-        guard !session.agreedSavePlaces.contains(place),
+        let link = chosenURL ?? session.activeFileURL ?? place.url
+        let linkPath = link.standardizedFileURL.path(percentEncoded: false)
+        guard agreedPlaces[linkPath] != place,
               controller.workspaceCoordinator.linkLeadsOut(to: place, chosenURL: chosenURL, in: session)
         else {
-            session.agreedSavePlaces.insert(place)
             finish(true)
             return
         }
@@ -449,10 +454,7 @@ final class FileLifecycleCoordinator {
             finish(false)
             return
         }
-        let question = LinkQuestion(
-            fileName: (chosenURL ?? session.activeFileURL ?? place.url).lastPathComponent,
-            realPath: place.path
-        )
+        let question = LinkQuestion(fileName: link.lastPathComponent, realPath: place.path)
         let wasAsking = isAsking
         isAsking = true
         document.unfinishedSaves += 1
@@ -460,7 +462,7 @@ final class FileLifecycleCoordinator {
             document.unfinishedSaves -= 1
             self.isAsking = wasAsking
             if isMeant {
-                session.agreedSavePlaces.insert(place)
+                self.agreedPlaces[linkPath] = place
             }
             finish(isMeant)
         }
