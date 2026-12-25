@@ -32,8 +32,10 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         return (desk, recovery)
     }
 
+    /// A `.tmp` holds the whole text already, but the next start throws it away.
     private func copies(in folder: URL) -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).compactMap { name in
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasSuffix(".json") }.compactMap { name in
             FileManager.default.contents(atPath: folder.appendingPathComponent(name).path)
                 .flatMap { try? JSONDecoder().decode(RecoveryCopy.self, from: $0).text }
         }
