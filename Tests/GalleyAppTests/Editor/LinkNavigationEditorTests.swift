@@ -94,7 +94,10 @@ final class LinkNavigationEditorTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<500 where !condition() {
+        for _ in 0..<500 {
+            if condition() {
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition())
