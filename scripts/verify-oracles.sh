@@ -14,10 +14,10 @@ usage() {
     cat <<'EOF'
 Usage: scripts/verify-oracles.sh [options]
 
-Build Release Galley.app, execute the six v1.0 and six v1.1 acceptance oracles
-and those of v1.2 that hold by now, run TSan and ASan gates, capture final review
-screenshots in Light and Dark, and emit an auditable JSON report at
-.build/oracle-report.json.
+Build Release Galley.app, execute the six v1.0, six v1.1 and eight v1.2 acceptance
+oracles, run TSan and ASan gates, capture final review screenshots in Light and Dark,
+and emit an auditable JSON report at .build/oracle-report.json. The logs of what runs
+in parts are kept next to it, in oracle-logs.
 
 Options:
   --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation.
@@ -260,38 +260,74 @@ cat > "$V11_CLAUSES" <<'EOF'
 6 | scripts/xctrace-audit.sh passes | full:step:xctrace_audit
 EOF
 
-# The sentences of docs/v1.2/SPEC.md section 3 that hold since v1.1.1, in the same form. Each release adds its own.
+# The sentences of docs/v1.2/SPEC.md section 3 that hold since v1.2.0, in the same form.
 V12_CLAUSES="$RUN_TMP_DIR/v12-clauses.txt"
 cat > "$V12_CLAUSES" <<'EOF'
+1 | Open, wheel, resize, toggle, Find, reload, relaunch and jump, one after another in each of the three real documents, keep the reader's line within 1 pt | V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheFirstSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheSecondSpec; V12OraclesTests/testOracle1TheReaderKeepsTheirLineInTheReadme
 1 | Scrolling with the wheel shows every line of the three real documents once and in order | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheFirstSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheSecondSpec; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfTheReadme
 1 | The same in documents that are too long to be laid out in full | ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheIDE; ScrollAndFreezeRegressionTests/testWheelShowsEveryLineOfALongDocumentInTheWriter; ScrollAndFreezeRegressionTests/testWheelKeepsUpInADocumentOfManyShortLines
-1 | No screen is blank | ScrollAndFreezeRegressionTests/testTheTopOfALongDocumentIsNeverBlank; ScrollAndFreezeRegressionTests/testAJumpAboveTheFirstLineIsNeverBlank; ScrollAndFreezeRegressionTests/testTheEndOfALongDocumentIsNeverBlank
-7 | A 64 KB paragraph that is slow to parse never blocks the app for a second | V11OraclesTests/testA64KBParagraphThatIsSlowToParseNeverBlocksTheApp
+1 | The line stays there too, also while the divider is dragged | ReadingPositionTests/testAnotherWindowWidthKeepsTheLineAtTheTop; ReadingPositionTests/testDraggingTheDividerKeepsTheLineAtTheTop; ReadingPositionTests/testTheOtherViewModeAndBackKeepTheLineAtTheTop; ReloadUndoAndPlaceTests/testLinesAddedAboveLeaveTheTextAlone; JumpAndOutlineTests/testEveryHeadingOfManyLinesLandsAtTheHeightOfTheFirstLine; SessionPersistenceAndPlaceTests/testARelaunchComesBackToTheLineAndTheCaret
+1 | No screen is blank | ScrollAndFreezeRegressionTests/testTheTopOfALongDocumentIsNeverBlank; ScrollAndFreezeRegressionTests/testAJumpAboveTheFirstLineIsNeverBlank; ScrollAndFreezeRegressionTests/testTheEndOfALongDocumentIsNeverBlank; ScrollAndFreezeRegressionTests/testNoLineIsMissingAfterTheWindowGetsWider; ScrollAndFreezeRegressionTests/testThePageIsNotEmptyInTheOtherModeOrBackInAWorkspace
+2 | The caret and the selection stand evenly around every kind of text | LineMetricsAndSpacingTests/testTheCaretAndTheSelectionStandEvenlyAroundTheText
+2 | So do cards and table rows | LineMetricsAndSpacingTests/testACodeBlockHasTheSameRoomOnAllSides; LineMetricsAndSpacingTests/testCardsWhoseFencesAreLinesHaveTheSameRoomAboveAndBelow; LineMetricsAndSpacingTests/testTableRowsHaveTheSameRoomAboveAndBelow
+2 | So do Find highlights | V12OraclesTests/testOracle2FindHighlightsStandEvenlyAroundTheText
+3 | Every letter in a selection looks selected, in every kind of text, both view modes, Light and Dark, with and without the focus | V12OraclesTests/testOracle3EveryLetterInASelectionLooksSelected; SelectionVisibilityTests/testASelectionShowsInEveryCard; TableSelectionAndNavigationTests/testTheSelectionShowsInFinishedRows; TableSelectionAndNavigationTests/testCodeInAFinishedRowLetsTheSelectionThrough
+3 | Copy gives the Markdown between the two ends, hidden marks included | V12OraclesTests/testOracle3CopyGivesTheMarkdownBetweenTheTwoEnds; TableSelectionAndNavigationTests/testCopyGivesTheMarkdownOfTheSelection
+4 | No letter is lost in random typing, saves, reloads, crashes and restarts while a second app writes, renames, empties and deletes the files | V12OraclesTests/testOracle4NoLetterIsLostInRandomSessions; full:step:v12_text_sessions
+4 | None is lost when the process is killed, and the file is always one whole version | V12OraclesTests/testOracle4NoLetterIsLostWhenTheProcessIsKilled
+4 | Text comes back after a crash, and Undo brings back what a reload dropped | CrashRecoveryAndStuckSaveTests/testAFileAndANoteComeBackAndTheFileKeepsItsBytes; CrashRecoveryAndStuckSaveTests/testRecoveredTextOutlivesAnotherCrashAndCanBeSaved; CrashRecoveryAndStuckSaveTests/testTextsForOneFileNeverReplaceEachOther; ReloadUndoAndPlaceTests/testNoTextIsLostInAnyOrderOfEditsReloadsAndSaves; ReloadUndoAndPlaceTests/testUndoBringsBackTheEditsThatAReloadDropped
+4 | Unsaved text follows a file that is renamed, and stays when it is deleted | MovedAndDeletedFileTests/testARenameKeepsEditsUndoAndCaret; MovedAndDeletedFileTests/testADeletedFileCountsAsUnsaved; MovedAndDeletedFileTests/testAppsThatSaveThroughABackup
+5 | One word changed gives a one-line diff in a linked file with mixed line endings, and the link stays a link | V12OraclesTests/testOracle5OneWordIsAOneLineDiffInALinkedFileWithMixedEndings; ReloadUndoAndPlaceTests/testSavesChangeOnlyTheEditedLinesOfAMixedFile; SymlinkSaveTests/testASaveWritesTheFileAtTheEndOfTheLinks
+6 | Every child keeps its parent after Tab, Shift+Tab, Return and paste, judged by cmark-gfm | ListStructureOracleTests/testTheTableInTheSpecification; ListStructureOracleTests/testEveryItemKeepsItsPlaceInRandomLists; ListStructureOracleTests/testReturnKeepsEveryItemWithItsParent; ListStructureOracleTests/testPasteKeepsEveryItemWithItsParent
+6 | The same in 3,000 random lists | full:step:v12_random_lists
+7 | A 64 KB paragraph that is slow to parse never blocks the app for a second, also when it is copied | V11OraclesTests/testA64KBParagraphThatIsSlowToParseNeverBlocksTheApp
 7 | It opens as plain text, takes keys and copies | EditorTests/testAParagraphThatIsTooSlowToParseOpensAsPlainTextAndTakesKeys; SyntaxTests/testAParagraphThatIsTooSlowToParseStaysPlainAndIsNotTriedAgain; ClipboardTests/testAParagraphThatIsTooSlowToParseIsCopiedAsPlainText
 7 | A named pipe is refused at once, and the open document stays | FileSystemTests/testANamedPipeIsRefusedWithoutWaitingForAWriter; FileSystemTests/testTheEditorRefusesANamedPipeAndKeepsItsText
-7 | The six recorded editing sessions that froze Galley end in time | ScrollAndFreezeRegressionTests/testRecordedSessionsNeverFreeze
-7 | So do 300 random ones | full:step:v12_random_sessions; full:ScrollAndFreezeRegressionTests/testRandomSessionsNeverFreeze
-8 | All of this runs on macos-15 and macos-26 before the tag, and once on a Mac with the newest macOS | manual: the release workflow waits for CI on both, and a full run of this script is the one on the Mac
+7 | The six recorded editing sessions that froze Galley have no step over a second | ScrollAndFreezeRegressionTests/testRecordedSessionsNeverFreeze
+7 | So do 300 random ones | full:step:v12_random_sessions
+7 | A missing file and a missing folder never block the app for a second or leave a blank window | V12OraclesTests/testOracle7AMissingFileAndAMissingFolder; MissingWorkspaceTests/testASlowDiskHoldsUpNothing; MissingWorkspaceTests/testClosingGoesToTheOneUsedLastThatCanBeRead
+7 | Neither does a save that never ends | V12OraclesTests/testOracle7ASaveThatNeverEnds; SlowSaveTests/testASaveThatNeverEndsHoldsUpNoOtherDocument; CrashRecoveryAndStuckSaveTests/testQuitAnywayBringsTheTextBack
+7 | Neither does a document that ends Galley on open, because the third start opens nothing by itself | V12OraclesTests/testOracle7ADocumentThatEndsGalleyOnOpen; CrashRecoveryAndStuckSaveTests/testTheThirdStartOpensNothingAndKeepsEverything
+8 | All of this runs before the tag on macos-15 and macos-26, and once on a Mac with the newest macOS | manual: CI runs the whole test suite on both, but this script and the sanitizers on macos-15 only; a full run of this script is the one on the Mac
 EOF
 
 named_tests() {
     grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$1" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -
 }
 
-# In five parts at once, because one after another they take ten minutes.
-run_random_sessions() {
-    local bundle start pid rc=0
+LOGS_DIR="$(dirname "$REPORT_PATH")/oracle-logs"
+
+# Runs a test five times at once, each time with another fifth of the seeds, because one part after another takes
+# minutes. A run of XCTest that finds no test ends well too, so each part has to report how many tests passed.
+#   run_parts <name> <seeds> <range> <variable> <Bundle.Class[/test]> <tests that pass in each part>
+# <range> is how the test writes its seeds, `..<` without the last number or `-` with it.
+run_parts() {
+    local name="$1" count="$2" range="$3" variable="$4" tests="$5" expected="$6"
+    local bundle part size last log passed rc=0 good=0
     local pids=()
-    bundle="$(swift build -c release --show-bin-path)/GalleyAppTests.xctest" || return 1
-    for start in 0 60 120 180 240; do
-        "$SCRIPT_DIR/run-with-watchdog.sh" --silence 600 -- env GALLEY_SESSIONS="$start..<$((start + 60))" \
-            xcrun xctest -XCTest GalleyAppTests.ScrollAndFreezeRegressionTests/testRandomSessionsNeverFreeze "$bundle" &
+    bundle="$(swift build -c release --show-bin-path)/${tests%%.*}.xctest" || return 1
+    mkdir -p "$LOGS_DIR"
+    size=$((count / 5))
+    for part in 0 1 2 3 4; do
+        last=$(((part + 1) * size))
+        if [[ "$range" == "-" ]]; then
+            last=$((last - 1))
+        fi
+        "$SCRIPT_DIR/run-with-watchdog.sh" --silence 600 -- env "$variable=$((part * size))$range$last" \
+            xcrun xctest -XCTest "$tests" "$bundle" > "$LOGS_DIR/$name-$part.log" 2>&1 &
         pids+=($!)
     done
-    for pid in "${pids[@]}"; do
-        wait "$pid" || rc=1
+    for part in 0 1 2 3 4; do
+        log="$LOGS_DIR/$name-$part.log"
+        wait "${pids[$part]}" || rc=1
+        cat "$log"
+        passed="$(grep -c "Test Case '.*' passed" "$log" || true)"
+        if [[ "$passed" -eq "$expected" ]] && ! grep -qE "Test Case '.*' (failed|skipped)" "$log"; then
+            good=$((good + 1))
+        fi
     done
-    return "$rc"
+    echo "$name: $good of 5 parts passed"
+    [[ "$rc" -eq 0 && "$good" -eq 5 ]]
 }
 
 run_step "preflight_corpus" python3 "$REPO_ROOT/scripts/generate-corpus.py"
@@ -340,7 +376,12 @@ run_step "v11_tests" swift test -c release --filter "$(named_tests "$V11_CLAUSES
 run_step "v12_tests" swift test -c release --filter "$(named_tests "$V12_CLAUSES")"
 
 if [[ "$MODE" == "full" ]]; then
-    run_step "v12_random_sessions" run_random_sessions
+    run_step "v12_random_sessions" run_parts random-sessions 300 "..<" GALLEY_SESSIONS \
+        GalleyAppTests.ScrollAndFreezeRegressionTests/testRandomSessionsNeverFreeze 1
+    run_step "v12_text_sessions" run_parts text-sessions 60 "..<" GALLEY_TEXT_SESSIONS \
+        GalleyAppTests.V12OraclesTests/testOracle4NoLetterIsLostInRandomSessions 1
+    run_step "v12_random_lists" run_parts random-lists 3000 "-" GALLEY_LIST_SEEDS \
+        GalleyCoreTests.ListStructureOracleTests "$(grep -c '^    func test' Tests/GalleyCoreTests/Editing/ListStructureOracleTests.swift)"
     run_step "xctrace_audit" "$REPO_ROOT/scripts/xctrace-audit.sh" \
         --trials "$TRIALS" \
         --output-json "$XCTRACE_JSON" \
@@ -491,6 +532,8 @@ steps = {
         "v11_tests",
         "v12_tests",
         "v12_random_sessions",
+        "v12_text_sessions",
+        "v12_random_lists",
         "preflight_corpus",
         "preflight_build_release_app",
         "preflight_codesign",
@@ -900,10 +943,18 @@ print(f"overall_status: {report['overall_status']}")
 print(f"preflight:      {report['preflight']['status']}")
 for key, val in report["oracles"].items():
     print(f"{key}: {val['status']}")
+
+def oracle_status(statuses):
+    if "FAIL" in statuses:
+        return "FAIL"
+    if "PASS" in statuses:
+        return "PASS"
+    return "NOT AUTOMATED" if "not_automated" in statuses else "SKIPPED"
+
 for version, clauses in (("v1.1", v11_clauses), ("v1.2", v12_clauses)):
     for number in sorted({c["oracle"] for c in clauses}):
         statuses = [c["status"] for c in clauses if c["oracle"] == number]
-        print(f"{version} oracle {number}: {'FAIL' if 'FAIL' in statuses else 'PASS'} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
+        print(f"{version} oracle {number}: {oracle_status(statuses)} ({', '.join(f'{statuses.count(s)} {s}' for s in sorted(set(statuses)))})")
     for clause in clauses:
         if clause["status"] == "FAIL":
             print(f"  FAIL {clause['sentence']}: {', '.join(k for k, v in clause['checks'].items() if v == 'FAIL')}")
