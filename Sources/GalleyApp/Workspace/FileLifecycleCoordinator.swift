@@ -481,21 +481,24 @@ final class FileLifecycleCoordinator {
         let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
         document.unfinishedSaves += 1
         let earlierSave = path.flatMap { document.lastSaves[$0] }
-        let save = Task { @MainActor in
-            await earlierSave?.value
-            // Meanwhile the user may have saved the text in another place, and it goes on from there. Then a save to the
-            // file from before writes nothing. It would take the text for that of the new file.
+        // While this one waits, the user may have saved the text in another place, and it goes on from there. Then a save
+        // to the file from before writes nothing. It would take the text for that of the new file.
+        let isWanted = {
             let isForAnotherFile = chosenURL == nil && replaceable != nil
                 && editor.currentFileURL != ownFile && ownFile.map(editor.isCurrentFile) == false
-            let isWanted = !isForAnotherFile && saveAs.map(document.isOnItsWay) ?? true
+            return !isForAnotherFile && saveAs.map(document.isOnItsWay) ?? true
+        }
+        let save = Task { @MainActor in
+            await earlierSave?.value
             var wentWell = true
-            if isWanted {
+            if isWanted() {
                 wentWell = await self.writeNow(
                     document,
                     to: chosenURL,
                     isCopy: isCopy,
                     saveAs: saveAs,
-                    replacing: replaceable
+                    replacing: replaceable,
+                    isWanted: isWanted
                 )
             }
             if let workspaceCoordinator = self.controller?.workspaceCoordinator,
@@ -533,7 +536,8 @@ final class FileLifecycleCoordinator {
         isCopy: Bool,
         saveAs: Int?,
         replacing replaceable: ReplaceableFile?,
-        convertingTo encoding: TextEncoding? = nil
+        convertingTo encoding: TextEncoding? = nil,
+        isWanted: () -> Bool
     ) async -> Bool {
         guard let workspaceCoordinator = controller?.workspaceCoordinator,
               let session = workspaceCoordinator.workspace(holding: document),
@@ -606,8 +610,6 @@ final class FileLifecycleCoordinator {
             let isTextKept = workspaceCoordinator.workspace(holding: document)?.isDirty == true
             let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error, isTextKept: isTextKept)
             if failure != document.lastSaveFailure {
-                // A later Save As that went well has the last word, so an earlier one doesn't start again.
-                let isWanted = { saveAs.map(document.isOnItsWay) ?? true }
                 if case .unsupportedCharacter = failure.reason, isWanted() {
                     if await isConversionWanted(after: failure) {
                         guard isWanted() else {
@@ -619,7 +621,8 @@ final class FileLifecycleCoordinator {
                             isCopy: isCopy,
                             saveAs: saveAs,
                             replacing: replaceable,
-                            convertingTo: .utf8
+                            convertingTo: .utf8,
+                            isWanted: isWanted
                         )
                     }
                 } else {
