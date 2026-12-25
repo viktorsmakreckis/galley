@@ -1407,19 +1407,6 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
     return true;
 }
 
-// Galley: a line with nothing but one '|' has no cell, so it ends a table.
-static bool parse_lone_pipe(Scanner *s, TSLexer *lexer) {
-    if (lexer->lookahead != '|') {
-        return false;
-    }
-    advance(s, lexer);
-    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-        advance(s, lexer);
-    }
-    return lexer->lookahead == '\n' || lexer->lookahead == '\r' ||
-           lexer->eof(lexer);
-}
-
 static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
     // Once `MAX_OPEN_BLOCKS` blocks are open, block markers are parsed as text
     bool limited_valid_symbols[NUM_TOKEN_TYPES];
@@ -1468,6 +1455,12 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
             } else {
                 break;
             }
+        }
+        // Galley: blanks at the end of the text end a table row, as in `| `.
+        if (valid_symbols[PIPE_TABLE_LINE_ENDING] && valid_symbols[TOKEN_EOF] &&
+            lexer->eof(lexer)) {
+            lexer->result_symbol = TOKEN_EOF;
+            return true;
         }
         // We are not matching. This is where the parsing logic for most
         // "normal" token is. Most importantly parsing logic for the start of
@@ -1632,15 +1625,8 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
                 }
                 // Nor does a row of dashes in it start another table.
                 interrupt_symbols[PIPE_TABLE_START] = false;
-                while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-                    s->indentation += advance(s, lexer);
-                }
             }
-            // Galley: `scan` moves past the `1` of `1|`, so look for '|' first.
-            bool at_pipe =
-                valid_symbols[PIPE_TABLE_LINE_ENDING] && lexer->lookahead == '|';
-            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols) &&
-                !(at_pipe && parse_lone_pipe(s, lexer))) {
+            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols)) {
                 s->matched = matched_temp;
                 // If the last line break ended a paragraph and no new block
                 // opened, the last line break should have been a soft line

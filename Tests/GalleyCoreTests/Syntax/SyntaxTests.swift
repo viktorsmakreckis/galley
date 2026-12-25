@@ -294,13 +294,13 @@ final class SyntaxTests: XCTestCase {
         }
     }
 
-    /// The same tables and headings as in cmark-gfm.
+    /// The same tables and headings as in cmark-gfm, except for a line with only `|`.
     func testWhereATableStartsAndEnds() {
         let table = "| a | b |\n| --- | --- |\n"
         let cases: [(markdown: String, blocks: [String])] = [
-            // A line with only `|` has no cell.
-            (table + "| x | y |\n|\n| z | w |\n", ["pipe_table", "paragraph"]),
-            (table + "|  \n", ["pipe_table", "paragraph"]),
+            // Every new row starts with a `|`, so the table must not end there.
+            (table + "| x | y |\n|\n| z | w |\n", ["pipe_table"]),
+            (table + "|  \n", ["pipe_table"]),
             (table + "||\n| z | w |\n", ["pipe_table"]),
             // One column.
             ("| A\n| --- |\n| x |\n", ["pipe_table"]),
@@ -312,7 +312,7 @@ final class SyntaxTests: XCTestCase {
             ("| A\n---\nx\n", ["setext_heading", "paragraph"]),
             ("|\n| --- |\n| x |\n", ["paragraph"]),
         ]
-        // The parser looks at the start of a line for other blocks and must not take the rest of it for a lone `|`.
+        // Signs that could start another block.
         let rows = ["1", "12", "-", "--", "-- ", "*", "**", "_", "+", "#", "=", "<", "`", "~", "1.", "1)"].flatMap { start in
             ["", "  "].map { ("Name|Count\n---|---\nabc|3\n\($0)\(start)|\nbcd|4\n", ["pipe_table"]) }
         }
@@ -333,6 +333,36 @@ final class SyntaxTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(found, blocks, text)
+            }
+        }
+    }
+
+    /// A table is often typed at the very end of a text, where no line break follows the blank.
+    func testBlanksAtTheVeryEndOfTheTextKeepTheTable() {
+        func rows(in text: String) -> [String] {
+            let engine = DualGrammarEngine(text, stabilize: false)
+            XCTAssertFalse(engine.blockSExpression().contains("ERROR"), text)
+            var rows: [String] = []
+            engine.withBlockTree { tree in
+                SyntaxNode.forEachDescendant(of: tree.rootNode(), in: nil) { node in
+                    if SyntaxNode.isType(node, "pipe_table_row") {
+                        rows.append((engine.buffer.string(in: SyntaxNode.byteRange(of: node)) ?? "").trimmingCharacters(in: .whitespaces))
+                    }
+                    return true
+                }
+            }
+            return rows
+        }
+        for (table, lasts) in [
+            ("| a | b |\n| --- | --- |\n| x | y |\n", ["| ", "|  ", "|\t", "| a ", "| a | ", "| a | b | "]),
+            ("a|b\n---|---\n| x | y |\n", ["a ", "a| ", "a | ", "a | b ", "| "])
+        ] {
+            for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                for last in lasts {
+                    let text = first + (table + last).replacingOccurrences(of: "\n", with: "\n" + rest)
+                    XCTAssertEqual(rows(in: text), ["| x | y |", last.trimmingCharacters(in: .whitespaces)], text)
+                    XCTAssertEqual(rows(in: text), rows(in: text + "\n"), text)
+                }
             }
         }
     }
