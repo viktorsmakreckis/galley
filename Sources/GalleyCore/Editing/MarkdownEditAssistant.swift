@@ -10,6 +10,15 @@ public struct MarkdownEditAssistant {
         source = MarkdownSource(engine: engine)
     }
 
+    private init(source: MarkdownSource) {
+        self.source = source
+    }
+
+    /// For an edit at an empty item or right next to one. See `MarkdownSource.finishingItems(on:)`.
+    func finishingItems(at selection: UTF16Range) -> MarkdownEditAssistant? {
+        source.finishingItems(on: source.line(at: selection.lowerBound.rawValue)).map(MarkdownEditAssistant.init(source:))
+    }
+
     /// `splices` must be in ascending order. `nil` when there are none or some overlap.
     func plan(_ splices: [TextSplice], selection: Range<Int>) -> MarkdownEditPlan? {
         guard let splices = splices.withoutOverlaps, let first = splices.first, let last = splices.last else {

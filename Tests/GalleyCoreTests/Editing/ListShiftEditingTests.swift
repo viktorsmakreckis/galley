@@ -301,6 +301,26 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("- a\n\t- x\n- b¦\n\n  more", "- a\n\t- x\n\t- b¦\n\n\t  more")
     }
 
+    private func shifted(_ direction: ListShiftDirection, _ start: MarkedText) -> String? {
+        guard case .edit(let plan) = result(direction, start) else {
+            return nil
+        }
+        return "\(start.applying(plan))"
+    }
+
+    /// An empty item right below text is text as well, which can change how everything below is read.
+    func testAnEmptyItemMovesLikeTheItemItBecomes() {
+        for below in ["\n  2. b\n\n     p\nlazy\n  3. c\n", "\n  2. ```\n     b\n     ```\n  3. c\n", "\n\n     p\n  2. b\n"] {
+            for start in ["- a\n  1. ", "- a\n  - 0\n  1. "] {
+                for direction in [ListShiftDirection.indent, .outdent] {
+                    let empty = shifted(direction, MarkedText(start + "¦" + below))
+                    let named = shifted(direction, MarkedText(start + "x¦" + below))
+                    XCTAssertEqual(empty?.replacingOccurrences(of: "¦", with: "x¦"), named, "\(direction) on \(start)")
+                }
+            }
+        }
+    }
+
     func testAWrappedLineThatStartsWithANumberStaysText() {
         assertTab("1. a\n2. It was on¦\n   3. May\n3. c", "1. a\n   1. It was on¦\n      3. May\n2. c")
         assertShiftTab("- a\n  - It was on¦\n    3. May\n  - c", "- a\n- It was on¦\n  3. May\n  - c")

@@ -26,10 +26,69 @@ struct SourceLine {
 /// Good for one state of the document. After an edit, make a new one.
 struct MarkdownSource {
     let engine: DualGrammarEngine
+    /// See `finishingItems(on:)`.
+    private let finishedTree: ManagedTSTree?
     private let memo = Memo()
 
     init(engine: DualGrammarEngine) {
+        self.init(engine: engine, finishedTree: nil)
+    }
+
+    private init(engine: DualGrammarEngine, finishedTree: ManagedTSTree?) {
         self.engine = engine
+        self.finishedTree = finishedTree
+    }
+
+    /// The same text, read as if an empty item on `line`, and each one in the paragraph there, had its first letter.
+    /// `nil` when there is none, or when that changes nothing.
+    ///
+    /// Right below text an empty item is text as well, and right above a blank line it ends there. When more of the item
+    /// follows, everything from there on is read in another way: the text is outside of the item, a number below goes on
+    /// with that text, and the end of a code block starts one.
+    func finishingItems(on line: SourceLine) -> MarkdownSource? {
+        guard finishedTree == nil else {
+            return nil
+        }
+        var items: [Paragraph.Item] = []
+        var last = line
+        forEachBlock(in: line.byteRange) { node in
+            guard SyntaxNode.isType(node, "paragraph") else {
+                return true
+            }
+            if !Self.endsAbove(line, node) {
+                let range = lines(of: node)
+                items = self.items(in: range)
+                last = self.line(containingByte: range.upperBound - 1)
+            }
+            return false
+        }
+        let prefix = MarkdownLinePrefix(line.units)
+        if items.isEmpty, let item = MarkdownListItem(line: line, prefix: prefix)?.withItemsOnItsLine(prefix: prefix).last,
+           let next = self.line(after: line), Self.isBlank(next, quoteDepth: item.quoteDepth)
+        {
+            items = [Paragraph.Item(item)]
+        }
+        let letters = items.compactMap(\.firstLetter).compactMap(UTF8ByteOffset.init(exact:))
+        guard !letters.isEmpty, let contentColumn = items.map(\.contentColumn).min(),
+              let indent = indentOfText(below: last, quoteDepth: items[0].quoteDepth), indent.width >= contentColumn,
+              let tree = engine.blockTree(withLettersAt: letters)
+        else {
+            return nil
+        }
+        return MarkdownSource(engine: engine, finishedTree: tree)
+    }
+
+    /// `nil` when the first line below that is not blank is not quoted that deep.
+    private func indentOfText(below line: SourceLine, quoteDepth: Int) -> LineIndent? {
+        var next = self.line(after: line)
+        while let line = next {
+            let indent = LineIndent(of: line, prefix: MarkdownLinePrefix(line.units), quoteDepth: quoteDepth)
+            guard indent?.range.upperBound == line.units.count else {
+                return indent
+            }
+            next = self.line(after: line)
+        }
+        return nil
     }
 
     func line(at offset: Int) -> SourceLine {
@@ -274,6 +333,17 @@ struct MarkdownSource {
             let startByte: Int
             let quoteDepth: Int
             let contentColumn: Int
+            /// Where the text of an empty item will start, in bytes.
+            let firstLetter: Int?
+
+            /// Up to the text, all is ASCII.
+            init(_ item: MarkdownListItem) {
+                let line = item.line
+                startByte = line.byteRange.lowerBound
+                quoteDepth = item.quoteDepth
+                contentColumn = item.contentColumn
+                firstLetter = item.contentStart == line.units.count ? startByte + item.markerRange.upperBound + 1 : nil
+            }
         }
 
         /// The text above the first item, or one of the items, if it starts above the line at `offset`.
@@ -297,12 +367,16 @@ struct MarkdownSource {
                 return paragraph == nil
             }
             if paragraph == nil, Self.startsAbove(line, node), !Self.endsAbove(line, node) {
-                let range = Int(ts_node_start_byte(node))..<endOfLastLine(endingAt: Int(ts_node_end_byte(node)))
+                let range = lines(of: node)
                 paragraph = Paragraph(range: range, items: items(in: range))
             }
             return false
         }
         return paragraph
+    }
+
+    private func lines(of paragraph: TSNode) -> Range<Int> {
+        Int(ts_node_start_byte(paragraph))..<endOfLastLine(endingAt: Int(ts_node_end_byte(paragraph)))
     }
 
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
@@ -327,7 +401,9 @@ struct MarkdownSource {
         let bytes = UTF8ByteOffset(exact: paragraph.lowerBound)
             .flatMap { UTF8ByteRange(location: $0, length: paragraph.count) }
             .flatMap(engine.buffer.bytes(in:)) ?? []
-        let lines = bytes.split { $0 == 0x0A || $0 == 0x0D }.dropFirst().drop { !Self.isEmptyItem($0) }
+        // An item that only has its first letter in the tree starts with an empty line.
+        let lines = bytes.split(omittingEmptySubsequences: false) { $0 == 0x0A || $0 == 0x0D }
+            .dropFirst().drop { !Self.isEmptyItem($0) }
         guard !lines.isEmpty else {
             return []
         }
@@ -351,7 +427,7 @@ struct MarkdownSource {
                     || !item.isTextBelowText && item.column < last.contentColumn + MarkdownEditAssistant.codeIndent)
             } ?? (!item.isTextBelowText && item.origin + item.column < textColumn + MarkdownEditAssistant.codeIndent)
             if isItem {
-                items.append(.init(startByte: start, quoteDepth: item.quoteDepth, contentColumn: item.contentColumn))
+                items.append(.init(item))
             }
         }
         return items
@@ -372,7 +448,7 @@ struct MarkdownSource {
             return
         }
         engine.withBlockTree { tree in
-            SyntaxNode.forEachDescendant(of: tree.rootNode(), in: range, body)
+            SyntaxNode.forEachDescendant(of: (finishedTree ?? tree).rootNode(), in: range, body)
         }
     }
 
