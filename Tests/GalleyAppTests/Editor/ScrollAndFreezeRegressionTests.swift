@@ -25,23 +25,6 @@ private final class DragLog: NSObject {
     }
 }
 
-/// Sends the next mouse event each time its timer fires.
-@MainActor
-private final class Hand: NSObject {
-    private var events: [NSEvent]
-
-    init(_ events: [NSEvent]) {
-        self.events = events
-    }
-
-    @objc func move(_ timer: Timer) {
-        NSApp.postEvent(events.removeFirst(), atStart: false)
-        if events.isEmpty {
-            timer.invalidate()
-        }
-    }
-}
-
 @MainActor
 final class ScrollAndFreezeRegressionTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath)
@@ -603,14 +586,9 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         let log = DragLog(reader)
 
         let width = sidebar.frame.width
-        // One event at a time, as from a hand. macOS 15 lays nothing out between events that already wait.
         var events = stride(from: CGFloat(10), through: 50, by: 10).map { mouse(.leftMouseDragged, draggedBy: $0) }
         events.append(mouse(.leftMouseUp, draggedBy: 50))
-        let hand = Hand(events)
-        RunLoop.current.add(
-            Timer(timeInterval: 0.1, target: hand, selector: #selector(Hand.move), userInfo: nil, repeats: true),
-            forMode: .eventTracking
-        )
+        Hand.send(events, every: 0.1)
         split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
         XCTAssertEqual(sidebar.frame.width, width + 50, accuracy: 1)
         // The first step still counts what was laid out before the drag.
