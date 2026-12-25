@@ -7,6 +7,9 @@ import XCTest
 /// itself once more for that, so what is left behind is what a real `kill -9` leaves, also in the middle of a save.
 ///
 /// Before each letter reaches the page, the process writes it into a journal.
+///
+/// In every second life the user only types: no pause, no save, no other page. Then nothing but the limit for typing
+/// brings the text to the disk.
 @MainActor
 enum KilledGalley {
     typealias Desk = FileLifecycleTestCase.Desk
@@ -119,21 +122,27 @@ enum KilledGalley {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        let onlyTypes = life.isMultiple(of: 2)
+        if onlyTypes {
+            // The note in the second life, and the file in the fourth.
+            let index = desk.controller.workspaces.firstIndex { ($0.activeFileURL == nil) == (life == 2) }!
+            _ = try desk.controller.selectWorkspace(atZeroBasedIndex: index)
+        }
         let start = ContinuousClock.now
         var number = life * 1_000
         while ContinuousClock.now - start < .seconds(60) {
-            if dice.nextInt(upperBound: 12) == 0 {
+            if !onlyTypes, dice.nextInt(upperBound: 12) == 0 {
                 _ = try desk.controller.selectWorkspace(atZeroBasedIndex: dice.nextInt(upperBound: desk.controller.workspaces.count))
             }
-            if dice.nextInt(upperBound: 6) == 0, desk.editor.currentFileURL != nil {
+            if !onlyTypes, dice.nextInt(upperBound: 6) == 0, desk.editor.currentFileURL != nil {
                 desk.press("s")
             }
             number += 1
             let letter = String(Unicode.Scalar(UInt32(0x4E00 + number))!)
             journal.write("letter", letter)
             desk.typeKeys(letter)
-            // Mostly without a pause, so that only the limit for typing brings the text to the disk.
-            try await Task.sleep(for: .milliseconds(dice.nextInt(upperBound: 20) == 0 ? 150 : 15))
+            let pauses = !onlyTypes && dice.nextInt(upperBound: 20) == 0
+            try await Task.sleep(for: .milliseconds(pauses ? 150 : 15))
         }
         _exit(1)
     }
