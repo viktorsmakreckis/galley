@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.2.1](https://github.com/viktorsmakreckis/galley/compare/v1.2.0...v1.2.1) (2026-12-25)
+
+
+### Features
+
+* **files:** refuse programs and ask before very large files ([#84](https://github.com/viktorsmakreckis/galley/issues/84)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+* **find:** ask before Replace All changes hidden link addresses ([#81](https://github.com/viktorsmakreckis/galley/issues/81)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+* **links:** show where a link goes, and ask before it opens another app ([#83](https://github.com/viktorsmakreckis/galley/issues/83)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+* **save:** keep damaged bytes, read Windows-1252, and offer Convert to UTF-8 ([#85](https://github.com/viktorsmakreckis/galley/issues/85)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+* **workspace:** read folders in the background and list a linked folder once ([#80](https://github.com/viktorsmakreckis/galley/issues/80)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+
+
+### Bug Fixes
+
+* **find:** count hidden matches again only where the text changed ([#95](https://github.com/viktorsmakreckis/galley/issues/95)) ([00f0d02](https://github.com/viktorsmakreckis/galley/commit/00f0d02330526889e1b0357d4939a7ed362d54aa))
+* **tables:** keep every column in place while scrolling and opening rows ([#82](https://github.com/viktorsmakreckis/galley/issues/82)) ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+
+
+### Documentation
+
+* **v1.2:** remove the implementation plan ([1397087](https://github.com/viktorsmakreckis/galley/commit/139708708610c7c87f4068b0cc9ce9aa9b904ef2))
+
 ## [1.2.0](https://github.com/viktorsmakreckis/galley/compare/v1.1.1...v1.2.0) (2026-12-25)
 
 
