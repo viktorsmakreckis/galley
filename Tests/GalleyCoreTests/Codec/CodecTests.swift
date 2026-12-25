@@ -757,11 +757,14 @@ final class CodecTests: XCTestCase {
         let emptySize = Darwin.getxattr(newFileURL.path(percentEncoded: false), "com.galley.empty", nil, 0, 0, XATTR_NOFOLLOW)
         XCTAssertEqual(emptySize, 0)
 
-        let overrideResult = try AtomicFileWriter.write(Data("override".utf8), to: newFileURL, permissions: 0o600)
-        XCTAssertEqual(overrideResult.posixPermissions, 0o600)
-        var overrideStat = stat()
-        XCTAssertEqual(Darwin.lstat(newFileURL.path(percentEncoded: false), &overrideStat), 0)
-        XCTAssertEqual(UInt16(overrideStat.st_mode & 0o7777), 0o600)
+        let privateFileURL = tempDir.appendingPathComponent("private.md")
+        for text in ["new", "again"] {
+            let result = try AtomicFileWriter.write(Data(text.utf8), to: privateFileURL, permissionsOfNewFile: 0o600)
+            XCTAssertEqual(result.posixPermissions, text == "new" ? 0o600 : 0o640, "an existing file keeps its own")
+            XCTAssertEqual(Darwin.lstat(privateFileURL.path(percentEncoded: false), &postStat), 0)
+            XCTAssertEqual(UInt16(postStat.st_mode & 0o7777), result.posixPermissions)
+            XCTAssertEqual(Darwin.chmod(privateFileURL.path(percentEncoded: false), mode_t(0o640)), 0)
+        }
 
         let blockingDir = tempDir.appendingPathComponent("existing-subdir")
         try FileManager.default.createDirectory(at: blockingDir, withIntermediateDirectories: true)

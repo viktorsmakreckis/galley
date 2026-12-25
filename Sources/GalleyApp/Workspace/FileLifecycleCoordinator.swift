@@ -537,6 +537,7 @@ final class FileLifecycleCoordinator {
             if !workspaceCoordinator.isInUse(fileURL) {
                 workspaceCoordinator.documentIO.unregisterBuffer(url: fileURL)
             }
+            workspaceCoordinator.recovery?.updateSoon()
         }
         do {
             guard chosenURL == nil || !workspaceCoordinator.isInUse(fileURL, besides: session) else {
@@ -548,16 +549,21 @@ final class FileLifecycleCoordinator {
                 replaceable?.addKnownVersion(sha256: ownVersion)
             }
             let editor = document.editorController
+            let recovery = workspaceCoordinator.recovery
+            let keepText: CoordinatedDocumentIO.KeepText = {
+                try await Self.keepText(of: document, in: recovery, beforeWriting: fileURL)
+            }
             guard !isCopy else {
                 _ = try await workspaceCoordinator.documentIO.saveDocument(
                     text: editor.textView.galleyTextStorage.string,
                     metadata: editor.documentState.metadata,
                     to: fileURL,
-                    replacing: replaceable
+                    replacing: replaceable,
+                    keepingText: keepText
                 )
                 return true
             }
-            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable)
+            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable, keepingText: keepText)
             document.writtenVersions[path] = written.identity.sha256
             if chosenURL != nil,
                editor.currentFileURL == fileURL,
@@ -577,6 +583,22 @@ final class FileLifecycleCoordinator {
             }
             document.lastSaveFailure = failure
             return false
+        }
+    }
+
+    /// A write into the file itself can stop halfway. Then this copy has the text.
+    private static func keepText(
+        of document: WarmWorkspaceStack,
+        in recovery: RecoveryKeeper?,
+        beforeWriting fileURL: URL
+    ) async throws {
+        do {
+            guard let recovery else {
+                throw CocoaError(.featureUnsupported)
+            }
+            try await recovery.keepText(of: document)
+        } catch {
+            throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .textNotKept(error.localizedDescription))
         }
     }
 

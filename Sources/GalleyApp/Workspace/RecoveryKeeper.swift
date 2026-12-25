@@ -100,6 +100,10 @@ final class RecoveryKeeper {
         let ids = Set(unsaved.map(\.id))
         // After the writes, because a document can have moved to another Workspace.
         for (id, copy) in copies where !ids.contains(id) {
+            // A write into the file itself can fail until it ends, also when the text was saved before.
+            if let stack = coordinator.workspace(for: id)?.warmStack, !stack.filesBeingSaved.isEmpty {
+                continue
+            }
             writer.remove(copy.id)
             copies[id] = nil
         }
@@ -121,6 +125,22 @@ final class RecoveryKeeper {
             Task { @MainActor [weak self] in
                 self?.copies[workspaceID]?.version = nil
             }
+        }
+    }
+
+    /// Returns when the text of `session` is on the disk for sure. Its file is about to be written in place.
+    func keepText(of document: WarmWorkspaceStack) async throws {
+        guard let session = coordinator?.workspace(holding: document) else {
+            throw CancellationError()
+        }
+        let editor = document.editorController
+        let id = copies[session.id]?.id ?? UUID()
+        copies[session.id] = Copy(id: id, version: Version(editor, in: session))
+        do {
+            try await writer.writeDurably(id, makeCopy: makeCopy(id, of: editor, in: session))
+        } catch {
+            copies[session.id]?.version = nil
+            throw error
         }
     }
 

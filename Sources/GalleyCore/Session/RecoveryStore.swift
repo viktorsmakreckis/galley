@@ -280,9 +280,15 @@ public struct RecoveryStore: Sendable {
 public final class RecoveryWriter: Sendable {
     public typealias MakeCopy = @Sendable () -> RecoveryCopy
 
+    private struct Request {
+        let makeCopy: MakeCopy
+        let isDurable: Bool
+        let whenDone: [@Sendable (Result<Void, any Error>) -> Void]
+    }
+
     public let store: RecoveryStore
     private let queue = DispatchQueue(label: "com.galley.recovery-writer", qos: .utility)
-    private let waiting = OSAllocatedUnfairLock<[UUID: MakeCopy]>(initialState: [:])
+    private let waiting = OSAllocatedUnfairLock<[UUID: Request]>(initialState: [:])
 
     public init(store: RecoveryStore) {
         self.store = store
@@ -290,23 +296,48 @@ public final class RecoveryWriter: Sendable {
 
     /// `makeCopy` and `onFailure` run on the queue of the writer.
     public func write(_ id: UUID, makeCopy: @escaping MakeCopy, onFailure: @escaping @Sendable () -> Void) {
-        waiting.withLock { $0[id] = makeCopy }
-        queue.async { [self] in
-            guard let newest = waiting.withLock({ $0.removeValue(forKey: id) }) else {
-                return
-            }
-            do {
-                try store.write(newest())
-            } catch {
+        enqueue(id, makeCopy: makeCopy, isDurable: false) { result in
+            if case .failure = result {
                 onFailure()
             }
         }
     }
 
+    /// Returns when this version, or a newer one, is on the disk for sure.
+    public func writeDurably(_ id: UUID, makeCopy: @escaping MakeCopy) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            enqueue(id, makeCopy: makeCopy, isDurable: true) { continuation.resume(with: $0) }
+        }
+    }
+
+    private func enqueue(
+        _ id: UUID,
+        makeCopy: @escaping MakeCopy,
+        isDurable: Bool,
+        whenDone: @escaping @Sendable (Result<Void, any Error>) -> Void
+    ) {
+        waiting.withLock { waiting in
+            let earlier = waiting[id]
+            waiting[id] = Request(
+                makeCopy: makeCopy,
+                isDurable: isDurable || earlier?.isDurable == true,
+                whenDone: (earlier?.whenDone ?? []) + [whenDone]
+            )
+        }
+        queue.async { [self] in
+            guard let request = waiting.withLock({ $0.removeValue(forKey: id) }) else {
+                return
+            }
+            let result = Result { try store.write(request.makeCopy(), isDurable: request.isDurable) }
+            request.whenDone.forEach { $0(result) }
+        }
+    }
+
     public func remove(_ id: UUID) {
-        waiting.withLock { $0[id] = nil }
+        let request = waiting.withLock { $0.removeValue(forKey: id) }
         queue.async { [self] in
             store.remove(id)
+            request?.whenDone.forEach { $0(.failure(CancellationError())) }
         }
     }
 
