@@ -376,6 +376,33 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         }
     }
 
+    /// The disk answers after Save As, or the user does.
+    func testAYesAboutTheFileThatSaveAsLeftReloadsNothing() async throws {
+        for isDiskSlow in [true, false] {
+            let desk = try makeDesk(["notes/a.txt": "old\n"], watches: true)
+            try await openWatched("notes/a.txt", on: desk)
+            desk.type("mine ")
+            try Data(repeating: 0x61, count: limit + 1).write(to: desk.url("notes/a.txt"))
+            try await waitUntil("no bar") { desk.editor.conflictBannerState.isVisible }
+            var answers: [(Bool) -> Void] = []
+            desk.controller.askAboutLargeFile = { _, _, completion in answers.append(completion) }
+            let disk = isDiskSlow ? makeSlow(desk.url("notes/a.txt")) : nil
+            desk.editor.conflictBannerView.reloadButton.performClick(nil)
+            try await waitUntil("no reload") { disk?.isHoldingASave ?? !answers.isEmpty }
+            saveCopy(desk, to: "x.txt")
+            try await waitUntil("no Save As") { desk.editor.currentFileURL == desk.url("x.txt") }
+            desk.type("later ")
+            disk?.letGo()
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(answers.count, isDiskSlow ? 0 : 1)
+            answers.forEach { $0(true) }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(desk.text, "later mine old\n", "slow disk: \(isDiskSlow)")
+            XCTAssertTrue(desk.controller.isDocumentDirty)
+            XCTAssertEqual(desk.errors.count, 0)
+        }
+    }
+
     func testAnOpenFileThatBecomesAProgramKeepsItsText() async throws {
         let desk = try makeDesk(["notes/a.txt": "one\n"], watches: true)
         try await openWatched("notes/a.txt", on: desk)
