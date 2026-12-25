@@ -145,6 +145,7 @@ class FileLifecycleTestCase: XCTestCase {
             controller.askAboutUnsavedChanges = { _, _, completion in completion(.cancel) }
             controller.askWhereToSave = { _, _, completion in completion(nil) }
             controller.askAboutLink = { _, _, completion in completion(false) }
+            controller.askToConvert = { _, _, completion in completion(false) }
             coordinator.detach()
             controller.shutdownWorkspaces()
             controller.close()
