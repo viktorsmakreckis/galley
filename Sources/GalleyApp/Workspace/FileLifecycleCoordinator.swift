@@ -477,16 +477,18 @@ final class FileLifecycleCoordinator {
         let path = chosenURL.map(CanonicalFilePath.init(url:))
             ?? document.nextFile
             ?? editor.currentFileURL.map(CanonicalFilePath.init(url:))
-        if chosenURL != nil, !isCopy {
-            document.nextFile = path
-            document.saveAsCount += 1
-        }
-        let saveAsCount = document.saveAsCount
+        let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
         document.unfinishedSaves += 1
         let earlierSave = path.flatMap { document.lastSaves[$0] }
         let save = Task { @MainActor in
             await earlierSave?.value
-            let wentWell = await self.writeNow(document, to: chosenURL, isCopy: isCopy, replacing: replaceable)
+            let wentWell = await self.writeNow(
+                document,
+                to: chosenURL,
+                isCopy: isCopy,
+                saveAs: saveAs,
+                replacing: replaceable
+            )
             if let workspaceCoordinator = self.controller?.workspaceCoordinator,
                let fileURL = editor.currentFileURL
             {
@@ -496,8 +498,8 @@ final class FileLifecycleCoordinator {
                 }
             }
             document.unfinishedSaves -= 1
-            if chosenURL != nil, !isCopy, document.saveAsCount == saveAsCount {
-                document.nextFile = nil
+            if let saveAs {
+                document.endSaveAs(saveAs, wentWell: wentWell)
             }
             if document.unfinishedSaves == 0 {
                 document.lastSaves = [:]
@@ -520,6 +522,7 @@ final class FileLifecycleCoordinator {
         _ document: WarmWorkspaceStack,
         to chosenURL: URL?,
         isCopy: Bool,
+        saveAs: Int?,
         replacing replaceable: ReplaceableFile?
     ) async -> Bool {
         guard let workspaceCoordinator = controller?.workspaceCoordinator,
@@ -565,6 +568,9 @@ final class FileLifecycleCoordinator {
                     keepingText: keepText
                 )
                 return true
+            }
+            if let saveAs, editor.isCurrentFile(fileURL) {
+                document.forgetSaveAs(before: saveAs)
             }
             let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable, keepingText: keepText)
             document.writtenVersions[path] = written.identity.sha256

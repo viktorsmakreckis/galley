@@ -18,11 +18,13 @@ public final class WarmWorkspaceStack {
     var filesBeingSaved: [URL] = []
     /// Those of them that are written in place. Until such a write has ended, its file may hold no whole text.
     var filesWrittenInPlace: [URL] = []
-    /// What the last Save As gives the document, until that has ended.
-    var nextFile: CanonicalFilePath? {
+    /// Where each Save As that is on its way takes the document. The one that was asked for last stands at the end.
+    private var newPlaces: [(saveAs: Int, path: CanonicalFilePath)] = [] {
         didSet { editorController.nextFile = nextFile }
     }
-    var saveAsCount = 0
+    private var saveAsCount = 0
+    /// What the document gets from the last of them.
+    var nextFile: CanonicalFilePath? { newPlaces.last?.path }
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
     /// before one of these may replace it.
     var writtenVersions: [CanonicalFilePath: Data] = [:]
@@ -37,6 +39,22 @@ public final class WarmWorkspaceStack {
         self.editorController = editorController
         self.lineNumberGutterView = lineNumberGutterView
         self.undoController = undoController
+    }
+
+    func beginSaveAs(to path: CanonicalFilePath) -> Int {
+        saveAsCount += 1
+        newPlaces.append((saveAsCount, path))
+        return saveAsCount
+    }
+
+    /// One that failed takes the document nowhere. One that worked decides for all that were asked for before it.
+    func endSaveAs(_ saveAs: Int, wentWell: Bool) {
+        newPlaces.removeAll { $0.saveAs == saveAs || wentWell && $0.saveAs < saveAs }
+    }
+
+    /// The user chose the file that the document has already.
+    func forgetSaveAs(before saveAs: Int) {
+        newPlaces.removeAll { $0.saveAs < saveAs }
     }
 }
 

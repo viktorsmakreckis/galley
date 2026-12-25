@@ -1008,6 +1008,93 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         }
     }
 
+    func testAnEarlierSaveAsStillKeepsTheOldFileOutWhenALaterOneFails() async throws {
+        for isWrittenFirst in [false, true] {
+            let name = isWrittenFirst ? "written before the later one fails" : "written after the later one failed"
+            let desk = try makeDesk(notes, watches: true)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            try await letTheWatchersStart(desk)
+            let disk = makeSlow(desk.url("other.md"))
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { disk.isHoldingASave }
+            if isWrittenFirst {
+                try write("theirs\n", to: "notes/a.md", on: desk)
+                try await Task.sleep(for: .milliseconds(800))
+            }
+            saveCopy(desk, to: "missing/later.md")
+            try await waitUntil(name) { !desk.errors.isEmpty }
+            if !isWrittenFirst {
+                try write("theirs\n", to: "notes/a.md", on: desk)
+            }
+            try await Task.sleep(for: .milliseconds(800))
+            XCTAssertEqual(desk.text, "# A\n", name)
+            disk.letGo()
+            try await waitForSaves(desk)
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(desk.openFiles, ["other.md"], name)
+            XCTAssertEqual(desk.text, "# A\n", name)
+            XCTAssertFalse(desk.controller.isDocumentDirty, name)
+            XCTAssertEqual(try desk.contents("other.md"), "# A\n", name)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n", name)
+        }
+    }
+
+    func testSaveAsOntoTheFileItselfKeepsTheDocumentThere() async throws {
+        let desk = try makeDesk(notes, watches: true)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        let disk = makeSlow(desk.url("other.md"))
+        saveCopy(desk, to: "other.md")
+        try await waitUntil { disk.isHoldingASave }
+        try write("theirs\n", to: "notes/a.md", on: desk)
+        try await Task.sleep(for: .milliseconds(800))
+        saveCopy(desk, to: "notes/a.md")
+        try await waitUntil { desk.text == "theirs\n" }
+        disk.letGo()
+        try await waitForSaves(desk)
+
+        XCTAssertEqual(desk.openFiles, ["a.md"])
+        XCTAssertEqual(desk.text, "theirs\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertEqual(try desk.contents("other.md"), "# A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+    }
+
+    func testReloadFromDiskWaitsForSaveAs() async throws {
+        for isRefused in [false, true] {
+            let desk = try makeDesk(notes, watches: true)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            try await letTheWatchersStart(desk)
+            desk.type("mine ")
+            try write("theirs\n", to: "notes/a.md", on: desk)
+            try await waitUntil { desk.editor.conflictBannerState.isVisible }
+            let disk = makeSlow(desk.url("other.md"))
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { disk.isHoldingASave }
+            desk.editor.conflictBannerView.reloadButton.performClick(nil)
+            try await waitUntil { !desk.errors.isEmpty }
+            XCTAssertEqual(desk.errors as? [ReloadDuringSaveAs], [ReloadDuringSaveAs(fileName: "a.md", newFileName: "other.md")])
+            XCTAssertEqual(desk.text, "mine # A\n")
+            if isRefused {
+                try write("taken\n", to: "other.md", on: desk)
+            }
+            disk.letGo()
+            try await waitForSaves(desk)
+
+            XCTAssertEqual(desk.openFiles, [isRefused ? "a.md" : "other.md"])
+            XCTAssertEqual(desk.text, "mine # A\n")
+            XCTAssertEqual(desk.controller.isDocumentDirty, isRefused)
+            XCTAssertEqual(desk.editor.conflictBannerState.isVisible, isRefused)
+            XCTAssertEqual(try desk.contents("other.md"), isRefused ? "taken\n" : "mine # A\n")
+            XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n")
+            if isRefused {
+                desk.editor.conflictBannerView.reloadButton.performClick(nil)
+                try await waitUntil { desk.text == "theirs\n" }
+            }
+        }
+    }
+
     func testACopyLeavesTheDocumentAsItIs() async throws {
         for isQuitting in [false, true] {
             let desk = try makeDesk(notes)
