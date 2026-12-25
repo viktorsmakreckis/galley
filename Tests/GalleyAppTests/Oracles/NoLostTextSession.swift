@@ -321,7 +321,7 @@ final class NoLostTextSession {
         }
         note("\(what), answer \(answer)")
         let file = session.activeFileURL
-        let onlyInHistory = owed.subtracting(lettersOnScreen()).subtracting(lettersOnDisk())
+        let onlyInHistory = try lettersThatEndWithTheHistory(answering: answer)
         let page = Self.letters(in: session.text ?? "")
         let wasUnsaved = session.hasUnfinishedWork
         desk.questions = []
@@ -340,6 +340,20 @@ final class NoLostTextSession {
             allowed.formUnion(page)
         }
         try giveUp(allowed, after: what)
+    }
+
+    /// Besides what is only in Undo, a save takes out of a file what the user has deleted on its page.
+    private func lettersThatEndWithTheHistory(answering answer: UnsavedChangesChoice) throws -> Letters {
+        let hidden = owed.subtracting(lettersOnScreen())
+        var letters = hidden.subtracting(lettersOnDisk())
+        if answer == .save {
+            let unsaved = Set(desk.controller.workspaces.filter(\.isDirty).compactMap { $0.activeFileURL?.standardizedFileURL.path })
+            let deleted = hidden.subtracting(letters).subtracting(lettersOnDisk { !unsaved.contains($0.standardizedFileURL.path) })
+            if !deleted.isEmpty {
+                letters.formUnion(deleted.intersection(try lettersInHistory()))
+            }
+        }
+        return letters
     }
 
     /// The letters in `allowed` may be gone now. Any other has to be somewhere.
@@ -374,7 +388,7 @@ final class NoLostTextSession {
     private func quit(_ answer: UnsavedChangesChoice) async throws {
         try check()
         note("quit, answer \(answer)")
-        let onlyInHistory = owed.subtracting(lettersOnScreen()).subtracting(lettersOnDisk())
+        let onlyInHistory = try lettersThatEndWithTheHistory(answering: answer)
         let unsaved = lettersOnScreen { $0.hasUnfinishedWork }
         let saved = lettersOnScreen { !$0.hasUnfinishedWork }
         desk.answers = [answer]
@@ -506,8 +520,8 @@ final class NoLostTextSession {
         }
     }
 
-    private func lettersOnDisk() -> Letters {
-        markdownFiles().reduce(into: Letters()) {
+    private func lettersOnDisk(where isIncluded: (URL) -> Bool = { _ in true }) -> Letters {
+        markdownFiles().filter(isIncluded).reduce(into: Letters()) {
             $0.formUnion(Self.letters(in: (try? String(contentsOf: $1, encoding: .utf8)) ?? ""))
         }
     }
