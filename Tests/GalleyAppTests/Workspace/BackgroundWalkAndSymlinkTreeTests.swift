@@ -30,10 +30,13 @@ final class BackgroundWalkAndSymlinkTreeTests: FileLifecycleTestCase {
         sidebar(desk).subviews.compactMap { ($0 as? NSTextField)?.isHidden == false ? ($0 as? NSTextField)?.stringValue : nil }
     }
 
-    private func selectedPath(_ desk: Desk) -> String? {
-        let outline = sidebar(desk).outlineView
-        let cell = outline.selectedRow < 0 ? nil : outline.view(atColumn: 0, row: outline.selectedRow, makeIfNecessary: true)
+    private func title(ofRow row: Int, _ desk: Desk) -> String? {
+        let cell = row < 0 ? nil : sidebar(desk).outlineView.view(atColumn: 0, row: row, makeIfNecessary: true)
         return cell?.subviews.lazy.compactMap { ($0 as? NSTextField)?.stringValue }.first
+    }
+
+    private func selectedPath(_ desk: Desk) -> String? {
+        title(ofRow: sidebar(desk).outlineView.selectedRow, desk)
     }
 
     /// `notes` takes many seconds to read.
@@ -289,6 +292,17 @@ final class BackgroundWalkAndSymlinkTreeTests: FileLifecycleTestCase {
         XCTAssertEqual(desk.text, "# Hello\n")
         XCTAssertTrue(sidebar.activateItem(atRelativePath: "latest"))
         XCTAssertEqual(selectedPath(desk), "guide", "a second click doesn't close it")
+
+        // What a click does: it selects the row and sends the action.
+        let outline = sidebar.outlineView
+        let titles = (0..<outline.numberOfRows).map { title(ofRow: $0, desk) }
+        let linkRow = try XCTUnwrap(titles.firstIndex(of: "latest  → docs/guide"), "\(titles)")
+        outline.selectRowIndexes(IndexSet(integer: linkRow), byExtendingSelection: false)
+        XCTAssertTrue(outline.sendAction(outline.action, to: outline.target))
+        XCTAssertEqual(selectedPath(desk), "guide")
+
+        desk.controller.window?.layoutIfNeeded()
+        XCTAssertEqual(outline.frame.width, sidebar.bounds.width, "open folders don't push the end of a title out of sight")
     }
 
     func testAFileBehindALinkOutOfTheFolderStillAsksBeforeASave() async throws {

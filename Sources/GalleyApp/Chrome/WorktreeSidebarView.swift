@@ -278,6 +278,7 @@ public final class WorktreeSidebarView: NSView, NSOutlineViewDataSource, NSOutli
 
         let outline = WorktreeOutlineView(frame: .zero)
         outline.headerView = nil
+        outline.autoresizesOutlineColumn = false
         outline.style = .plain
         outline.backgroundColor = .clear
         outline.rowHeight = 24
