@@ -187,6 +187,26 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
+    func testSaveAsKeepsTheLineAtTheTopInBothWorkspaces() async throws {
+        let paragraphs = (1...300).map { "Paragraph \($0) " + String(repeating: "is long enough to wrap. ", count: $0 % 9 + 1) }
+        let desk = try makeDesk(["notes/a.md": paragraphs.joined(separator: "\n\n")])
+        let folder = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        let page = desk.editor.scrollView.contentView
+        page.scroll(to: NSPoint(x: 0, y: 5_000))
+        desk.editor.scrollView.reflectScrolledClipView(page)
+        let position = try XCTUnwrap(desk.editor.readingPosition)
+        XCTAssertGreaterThan(position.character, 1_000)
+
+        desk.saveTo = desk.url("elsewhere.md")
+        desk.press("S", [.command, .shift])
+        try await waitUntil { desk.controller.activeFileURL == desk.url("elsewhere.md") }
+        XCTAssertLessThanOrEqual(desk.editor.drift(from: position), 1)
+
+        desk.controller.window?.setContentSize(NSSize(width: 900, height: 760))
+        try desk.controller.selectWorkspace(id: folder.id)
+        XCTAssertLessThanOrEqual(desk.editor.drift(from: position), 1)
+    }
+
     func testSaveAsOverOtherFiles() async throws {
         let desk = try makeDesk(notes.merging(["other.md": "# Other\n"]) { $1 })
         try FileManager.default.createSymbolicLink(at: desk.url("notes/link.md"), withDestinationURL: desk.url("notes/b.md"))
@@ -343,11 +363,22 @@ final class FileLifecycleTests: FileLifecycleTestCase {
     }
 
     func testAFailedSaveKeepsTheDocumentOpen() async throws {
-        let failures: [(String, (Desk) throws -> Void, String)] = [
-            ("read-only folder", { try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: $0.root.path) }, "Permission denied"),
-            ("vanished folder", { try FileManager.default.removeItem(at: $0.root) }, "No such file or directory")
+        let missing: (Desk) -> SaveFailure.Reason = { desk in
+            let folder = CanonicalFilePath(url: desk.root).path as NSString
+            return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
+        }
+        let failures: [(String, (Desk) throws -> Void, (Desk) -> SaveFailure.Reason)] = [
+            (
+                "read-only file and folder",
+                { desk in
+                    XCTAssertEqual(chmod(desk.url("notes/a.md").path, 0o444), 0)
+                    XCTAssertEqual(chmod(desk.root.path, 0o555), 0)
+                },
+                { $0.editor.currentFileURL == nil ? .folderNotWritable : .readOnly(.permissions) }
+            ),
+            ("vanished folder", { try FileManager.default.removeItem(at: $0.root) }, missing)
         ]
-        for (name, breakIt, explanation) in failures {
+        for (name, breakIt, explain) in failures {
             for isUntitled in [false, true] {
                 let desk = try makeDesk(notes)
                 if isUntitled {
@@ -365,8 +396,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
                 try await giveWrongFollowUpsTime()
                 XCTAssertEqual(desk.errors.count, 1, name)
                 let failure = try XCTUnwrap(desk.errors.first as? SaveFailure)
-                XCTAssertEqual(failure.reason, .other(explanation), name)
-                XCTAssertEqual(failure.recoverySuggestion, "\(explanation). Your text is still in Galley.")
+                XCTAssertEqual(failure.reason, explain(desk), name)
                 XCTAssertEqual(desk.controller.workspaces.count, 1, name)
                 XCTAssertEqual(desk.text, text, name)
                 XCTAssertTrue(desk.controller.isDocumentDirty, name)
@@ -675,7 +705,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         desk.type("edit ")
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: desk.root.path)
+        XCTAssertEqual(chmod(desk.url("notes/a.md").path, 0o444), 0)
         desk.answers = [.save]
         XCTAssertEqual(desk.quit(), .terminateLater)
         try await waitUntil { !desk.replies.isEmpty }

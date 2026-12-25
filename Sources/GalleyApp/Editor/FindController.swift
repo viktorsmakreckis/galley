@@ -105,7 +105,8 @@ public final class FindController: FindBarViewDelegate {
         guard isOpen else {
             return
         }
-        var position = editor.readingPosition
+        var position = editor.placeToKeep
+        let goesBack = previewOrigin != nil
         if let origin = previewOrigin {
             previewOrigin = nil
             moveSelection(to: origin.selection)
@@ -117,6 +118,9 @@ public final class FindController: FindBarViewDelegate {
             // Focus goes first, because hiding a view that has it hands it to the window.
             textView.window?.makeFirstResponder(textView)
             bar.isHidden = true
+        }
+        if goesBack {
+            editor.markSectionOfPageUnlessCaretIsOnIt()
         }
         highlight([])
     }
@@ -314,6 +318,7 @@ public final class FindController: FindBarViewDelegate {
         previewOrigin = nil
         moveSelection(to: origin.selection)
         editor.restore(origin.position)
+        editor.markSectionOfPageUnlessCaretIsOnIt()
     }
 
     private func stepNow(_ direction: FindDirection) {
@@ -341,14 +346,14 @@ public final class FindController: FindBarViewDelegate {
             return
         }
         let range = matches[index].range.nsRange
-        moveSelection(to: range)
-        editor.reveal(range)
+        moveSelection(to: range, openingTableRow: true)
+        editor.jump(to: range, placing: .center)
     }
 
-    private func moveSelection(to range: NSRange) {
+    private func moveSelection(to range: NSRange, openingTableRow: Bool = false) {
         isMovingSelection = true
         textView.clearSelectionAnchor()
-        editor.setSelection(range)
+        editor.setSelection(range, openingTableRow: openingTableRow)
         isMovingSelection = false
     }
 
@@ -386,10 +391,17 @@ public final class FindController: FindBarViewDelegate {
         let end = offsetAfterReplacingAll(NSMaxRange(selection))
         let start = currentIndex == nil ? offsetAfterReplacingAll(selection.location) : end
         let newSelection = NSRange(location: start, length: max(0, end - start))
-        guard apply(edit, actionName: "Replace All", selection: newSelection) else {
-            return
+        // The reader may have scrolled away from the caret.
+        let firstLine = editor.placeToKeep.map {
+            GalleyEditorController.ReadingPosition(character: offsetAfterReplacingAll($0.character), y: $0.y)
         }
-        search(then: .report(replaced: matches.count))
+        var isReplaced = false
+        editor.keepingText(at: firstLine) {
+            isReplaced = apply(edit, actionName: "Replace All", selection: newSelection)
+        }
+        if isReplaced {
+            search(then: .report(replaced: matches.count))
+        }
     }
 
     private func edit(replacing matches: [DocumentSearchMatch]) -> DocumentSearchEdit? {

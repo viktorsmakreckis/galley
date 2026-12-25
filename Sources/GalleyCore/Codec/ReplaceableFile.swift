@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
 
-/// What a save may find at its path: the file that was there when the user asked for the save, or
-/// nothing if there was none. Anything else got there later and must not be overwritten.
+/// Which file a save writes, and what it may find there: the file that was there when the user asked for
+/// the save, or nothing if there was none. Anything else got there later and must not be overwritten.
 public struct ReplaceableFile: Sendable, Equatable {
     private struct Stamp: Sendable, Equatable {
         let inode: UInt64
@@ -11,6 +11,10 @@ public struct ReplaceableFile: Sendable, Equatable {
         let modifiedNanoseconds: Int
     }
 
+    private var path: String?
+    /// The file at the end of every link at the path. `nil` when that couldn't be told, and then the
+    /// save fails too.
+    public private(set) var fileURL: URL?
     private var mayBeMissing = false
     /// Set for a file whose contents Galley hasn't read.
     private var stamp: Stamp?
@@ -21,11 +25,13 @@ public struct ReplaceableFile: Sendable, Equatable {
 
     /// The file at `path` as it is now.
     public init(path: String) {
+        self.path = path
+        fileURL = Self.fileAtTheEnd(of: path)
         var info = stat()
         if stat(path, &info) == 0 {
             stamp = Self.stamp(of: info)
         } else {
-            mayBeMissing = errno == ENOENT
+            mayBeMissing = errno == ENOENT && fileURL != nil
         }
     }
 
@@ -39,25 +45,42 @@ public struct ReplaceableFile: Sendable, Equatable {
         knownVersions.insert(sha256)
     }
 
+    /// `path` is where the save is about to write.
     func check(path: String) throws {
         var info = stat()
-        guard stat(path, &info) == 0 else {
+        if stat(path, &info) == 0 {
+            try check(path: path, info: info, contents: Data(contentsOf: URL(fileURLWithPath: path)))
+        } else {
             guard errno == ENOENT else {
                 throw AtomicFileWriterError.posixError(operation: "stat", code: errno, path: path)
             }
             guard mayBeMissing else {
                 throw AtomicFileWriterError.targetMissing(path: path)
             }
-            return
+            try checkLink()
         }
-        if let stamp, stamp == Self.stamp(of: info) {
-            return
+    }
+
+    /// `info` and `contents` are those of the file the save is about to write.
+    func check(path: String, info: stat, contents: @autoclosure () throws -> Data) throws {
+        if stamp != Self.stamp(of: info) {
+            guard !knownVersions.isEmpty, info.st_mode & S_IFMT == S_IFREG,
+                  knownVersions.contains(FileIdentity.sha256(of: try contents()))
+            else {
+                throw AtomicFileWriterError.targetChanged(path: path)
+            }
         }
-        guard !knownVersions.isEmpty, info.st_mode & S_IFMT == S_IFREG,
-              knownVersions.contains(FileIdentity.sha256(of: try Data(contentsOf: URL(fileURLWithPath: path))))
-        else {
-            throw AtomicFileWriterError.targetChanged(path: path)
+        try checkLink()
+    }
+
+    private func checkLink() throws {
+        if let asked = path, Self.fileAtTheEnd(of: asked) != fileURL {
+            throw AtomicFileWriterError.linkChanged(path: asked)
         }
+    }
+
+    private static func fileAtTheEnd(of path: String) -> URL? {
+        try? AtomicFileWriter.followingLinks(URL(fileURLWithPath: path, isDirectory: false))
     }
 
     private static func stamp(of info: stat) -> Stamp {

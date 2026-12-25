@@ -435,6 +435,82 @@ final class CodecTests: XCTestCase {
         }
     }
 
+    /// What stands at the place of `marked` in `new`. The bar marks the place in both.
+    private func follow(_ marked: String, to new: String, line: UInt = #line) throws -> String {
+        let offset = (marked as NSString).range(of: "|").location
+        let old = marked.replacingOccurrences(of: "|", with: "")
+        let place = try XCTUnwrap(BufferDiff.lineMap(from: old, to: new).place(of: offset), line: line)
+        return (new as NSString).replacingCharacters(in: NSRange(location: place.new, length: 0), with: "|")
+    }
+
+    func testAPlaceStaysWithItsLine() throws {
+        XCTAssertEqual(try follow("a\nb|b\nc\n", to: "a\nbb\nc\n"), "a\nb|b\nc\n")
+        XCTAssertEqual(try follow("a\nb|b\nc\n", to: "new\n\na\nbb\nc\n"), "new\n\na\nb|b\nc\n", "lines added above")
+        XCTAssertEqual(try follow("a\n|bb\nc\n", to: "a\nnew\nbb\nc\n"), "a\nnew\n|bb\nc\n", "added right above")
+        XCTAssertEqual(try follow("a\nx\nb|b\nc\n", to: "bb\nd\n"), "b|b\nd\n", "removed above, changed below")
+        XCTAssertEqual(try follow("é😀\nb|b\n", to: "😀😀é\né😀\nbb\n"), "😀😀é\né😀\nb|b\n", "counts UTF-16 units")
+        XCTAssertEqual(try follow("a\nb\n|", to: "a\nb\nc\n"), "a\nb\n|c\n", "the end of a text that grew")
+        XCTAssertEqual(try follow("a\nb|", to: "a\nb\nc"), "a\nb|\nc")
+    }
+
+    func testAPlaceStaysInALineThatWasEdited() throws {
+        XCTAssertEqual(try follow("a\nThe quick| fox\nc\n", to: "a\nThe quick red fox\nc\n"), "a\nThe quick| red fox\nc\n")
+        XCTAssertEqual(try follow("a\nThe quick f|ox\nc\n", to: "a\nThe slow old f|ox\nc\n".replacingOccurrences(of: "|", with: "")), "a\nThe slow old f|ox\nc\n")
+        XCTAssertEqual(try follow("- [ ] sh|ip it\n", to: "# Plan\n- [x] ship it\n"), "# Plan\n- [x] sh|ip it\n")
+    }
+
+    func testAPlaceOnALineThatIsGone() throws {
+        XCTAssertEqual(try follow("a\ngo|ne\nc\n", to: "a\nc\n"), "a\n|c\n", "the next line that is left")
+        XCTAssertEqual(try follow("a\ngo|ne\nalso gone\nc\n", to: "a\nother words\nc\n"), "a\nother words\n|c\n")
+        XCTAssertEqual(try follow("a\nb\ngo|ne\n", to: "a\nb\n"), "a\nb|\n", "the last line before it")
+        XCTAssertNil(BufferDiff.lineMap(from: "a\n", to: "zzz\n").place(of: 0))
+        XCTAssertNil(BufferDiff.lineMap(from: "a\n", to: "").place(of: 0))
+        XCTAssertNil(BufferDiff.lineMap(from: "", to: "a\n").place(of: 0))
+    }
+
+    func testAPlaceInTextsTooDifferentToCompare() throws {
+        let lines = (0..<9_000).map { "old \($0 * 7_919 % 9_000)" }
+        let others = (0..<9_000).map { "new \($0 * 7_919 % 9_000)" }
+        let old = (lines[..<6_000] + ["```", "The mark", "```"] + lines[6_000...]).joined(separator: "\n")
+        let new = (["```", "x", "```"] + others[..<7_000] + ["The mark"] + others[7_000...]).joined(separator: "\n")
+        let map = BufferDiff.lineMap(from: old, to: new)
+        XCTAssertFalse(map.isComplete)
+        let mark = (old: (old as NSString).range(of: "The mark").location, new: (new as NSString).range(of: "The mark").location)
+        for (offset, shift) in [(mark.old + 3, 3), (mark.old - 4, 0), (mark.old + 9, 0)] {
+            let place = try XCTUnwrap(map.place(of: offset))
+            XCTAssertEqual(place.old, mark.old + shift)
+            XCTAssertEqual(place.new, mark.new + shift)
+        }
+
+        let unrelated = BufferDiff.lineMap(from: lines.joined(separator: "\n"), to: others[..<4_500].joined(separator: "\n"))
+        XCTAssertFalse(unrelated.isComplete)
+        XCTAssertNil(unrelated.place(of: 0))
+        let third = (lines[..<3_000].joined(separator: "\n") as NSString).length + 1
+        XCTAssertEqual(unrelated.placeByShare(of: third), (others[..<1_500].joined(separator: "\n") as NSString).length + 1)
+    }
+
+    /// Mixed line endings will go by these ranges too.
+    func testLinesOutsideTheChangesAreTheSame() {
+        let vocabulary = ["alpha", "beta", "", "emoji 👩‍👩‍👧‍👦", "café"]
+        var rng = SplitMix64(seed: 0x9)
+        for _ in 0..<200 {
+            let texts = (0..<2).map { _ in
+                (0..<Int(rng.next() % 14)).map { _ in vocabulary[Int(rng.next() % 5)] }.joined(separator: "\n")
+            }
+            let map = BufferDiff.lineMap(from: texts[0], to: texts[1])
+            var (old, new) = (0, 0)
+            for change in map.changes + [LineMap.Change(old: map.old.lines.count..<map.old.lines.count, new: map.new.lines.count..<map.new.lines.count)] {
+                XCTAssertEqual(map.old.lines[old..<change.old.lowerBound], map.new.lines[new..<change.new.lowerBound], "\(texts)")
+                (old, new) = (change.old.upperBound, change.new.upperBound)
+            }
+            for offset in 0...texts[0].utf16.count {
+                if let place = map.place(of: offset) {
+                    XCTAssertLessThanOrEqual(place.new, texts[1].utf16.count, "\(texts), \(offset)")
+                }
+            }
+        }
+    }
+
     func testAtomicFileWriterReplacesOnlyWhatItMay() throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-replace-tests-\(UUID().uuidString)", isDirectory: true)
@@ -545,6 +621,75 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: path), "/dev/null")
     }
 
+    func testFollowingLinksFindsTheFileAndChangesNothing() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-link-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("a/b"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = String(cString: realpath(base.path(percentEncoded: false), nil))
+        let links = [
+            "one": "real.md", "two": "one", "gone": "missing.md", "folder": "a/b", "a/b/up": "../real.md",
+            "noFolder": "x/y.md", "self": "self", "left": "right", "right": "left", "viaSelf": "self/x.md"
+        ]
+        for (name, target) in links {
+            try FileManager.default.createSymbolicLink(atPath: "\(root)/\(name)", withDestinationPath: target)
+        }
+        for index in 1...33 {
+            let target = index == 1 ? "real.md" : "chain\(index - 1)"
+            try FileManager.default.createSymbolicLink(atPath: "\(root)/chain\(index)", withDestinationPath: target)
+        }
+        try Data("real".utf8).write(to: URL(fileURLWithPath: "\(root)/real.md"))
+
+        func end(of name: String) throws -> String {
+            try AtomicFileWriter.followingLinks(base.appendingPathComponent(name)).path(percentEncoded: false)
+        }
+        for name in ["real.md", "one", "two", "chain32"] {
+            XCTAssertEqual(try end(of: name), "\(root)/real.md", name)
+        }
+        XCTAssertEqual(try end(of: "gone"), "\(root)/missing.md")
+        XCTAssertEqual(try end(of: "new.md"), "\(root)/new.md")
+        XCTAssertEqual(try end(of: "folder/up"), "\(root)/a/real.md", "“..” starts at the real folder")
+        for name in ["self", "left", "viaSelf", "chain33"] {
+            XCTAssertThrowsError(try end(of: name)) { error in
+                guard case AtomicFileWriterError.linksInACircle = error else {
+                    return XCTFail("\(name): \(error)")
+                }
+            }
+        }
+        for name in ["noFolder", "x/y.md"] {
+            XCTAssertThrowsError(try end(of: name)) { error in
+                guard case AtomicFileWriterError.folderMissing = error else {
+                    return XCTFail("\(name): \(error)")
+                }
+            }
+        }
+        for (name, target) in links {
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: "\(root)/\(name)"), target)
+        }
+    }
+
+    /// What a crash right before the rename leaves behind.
+    func testUntilTheRenameTheOldFileIsWhole() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("galley-crash-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("far"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let link = folder.appendingPathComponent("link.md")
+        let real = folder.appendingPathComponent("far/real.md")
+        try Data("old".utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "far/real.md")
+
+        var isChecked = false
+        _ = try AtomicFileWriter.write(Data("new".utf8), to: AtomicFileWriter.followingLinks(link)) { _ in
+            isChecked = true
+            XCTAssertEqual(try? String(contentsOf: real, encoding: .utf8), "old")
+            XCTAssertEqual(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path), "far/real.md")
+        }
+        XCTAssertTrue(isChecked)
+        XCTAssertEqual(try String(contentsOf: real, encoding: .utf8), "new")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("far").path), ["real.md"])
+    }
+
     func testAtomicFileWriterLifecyclePermissionsXattrsAndCleanup() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("galley-atomic-tests-\(UUID().uuidString)", isDirectory: true)
@@ -612,11 +757,14 @@ final class CodecTests: XCTestCase {
         let emptySize = Darwin.getxattr(newFileURL.path(percentEncoded: false), "com.galley.empty", nil, 0, 0, XATTR_NOFOLLOW)
         XCTAssertEqual(emptySize, 0)
 
-        let overrideResult = try AtomicFileWriter.write(Data("override".utf8), to: newFileURL, permissions: 0o600)
-        XCTAssertEqual(overrideResult.posixPermissions, 0o600)
-        var overrideStat = stat()
-        XCTAssertEqual(Darwin.lstat(newFileURL.path(percentEncoded: false), &overrideStat), 0)
-        XCTAssertEqual(UInt16(overrideStat.st_mode & 0o7777), 0o600)
+        let privateFileURL = tempDir.appendingPathComponent("private.md")
+        for text in ["new", "again"] {
+            let result = try AtomicFileWriter.write(Data(text.utf8), to: privateFileURL, permissionsOfNewFile: 0o600)
+            XCTAssertEqual(result.posixPermissions, text == "new" ? 0o600 : 0o640, "an existing file keeps its own")
+            XCTAssertEqual(Darwin.lstat(privateFileURL.path(percentEncoded: false), &postStat), 0)
+            XCTAssertEqual(UInt16(postStat.st_mode & 0o7777), result.posixPermissions)
+            XCTAssertEqual(Darwin.chmod(privateFileURL.path(percentEncoded: false), mode_t(0o640)), 0)
+        }
 
         let blockingDir = tempDir.appendingPathComponent("existing-subdir")
         try FileManager.default.createDirectory(at: blockingDir, withIntermediateDirectories: true)

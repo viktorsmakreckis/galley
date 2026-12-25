@@ -672,7 +672,7 @@ final class ConcealmentTests: XCTestCase {
           * level two
             + level three
         1. first ordered
-           2) nested ordered
+           1) nested ordered
 
         > - quoted item
         >   - nested quoted
@@ -689,7 +689,7 @@ final class ConcealmentTests: XCTestCase {
                 .unordered(.star),
                 .unordered(.plus),
                 .ordered(number: 1, delimiter: .dot),
-                .ordered(number: 2, delimiter: .parenthesis),
+                .ordered(number: 1, delimiter: .parenthesis),
                 .unordered(.minus),
                 .unordered(.minus),
             ]
@@ -697,11 +697,11 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertTrue(plan.listItems.allSatisfy { !$0.hasTaskCheckbox })
         XCTAssertEqual(
             plan.listItems.map { sliceUTF16(markdown, range: $0.markerRange) },
-            ["-", "*", "+", "1.", "2)", "-", "-"]
+            ["-", "*", "+", "1.", "1)", "-", "-"]
         )
         XCTAssertEqual(
             plan.listItems.map { sliceUTF16(markdown, range: $0.prefixRange) },
-            ["- ", "  * ", "    + ", "1. ", "   2) ", "- ", "  - "]
+            ["- ", "  * ", "    + ", "1. ", "   1) ", "- ", "  - "]
         )
 
         let listConcealed = plan.concealedSpans.filter { $0.kind == .listMarker }
@@ -713,7 +713,7 @@ final class ConcealmentTests: XCTestCase {
         )
 
         let orderedSemantic = plan.semanticSpans.filter { $0.kind == .orderedListMarker }
-        XCTAssertEqual(orderedSemantic.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "2)"])
+        XCTAssertEqual(orderedSemantic.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "1)"])
 
         for marker in plan.hangingMarkers {
             for span in plan.concealedSpans {
@@ -744,7 +744,7 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertEqual(proseLines[1], "level two")
         XCTAssertEqual(proseLines[2], "level three")
         XCTAssertEqual(proseLines[3], "1. first ordered")
-        XCTAssertEqual(proseLines[4], "   2) nested ordered")
+        XCTAssertEqual(proseLines[4], "   1) nested ordered")
         XCTAssertEqual(proseLines[6], "> quoted item")
         XCTAssertEqual(proseLines[7], "> nested quoted")
 
@@ -1108,8 +1108,17 @@ final class ConcealmentTests: XCTestCase {
         )
         XCTAssertEqual(
             multiRowPlan.pipeTables[0].rows.map(\.isActive),
-            [false, true, true, true, false]
+            [false, false, false, false, false]
         )
+        for (open, row) in [(multiRowSelection.lowerBound, 1), (multiRowSelection.upperBound, 3)] {
+            let plan = ConcealmentPlan.build(
+                engine: gridEngine,
+                selection: multiRowSelection,
+                openTableRow: .at(open),
+                chromeMode: .technicalIDE
+            )
+            XCTAssertEqual(plan.pipeTables[0].rows.map(\.isActive), (0..<5).map { $0 == row })
+        }
 
         let indentedTable = gridBaseline.pipeTables[1]
         XCTAssertEqual(indentedTable.columnAlignments, [.none, .none])
@@ -1153,6 +1162,60 @@ final class ConcealmentTests: XCTestCase {
         for idx in 1..<tallTable.rows.count {
             XCTAssertLessThan(tallTable.rows[idx - 1].line, tallTable.rows[idx].line)
         }
+    }
+
+    func testTrialTablesPutEveryCellInItsGitHubColumn() throws {
+        for table in try TrialTable.loadAll() {
+            let markdown = table.markdown + "\n# After\n"
+            let engine = DualGrammarEngine(markdown, stabilize: false)
+            let plan = ConcealmentPlan.build(engine: engine, selection: nil, chromeMode: .technicalIDE)
+            XCTAssertEqual(plan.pipeTables.count, 1, table.name)
+            let descriptor = try XCTUnwrap(plan.pipeTables.first, table.name)
+            XCTAssertEqual(descriptor.columnCount, table.header.count, table.name)
+
+            let shown = descriptor.rows.filter { $0.kind != .delimiter }.map { row in
+                let cells = row.cells.prefix(descriptor.columnCount).map { cell in
+                    sliceUTF16(markdown, range: cell.contentRange)
+                }
+                return cells + Array(repeating: "", count: descriptor.columnCount - cells.count)
+            }
+            let expected = [table.header] + table.rows
+            let withoutMarkup = shown.map { row in
+                row.map { cell in
+                    let isWholeCodeSpan = cell.count > 1 && cell.hasPrefix("`") && cell.hasSuffix("`")
+                    return (isWholeCodeSpan ? String(cell.dropFirst().dropLast()) : cell)
+                        .replacingOccurrences(of: "\\|", with: "|")
+                }
+            }
+            XCTAssertEqual(withoutMarkup, expected, table.name)
+            XCTAssertEqual(DocumentSymbolExtractor.extract(from: engine).map(\.title), ["After"], table.name)
+        }
+    }
+
+    func testClosedCodeBlockEndsAtItsClosingFence() throws {
+        for prefix in ["  ", "> ", "> > ", "  > "] {
+            let lead = prefix.hasPrefix(" ") ? "- item\n\n" : ""
+            let closed = "\(lead)\(prefix)```sh\n\(prefix)run\n\(prefix)```\n\(prefix)**after**\n"
+            let plan = ConcealmentPlan.build(
+                engine: DualGrammarEngine(closed, stabilize: false),
+                selection: nil,
+                chromeMode: .technicalIDE
+            )
+            let block = try XCTUnwrap(plan.fencedCodeBlocks.first, closed)
+            XCTAssertEqual(sliceUTF16(closed, range: block.fullRange), "```sh\n\(prefix)run\n\(prefix)```", closed)
+            XCTAssertEqual(plan.concealedSpans.filter { $0.kind == .strongEmphasis }.count, 2, closed)
+        }
+
+        let open = "- item\n\n  ```sh\n  run\n  **code**\n\nAfter\n"
+        let plan = ConcealmentPlan.build(
+            engine: DualGrammarEngine(open, stabilize: false),
+            selection: nil,
+            chromeMode: .technicalIDE
+        )
+        let block = try XCTUnwrap(plan.fencedCodeBlocks.first)
+        XCTAssertNil(block.closingDelimiterRange)
+        XCTAssertTrue(sliceUTF16(open, range: block.fullRange).hasPrefix("```sh\n  run\n  **code**"))
+        XCTAssertFalse(sliceUTF16(open, range: block.fullRange).contains("After"))
     }
 
     func testTier1YAMLAndTOMLFrontmatter() throws {

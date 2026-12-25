@@ -12,8 +12,17 @@ public final class WarmWorkspaceStack {
     /// this is zero the editor keeps its document: it isn't evicted, and closing it, opening another
     /// file in it and quitting wait.
     var unfinishedSaves = 0
-    var lastSave: Task<Void, Never>?
-    var fileBeingSaved: URL?
+    /// The last save to each file. One that is stuck holds up no save to another place.
+    var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
+    /// The oldest comes first.
+    var filesBeingSaved: [URL] = []
+    /// Those of them that are written in place. Until such a write has ended, its file may hold no whole text.
+    var filesWrittenInPlace: [URL] = []
+    /// What the last Save As gives the document, until that has ended.
+    var nextFile: CanonicalFilePath? {
+        didSet { editorController.nextFile = nextFile }
+    }
+    var saveAsCount = 0
     /// The SHA-256 of what the saves so far have written, until none is left. A save that was asked for
     /// before one of these may replace it.
     var writtenVersions: [CanonicalFilePath: Data] = [:]
@@ -41,14 +50,14 @@ public struct DehydratedWorkspaceState {
     public let wordCount: Int
     public let bufferSyncState: BufferSyncState?
     public let conflictBannerState: ConflictBannerState
-    public let scrollY: CGFloat
-    public let selectionUTF16Range: NSRange
+    let place: DocumentPlace?
+    let verticalScrollOffset: CGFloat
     public let chromeMode: EditorChromeMode
     public let scratchDirty: Bool
     public let undoController: WorkspaceUndoController
     public var needsExternalReloadEvaluation: Bool
 
-    public init(
+    init(
         detachedEditorController: GalleyEditorController,
         lineNumberGutterView: LineNumberGutterView,
         gapBuffer: UTF8GapBuffer,
@@ -57,8 +66,8 @@ public struct DehydratedWorkspaceState {
         wordCount: Int,
         bufferSyncState: BufferSyncState?,
         conflictBannerState: ConflictBannerState,
-        scrollY: CGFloat,
-        selectionUTF16Range: NSRange,
+        place: DocumentPlace?,
+        verticalScrollOffset: CGFloat,
         chromeMode: EditorChromeMode,
         scratchDirty: Bool,
         undoController: WorkspaceUndoController,
@@ -72,8 +81,8 @@ public struct DehydratedWorkspaceState {
         self.wordCount = wordCount
         self.bufferSyncState = bufferSyncState
         self.conflictBannerState = conflictBannerState
-        self.scrollY = scrollY
-        self.selectionUTF16Range = selectionUTF16Range
+        self.place = place
+        self.verticalScrollOffset = verticalScrollOffset
         self.chromeMode = chromeMode
         self.scratchDirty = scratchDirty
         self.undoController = undoController
@@ -89,6 +98,8 @@ public final class EmptyEditorShellPool {
     }
 
     private var pooledShells: [PooledShell] = []
+    /// Hears of every edit in every editor from here.
+    weak var recovery: RecoveryKeeper?
 
     public private(set) var allocations: Int = 0
     public private(set) var recycles: Int = 0
@@ -129,6 +140,15 @@ public final class EmptyEditorShellPool {
             documentIO: documentIO,
             autoWatchOpenedFiles: false
         )
+        if let recovery {
+            editorController.onUnsavedTextChange = { [weak recovery] isSaved in
+                if isSaved {
+                    recovery?.updateSoon()
+                } else {
+                    recovery?.textDidChange()
+                }
+            }
+        }
         let gutterView = LineNumberGutterView(frame: .zero, editorController: editorController)
         allocations += 1
         return (editorController, gutterView, false)

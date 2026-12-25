@@ -3,53 +3,14 @@ import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
-@MainActor
-private struct Drawing {
-    static let scale = 2
-    let bitmap: NSBitmapImageRep
-    /// Asking the bitmap for these again would keep it alive until the test ends, and each takes 8 MB.
-    private let pixels: UnsafeMutablePointer<UInt8>
-
-    init(of view: NSView) {
-        let size = view.bounds.size
-        bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * Self.scale, pixelsHigh: Int(size.height) * Self.scale,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        )!
-        bitmap.size = size
-        pixels = autoreleasepool { [bitmap] in
-            view.effectiveAppearance.performAsCurrentDrawingAppearance {
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-            }
-            return bitmap.bitmapData!
-        }
-    }
-
-    func color(_ x: Int, _ y: Int) -> (Int, Int, Int) {
-        let pixel = pixels + y * bitmap.bytesPerRow + x * bitmap.bitsPerPixel / 8
-        return (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
-    }
-
-    func contrast(_ a: (Int, Int, Int), _ b: (Int, Int, Int)) -> Double {
-        func luminance(_ color: (Int, Int, Int)) -> Double {
-            func linear(_ value: Int) -> Double {
-                let value = Double(value) / 255
-                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-            }
-            return 0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2)
-        }
-        let (a, b) = (luminance(a), luminance(b))
-        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
-    }
-
+private extension Shot {
     /// The columns with text in them, and the highest contrast between the text and the ground.
     func text(in box: Box) -> (columns: ClosedRange<Int>, contrast: Double)? {
         let ground = color((box.minX + box.maxX) / 2, box.minY + 4)
         var columns: [Int] = []
         var best = 1.0
         for x in box.minX + 3...box.maxX - 3 {
-            let contrasts = (box.minY + 3...box.maxY - 3).map { contrast(color(x, $0), ground) }
+            let contrasts = (box.minY + 3...box.maxY - 3).map { Self.contrast(color(x, $0), ground) }
             if contrasts.max()! > 1.8 {
                 columns.append(x)
                 best = max(best, contrasts.max()!)
@@ -62,30 +23,6 @@ private struct Drawing {
         let ground = color((box.minX + box.maxX) / 2, box.minY + 4)
         return (box.minY + 3...box.maxY - 3).count { y in
             !(box.minX + 3...box.maxX - 3).contains { !Self.differ(color($0, y), ground, by: 2) }
-        }
-    }
-
-    typealias Box = (minX: Int, maxX: Int, minY: Int, maxY: Int)
-
-    func box(differingFrom other: Drawing) -> Box? {
-        var box: Box?
-        for y in rows(differingFrom: other) {
-            for x in 0..<bitmap.pixelsWide where Self.differ(color(x, y), other.color(x, y)) {
-                let old = box ?? (x, x, y, y)
-                box = (min(old.minX, x), max(old.maxX, x), min(old.minY, y), max(old.maxY, y))
-            }
-        }
-        return box
-    }
-
-    static func differ(_ a: (Int, Int, Int), _ b: (Int, Int, Int), by limit: Int = 24) -> Bool {
-        max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) > limit
-    }
-
-    func rows(differingFrom other: Drawing) -> [Int] {
-        (0..<bitmap.pixelsHigh).filter {
-            let start = $0 * bitmap.bytesPerRow
-            return memcmp(pixels + start, other.pixels + start, bitmap.bytesPerRow) != 0
         }
     }
 }
@@ -123,12 +60,12 @@ final class FindDrawingEditorTests: XCTestCase {
         "right to left": "مرحبا HHH بالعالم\n"
     ]
 
-    private func draw(_ match: UTF16Range, current: Bool, in editor: EditorHarness) -> (plain: Drawing, highlighted: Drawing) {
+    private func draw(_ match: UTF16Range, current: Bool, in editor: EditorHarness) -> (plain: Shot, highlighted: Shot) {
         let delegate = editor.controller.layoutManagerDelegate
         let images = [MatchHighlights.none, MatchHighlights(ranges: [match], currentIndex: current ? 0 : nil)].map {
             delegate.matchHighlights = $0
             editor.textView.redrawVisibleText()
-            return Drawing(of: editor.controller.scrollView)
+            return Shot(of: editor.controller.scrollView)
         }
         return (images[0], images[1])
     }
@@ -197,13 +134,13 @@ final class FindDrawingEditorTests: XCTestCase {
                 let (middleX, middleY) = ((box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2)
                 let ground = plain.color(middleX, box.minY)
                 let edges = [(middleX, box.minY), (middleX, box.maxY), (box.minX, middleY), (box.maxX, middleY)].map {
-                    plain.contrast(highlighted.color($0.0, $0.1), ground)
+                    Shot.contrast(highlighted.color($0.0, $0.1), ground)
                 }
                 XCTAssertGreaterThan(edges.min()!, 3, "\(name): \(edges)")
 
                 let current = draw(match, current: true, in: editor).highlighted.color(middleX, box.minY + 4)
                 let border = highlighted.color(middleX, box.minY)
-                XCTAssertGreaterThan(plain.contrast(current, ground), 2 * plain.contrast(border, ground), name)
+                XCTAssertGreaterThan(Shot.contrast(current, ground), 2 * Shot.contrast(border, ground), name)
             }
         }
     }
@@ -218,19 +155,13 @@ final class FindDrawingEditorTests: XCTestCase {
                 let (plain, highlighted) = draw(UTF16Range(nsRange: editor.range("HHH"))!, current: false, in: editor)
                 let found = try XCTUnwrap(plain.box(differingFrom: highlighted), "\(place) \(mode) has no highlight")
                 let background = plain.color(found.minX, found.minY + 1)
-                let inked = (found.minY...found.maxY).filter { y in
-                    (found.minX...found.maxX).contains { Drawing.differ(plain.color($0, y), background) }
-                }
-                let above = Double(inked.first! - found.minY) / Double(Drawing.scale)
-                let below = Double(found.maxY - inked.last!) / Double(Drawing.scale)
-                XCTAssertEqual(above, below, accuracy: 1, "\(place) \(mode)")
-                XCTAssertGreaterThan(above, 1.5, "\(place) \(mode)")
-                XCTAssertLessThan(above, 6.5, "\(place) \(mode)")
-                let inkedColumns = (found.minX...found.maxX).filter { x in
-                    (found.minY...found.maxY).contains { Drawing.differ(plain.color(x, $0), background) }
-                }
-                XCTAssertLessThan(inkedColumns.first! - found.minX, 3 * Drawing.scale, "\(place) \(mode)")
-                XCTAssertLessThan(found.maxX - inkedColumns.last!, 3 * Drawing.scale, "\(place) \(mode)")
+                let ink = try XCTUnwrap(plain.ink(in: found, on: background, by: 24), "\(place) \(mode)")
+                let space = plain.space(around: ink, in: found)
+                XCTAssertEqual(space.above, space.below, accuracy: 1, "\(place) \(mode)")
+                XCTAssertGreaterThan(space.above, 1.5, "\(place) \(mode)")
+                XCTAssertLessThan(space.above, 6.5, "\(place) \(mode)")
+                XCTAssertLessThan(space.left, 3, "\(place) \(mode)")
+                XCTAssertLessThan(space.right, 3, "\(place) \(mode)")
             }
         }
     }
@@ -279,12 +210,12 @@ final class FindDrawingEditorTests: XCTestCase {
                 let editor = openEditor("Intro\n\n\(text)\n\nLast\n")
                 defer { editor.window.close() }
                 editor.controller.setChromeMode(mode)
-                let plain = Drawing(of: editor.controller.scrollView)
+                let plain = Shot(of: editor.controller.scrollView)
                 editor.controller.layoutManagerDelegate.matchHighlights = MatchHighlights(
                     ranges: [UTF16Range(nsRange: editor.range(mark))!], currentIndex: nil
                 )
                 editor.textView.redrawVisibleText()
-                XCTAssertFalse(plain.rows(differingFrom: Drawing(of: editor.controller.scrollView)).isEmpty, "\(mark) \(mode)")
+                XCTAssertFalse(plain.rows(differingFrom: Shot(of: editor.controller.scrollView)).isEmpty, "\(mark) \(mode)")
             }
         }
     }
@@ -298,11 +229,11 @@ final class FindDrawingEditorTests: XCTestCase {
             editor.layout()
         }
         let view = editor.controller.scrollView
-        let plain = Drawing(of: view)
+        let plain = Shot(of: view)
         let match = UTF16Range(nsRange: editor.range("end"))!
         editor.controller.layoutManagerDelegate.matchHighlights = MatchHighlights(ranges: [match], currentIndex: nil)
         editor.textView.redrawVisibleText()
-        XCTAssertFalse(plain.rows(differingFrom: Drawing(of: view)).isEmpty)
+        XCTAssertFalse(plain.rows(differingFrom: Shot(of: view)).isEmpty)
     }
 
     func testMatchesAreDrawnInEveryPartOfALineHigherThanTheWindow() {
@@ -312,17 +243,17 @@ final class FindDrawingEditorTests: XCTestCase {
         for location in [0, 5, 8_250, 16_494] {
             let word = NSRange(location: location, length: 4)
             editor.select(word)
-            editor.controller.reveal(word)
+            editor.controller.jump(to: word, placing: .center)
             editor.waitForScrolling()
             editor.select(NSRange(location: editor.text.utf16.count, length: 0))
             highlights.matchHighlights = .none
             editor.textView.redrawVisibleText()
-            let plain = Drawing(of: view)
+            let plain = Shot(of: view)
             highlights.matchHighlights = MatchHighlights(ranges: [UTF16Range(nsRange: word)!], currentIndex: nil)
             editor.textView.redrawVisibleText()
-            let rows = plain.rows(differingFrom: Drawing(of: view))
+            let rows = plain.rows(differingFrom: Shot(of: view))
             XCTAssertFalse(rows.isEmpty, "\(location)")
-            XCTAssertLessThan(rows.count, 30 * Drawing.scale, "one line at \(location)")
+            XCTAssertLessThan(rows.count, 30 * plain.scale, "one line at \(location)")
         }
     }
 
@@ -347,12 +278,12 @@ final class FindDrawingEditorTests: XCTestCase {
                     editor.textView.showsSelectionAsMatch = true
                     highlights.matchHighlights = .none
                     editor.textView.redrawVisibleText()
-                    let plain = Drawing(of: view)
+                    let plain = Shot(of: view)
                     highlights.matchHighlights = MatchHighlights(ranges: [UTF16Range(nsRange: range)!], currentIndex: 0)
                     editor.controller.layoutVisibleViewport()
                     editor.textView.redrawVisibleText()
                     XCTAssertFalse(
-                        plain.rows(differingFrom: Drawing(of: view)).isEmpty,
+                        plain.rows(differingFrom: Shot(of: view)).isEmpty,
                         "\(character!.debugDescription) of \(text.debugDescription) in \(mode)"
                     )
                 }

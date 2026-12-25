@@ -9,6 +9,9 @@ final class KeyWindow: NSWindow {
     var editorController: GalleyEditorController?
     override var isKeyWindow: Bool { isKey }
     override var canBecomeKey: Bool { true }
+    /// AppKit asks this before it paints a selection in the color of a window with the focus. A test process is never
+    /// active, so the answer would always be no.
+    @objc func hasKeyAppearance() -> Bool { isKey }
 
     override func close() {
         editorController?.stopWatching()
@@ -37,6 +40,8 @@ final class EditorHarness {
     var textView: GalleyTextView { controller.textView }
     var text: String { textView.galleyTextStorage.string }
     var scrollY: CGFloat { controller.scrollView.contentView.bounds.origin.y }
+    /// Stands still unless a test moves it, so a slow machine never looks like a pause in typing.
+    var typingTime = ContinuousClock.now
 
     init(_ text: String, width: CGFloat = 1_000) {
         TestApplication.start()
@@ -54,6 +59,7 @@ final class EditorHarness {
         window.makeFirstResponder(controller.textView)
         controller.loadDocument(text: text, stabilize: true)
         textView.onFollowLink = { [unowned self] in followed.append($0) }
+        textView.typingClock = { [unowned self] in typingTime }
         layout()
     }
 
@@ -138,7 +144,7 @@ final class EditorHarness {
             return
         }
         let up = event(.leftMouseUp, at: release ?? point, modifiers)
-        guard waitUntilQueueKeepsPlace(of: up) else {
+        guard Self.waitUntilQueueKeepsPlace(of: up) else {
             XCTFail("the mouse up does not come out of the queue where it went in", file: file, line: line)
             return
         }
@@ -153,7 +159,7 @@ final class EditorHarness {
     /// Until the window server has a new window, some milliseconds after `orderBack`, macOS 26 hands an event back from
     /// the queue as if that window were in the top left corner of the screen. The mouse up would then land somewhere
     /// else than the mouse down. Nobody can click a window that early.
-    private func waitUntilQueueKeepsPlace(of event: NSEvent) -> Bool {
+    static func waitUntilQueueKeepsPlace(of event: NSEvent) -> Bool {
         let deadline = Date(timeIntervalSinceNow: 5)
         while Date() < deadline {
             NSApp.postEvent(event, atStart: true)
@@ -212,6 +218,7 @@ final class EditorHarness {
     enum Key {
         case enter
         case shiftEnter
+        case controlEnter
         case tab
         case backtab
         case escape
@@ -221,15 +228,20 @@ final class EditorHarness {
     /// It goes through the queue first, because that is what sets `NSApp.currentEvent`.
     func press(_ key: Key) {
         let (characters, keyCode): (String, UInt16) = switch key {
-        case .enter, .shiftEnter: ("\r", 36)
+        case .enter, .shiftEnter, .controlEnter: ("\r", 36)
         case .tab: ("\t", 48)
         case .backtab: ("\u{19}", 48)
         case .escape: ("\u{1B}", 53)
         }
+        let modifiers: NSEvent.ModifierFlags = switch key {
+        case .backtab, .shiftEnter: .shift
+        case .controlEnter: .control
+        case .enter, .tab, .escape: []
+        }
         let event = NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: key == .backtab || key == .shiftEnter ? .shift : [],
+            modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber,
             context: nil,

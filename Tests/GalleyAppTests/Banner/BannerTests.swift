@@ -259,7 +259,52 @@ final class BannerTests: XCTestCase {
         XCTAssertFalse(banner.isRefreshTimerActive)
     }
 
-    func testCleanAutoReloadPreservesExactScrollYAndClampsSelectionSafely() async throws {
+    func testTheBarAboutADeletedFileFitsAnyWidthAndKeepsTheFocus() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-bar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let name = "A rather long name for the notes of a meeting that never seems to end.md"
+        let fileURL = folder.appendingPathComponent(name)
+        try Data("text\n".utf8).write(to: fileURL)
+        let editor = HostedEditor(autoWatchOpenedFiles: false)
+        defer { editor.tearDown() }
+        try editor.controller.loadFile(at: fileURL)
+        let scrollView = try XCTUnwrap(editor.controller.scrollView as? GalleyEditorScrollView)
+        let bar = scrollView.fileDeletedBannerView
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertEqual(bar.accessibilityChildren()?.count, 0)
+
+        editor.controller.fileWentMissing()
+        for width in [320.0, 640, 1_400] {
+            editor.window.setContentSize(NSSize(width: width, height: 500))
+            scrollView.tile()
+            bar.layoutSubtreeIfNeeded()
+            XCTAssertEqual(bar.frame.width, scrollView.bounds.width)
+            XCTAssertEqual(bar.frame.height, FileDeletedBannerView.preferredHeight)
+            XCTAssertFalse(bar.frame.intersects(scrollView.contentView.frame), "the bar covers text at \(width)")
+            let card = try XCTUnwrap(bar.titleLabel.superview)
+            for view in [bar.titleLabel, bar.saveAgainButton, bar.closeButton] as [NSView] {
+                XCTAssertTrue(card.bounds.contains(view.frame), "\(view) at \(width)")
+            }
+            XCTAssertFalse(bar.saveAgainButton.frame.intersects(bar.closeButton.frame))
+            XCTAssertFalse(!bar.subtitleLabel.isHidden && bar.subtitleLabel.frame.intersects(bar.titleLabel.frame))
+        }
+        for label in [bar.titleLabel, bar.subtitleLabel] {
+            let cut = label.cell?.expansionFrame(withFrame: label.bounds, in: label)
+            XCTAssertEqual(cut, .zero, "cut off in a wide window: \(label.stringValue)")
+        }
+        XCTAssertTrue(editor.window.firstResponder === editor.controller.textView)
+        XCTAssertEqual(bar.accessibilityLabel(), "“\(name)” was moved or deleted")
+        XCTAssertEqual(bar.accessibilityChildren()?.count, 4)
+        XCTAssertTrue(scrollView.accessibilityChildren()?.contains { $0 as? NSView === bar } == true)
+        XCTAssertEqual(editor.controller.isDirty, true)
+
+        editor.controller.fileCameBack()
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertEqual(editor.controller.isDirty, false)
+    }
+
+    func testCleanAutoReloadPreservesTopLineAndClampsSelectionSafely() async throws {
         let dir = try FileSystemTestSupport.makeTempDirectory(prefix: "galley-banner-clean-reload")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -282,8 +327,8 @@ final class BannerTests: XCTestCase {
         controller.layoutVisibleViewport()
         hosted.window.displayIfNeeded()
 
-        let expectedScrollY = controller.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(expectedScrollY, 1_000)
+        let expectedPosition = controller.readingPosition
+        XCTAssertGreaterThan(controller.verticalScrollOffset, 1_000)
 
         let expectedSelection = NSRange(location: targetRange.lowerBound.rawValue + 6, length: 4)
         controller.setSelection(expectedSelection)
@@ -302,10 +347,14 @@ final class BannerTests: XCTestCase {
         XCTAssertEqual(controller.bufferSyncState?.isDirty, false)
         XCTAssertFalse(hosted.window.isDocumentEdited)
 
-        let scrollYAfterReload = controller.scrollView.contentView.bounds.origin.y
-        XCTAssertEqual(scrollYAfterReload, expectedScrollY, accuracy: 0.01)
-        XCTAssertEqual(controller.textView.selectedRange(), expectedSelection)
-        XCTAssertFalse(controller.textView.undoManager?.canUndo ?? true)
+        XCTAssertLessThanOrEqual(controller.drift(from: expectedPosition), 1)
+        XCTAssertEqual(
+            (updatedText as NSString).substring(from: controller.textView.selectedRange().location),
+            (initialText as NSString).substring(from: expectedSelection.location),
+            "the selection moves with its text"
+        )
+        XCTAssertEqual(controller.textView.selectedRange().length, expectedSelection.length)
+        XCTAssertEqual(controller.textView.undoManager?.undoMenuItemTitle, "Undo Reload from Disk")
         assertTextKit2Invariants(controller)
 
         let emojiText = "Hi 😀"

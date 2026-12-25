@@ -154,6 +154,7 @@ final class DomainModelsTests: XCTestCase {
             .copyMarkdown,
             .copyRenderedRichText,
             .copyPathAndHeadingReference,
+            .pasteAsIs,
             .toggleBold,
             .toggleItalic,
             .toggleStrikethrough,

@@ -12,6 +12,9 @@ enum TestApplication {
     }()
 
     static func start() {
+        // While the display sleeps, the animation of an opening window never ends, and each one keeps a thread busy.
+        // After some fifty windows nothing else would run in the background.
+        UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
         _ = NSApplication.shared
         _ = leftoverWindowCheck
     }

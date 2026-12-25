@@ -102,6 +102,7 @@ internal final class EditorStageView: NSView {
     private(set) var editorScrollView: NSScrollView
     private(set) var lineNumberGutterView: LineNumberGutterView
     weak var editorTextView: GalleyTextView?
+    let missingView = MissingWorkspaceView(frame: .zero)
 
     private var currentMode: EditorChromeMode = .monospaceWriter
     private var floatingPopoverMinXInStage: CGFloat?
@@ -125,6 +126,7 @@ internal final class EditorStageView: NSView {
 
         addSubview(editorScrollView)
         addSubview(lineNumberGutterView)
+        addSubview(missingView)
         applyAppearanceColors()
     }
 
@@ -159,6 +161,7 @@ internal final class EditorStageView: NSView {
             || lineNumberGutterView.superview !== self
         {
             editorScrollView.removeFromSuperview()
+            editorScrollView.isHidden = false
             lineNumberGutterView.removeFromSuperview()
 
             editorScrollView = editorController.scrollView
@@ -168,8 +171,8 @@ internal final class EditorStageView: NSView {
             editorScrollView.translatesAutoresizingMaskIntoConstraints = true
             editorScrollView.autoresizingMask = []
 
-            addSubview(editorScrollView)
-            addSubview(lineNumberGutterView)
+            addSubview(editorScrollView, positioned: .below, relativeTo: missingView)
+            addSubview(lineNumberGutterView, positioned: .below, relativeTo: missingView)
         } else {
             editorTextView = editorController.textView
         }
@@ -188,7 +191,8 @@ internal final class EditorStageView: NSView {
     ) {
         currentMode = mode
         floatingPopoverMinXInStage = visibility.showsFloatingOutlinePopover ? floatingPopoverMinX : nil
-        lineNumberGutterView.isHidden = !visibility.showsLineNumberGutter
+        editorScrollView.isHidden = !missingView.isHidden
+        lineNumberGutterView.isHidden = !visibility.showsLineNumberGutter || !missingView.isHidden
         layoutStageFrames()
     }
 
@@ -235,7 +239,7 @@ internal final class EditorStageView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let textView = editorTextView, window?.firstResponder !== textView {
+        if missingView.isHidden, let textView = editorTextView, window?.firstResponder !== textView {
             window?.makeFirstResponder(textView)
         }
         super.mouseDown(with: event)
@@ -244,6 +248,7 @@ internal final class EditorStageView: NSView {
     private func layoutStageFrames() {
         let width = bounds.width
         let height = bounds.height
+        missingView.frame = bounds
 
         let scrollFrame: NSRect
         switch currentMode {
@@ -563,6 +568,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
     public var askAboutUnsavedChanges: UnsavedChangesPrompt = SavePrompts.showUnsavedChangesSheet
     public var askWhereToSave: SaveLocationPrompt = SavePrompts.showSavePanel
+    public var askAboutLink: LinkPrompt = SavePrompts.showLinkSheet
 
     public var workspaces: [WorkspaceSession] {
         workspaceCoordinator.workspaces
@@ -574,6 +580,15 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     public var activeWorkspace: WorkspaceSession? {
         workspaceCoordinator.activeWorkspace
+    }
+
+    /// Whether there is a text that commands can work on.
+    var hasOpenDocument: Bool {
+        activeWorkspace.map { !$0.isPendingRestore } ?? false
+    }
+
+    var missingView: MissingWorkspaceView {
+        chromeRootView.editorStageView.missingView
     }
 
     public var warmCacheStats: WarmWorkspaceCacheStats {
@@ -610,7 +625,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     public var isDocumentDirty: Bool {
         if activeFileURL != nil {
-            return editorController.bufferSyncState?.isDirty ?? false
+            return editorController.isDirty ?? false
         }
         return scratchDirty
     }
@@ -622,6 +637,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     internal let chromeRootView: ChromeRootView
     private(set) lazy var fileLifecycle = FileLifecycleCoordinator(controller: self)
 
+    /// The empty editor on screen when nothing is open, and under the page about a missing Workspace.
     private var unusedPlaceholderStack: WarmWorkspaceStack?
     private var mountedWorkspaceId: WorkspaceID?
     private var isUpdatingSplitViewProgrammatically = false
@@ -639,6 +655,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO(),
         autoWatchFiles: Bool = true,
         sessionStore: SessionStore = SessionStore(),
+        recoveryStore: RecoveryStore? = nil,
         warmCapacity: Int = WarmWorkspaceCache.defaultWarmCapacity,
         appearanceController: AppearanceController = .shared
     ) {
@@ -667,6 +684,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let coordinator = WorkspaceCoordinator(
             warmCapacity: warmCapacity,
             sessionStore: sessionStore,
+            recoveryStore: recoveryStore,
             documentIO: documentIO,
             autoWatchFiles: autoWatchFiles
         )
@@ -743,14 +761,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         pendingMetadataWorkItem?.cancel()
         pendingMetadataWorkItem = nil
         unbindActiveEditor()
-        if let placeholder = unusedPlaceholderStack {
-            unusedPlaceholderStack = nil
-            workspaceCoordinator.warmCache.shellPool.recycle(
-                editorController: placeholder.editorController,
-                lineNumberGutterView: placeholder.lineNumberGutterView,
-                undoController: placeholder.undoController
-            )
-        }
+        recyclePlaceholder()
         workspaceCoordinator.shutdown()
         mountedWorkspaceId = nil
     }
@@ -799,7 +810,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 initialFileURL: initialFileURL,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
-                window: window,
                 reusableEmptyStack: placeholder
             ) { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
@@ -831,7 +841,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                 at: fileURL,
                 chromeMode: chromeMode,
                 stageFrame: currentStageFrame,
-                window: window,
                 reusableEmptyStack: placeholder
             ) { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
@@ -850,6 +859,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func openFile(at fileURL: URL, onOpened: @escaping () -> Void = {}) throws {
         if let rootURL = activeWorkspace?.workspaceRootURL,
            let relativePath = relativePath(for: fileURL, under: rootURL)
+               ?? WorkspaceCoordinator.writtenPath(for: fileURL, under: rootURL)
         {
             try loadAfterAskingAboutUnsavedEdits(
                 fileURL,
@@ -891,15 +901,24 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         visitTimestamp: TimeInterval,
         onOpened: @escaping () -> Void
     ) throws {
-        guard let session = activeWorkspace, case .warm(let stack) = session.residency else {
+        guard let session = activeWorkspace else {
             return
         }
         let loadNow = { [weak self] in
             guard let self, session === self.activeWorkspace else {
                 return
             }
-            try self.workspaceCoordinator.loadFile(fileURL, into: session, stack: stack)
-            self.applyLoadedFileStateFromSession(session)
+            if let stack = session.warmStack {
+                try self.workspaceCoordinator.openFile(fileURL, in: session, stack: stack)
+                self.applyLoadedFileStateFromSession(session)
+            } else {
+                try self.workspaceCoordinator.openFile(
+                    fileURL,
+                    inPlaceOfMissingFileIn: session,
+                    stageFrame: self.currentStageFrame
+                ) { self.mountWorkspace($0, stack: $1) }
+                self.syncCursorAndStatusFromActiveSession()
+            }
             self.panelCoordinator.recordFileVisit(
                 relativePath: relativePath,
                 workspaceId: session.id,
@@ -908,7 +927,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             onOpened()
         }
 
-        if isDocumentDirty, activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
+        if activeFileURL.map(CanonicalFilePath.init(url:)) == CanonicalFilePath(url: fileURL) {
+            focusEditor()
             onOpened()
             return
         }
@@ -969,8 +989,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func jumpToAnchor(_ anchor: String) throws {
         if anchor.isEmpty {
-            editorController.setSelection(NSRange(location: 0, length: 0))
-            editorController.textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            jump(to: 0)
             return
         }
         refreshMetadataImmediately()
@@ -1013,8 +1032,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             id: id,
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1028,8 +1046,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectWorkspace(
             atZeroBasedIndex: index,
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1042,8 +1059,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectPreviousWorkspace(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1058,8 +1074,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         panelCoordinator.dismissActivePanel(restoreFocus: false)
         syncActiveSessionChromeState()
         let metrics = try workspaceCoordinator.selectNextWorkspace(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1080,7 +1095,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let closed = try workspaceCoordinator.closeWorkspace(
             id: id,
             stageFrame: currentStageFrame,
-            window: window,
             mountAndLayout: { [weak self] session, stack in
                 self?.mountWorkspace(session, stack: stack)
             },
@@ -1106,7 +1120,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     @discardableResult
     public func saveSession() throws -> SessionSnapshot {
         syncActiveSessionChromeState()
-        workspaceCoordinator.captureActiveScrollAndSelection()
         return try workspaceCoordinator.saveSession()
     }
 
@@ -1116,18 +1129,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         syncActiveSessionChromeState()
         unbindActiveEditor()
         mountedWorkspaceId = nil
-        if let placeholder = unusedPlaceholderStack {
-            unusedPlaceholderStack = nil
-            workspaceCoordinator.warmCache.shellPool.recycle(
-                editorController: placeholder.editorController,
-                lineNumberGutterView: placeholder.lineNumberGutterView,
-                undoController: placeholder.undoController
-            )
-        }
+        recyclePlaceholder()
 
         let outcome = try workspaceCoordinator.restoreSession(
-            stageFrame: currentStageFrame,
-            window: window
+            stageFrame: currentStageFrame
         ) { [weak self] session, stack in
             self?.mountWorkspace(session, stack: stack)
         }
@@ -1137,6 +1142,31 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             syncCursorAndStatusFromActiveSession()
         }
         return outcome
+    }
+
+    /// For a start after two crashes. Lists the Workspaces and opens none of them, since one can be the reason.
+    /// `startAsUsual` is what the user gets when they want everything after all.
+    func startSafely(startAsUsual: @escaping () -> Void) {
+        workspaceCoordinator.listSession()
+        let note = openScratchDocument(text: "", chromeMode: .monospaceWriter)
+        editorController.showRecoveryNotice(.safeStart)
+        editorController.onOpenThemAgain = { [weak self, weak note] in
+            guard let self else {
+                return
+            }
+            note?.warmStack?.editorController.showRecoveryNotice(nil)
+            workspaceCoordinator.recovery?.startAgain()
+            startAsUsual()
+            closeIfEmptyUntitled(note)
+        }
+    }
+
+    func openWhatWasOpen() throws {
+        syncActiveSessionChromeState()
+        try workspaceCoordinator.openWhatWasOpen(stageFrame: currentStageFrame) { [weak self] session, stack in
+            self?.mountWorkspace(session, stack: stack)
+        }
+        syncCursorAndStatusFromActiveSession()
     }
 
     public struct ModeTogglePhaseTimings: Sendable {
@@ -1154,39 +1184,23 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return
         }
 
-        let clipView = editorController.scrollView.contentView
-        let savedScrollY = clipView.bounds.origin.y
-        let savedSelection = editorController.textView.selectedRange()
         let savedFirstResponder = window?.firstResponder
 
-        let t0 = ContinuousClock.now
+        var t1 = ContinuousClock.now
+        var t2 = t1
+        let t0 = t1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         layoutState.mode = newMode
         activeWorkspace?.chromeMode = newMode
-        isUpdatingSplitViewProgrammatically = true
-        chromeRootView.applyLayout(state: layoutState)
-        isUpdatingSplitViewProgrammatically = false
-
-        if abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 {
-            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-            editorController.scrollView.reflectScrolledClipView(clipView)
-        }
-        let t1 = ContinuousClock.now
-
-        editorController.setChromeMode(newMode)
-        let t2 = ContinuousClock.now
-
-        restoreExactScrollYIfNeeded(savedScrollY)
-
-        let storageLength = editorController.textView.galleyTextStorage.length
-        let clampedLoc = min(max(0, savedSelection.location), storageLength)
-        let clampedLen = min(max(0, savedSelection.length), storageLength - clampedLoc)
-        let clampedSelection = NSRange(location: clampedLoc, length: clampedLen)
-        if editorController.textView.selectedRange() != clampedSelection {
-            editorController.setSelection(clampedSelection)
-            restoreExactScrollYIfNeeded(savedScrollY)
+        editorController.keepingTextInPlace {
+            isUpdatingSplitViewProgrammatically = true
+            chromeRootView.applyLayout(state: layoutState)
+            isUpdatingSplitViewProgrammatically = false
+            t1 = .now
+            editorController.setChromeMode(newMode)
+            t2 = .now
         }
         let t3 = ContinuousClock.now
 
@@ -1326,6 +1340,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public func answerPromptsWithoutAsking() {
         askAboutUnsavedChanges = { _, _, answer in answer(.discard) }
         askWhereToSave = { _, _, answer in answer(nil) }
+        askAboutLink = { _, _, answer in answer(false) }
     }
 
     public func prepareToQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
@@ -1398,26 +1413,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     public func jumpToSymbol(_ symbol: DocumentSymbol) {
-        let storageLength = editorController.textView.galleyTextStorage.length
-        let targetLocation = min(max(0, symbol.contentUTF16Range.lowerBound.rawValue), storageLength)
-        let targetRange = NSRange(location: targetLocation, length: 0)
+        jump(to: symbol.contentUTF16Range.lowerBound.rawValue)
+    }
 
-        let contentStorage = editorController.textView.galleyContentStorage
-        let layoutManager = editorController.textView.galleyTextLayoutManager
-        let docStart = contentStorage.documentRange.location
-        if let startLoc = contentStorage.location(docStart, offsetBy: targetLocation),
-           let endLoc = contentStorage.location(
-               docStart,
-               offsetBy: min(storageLength, max(targetLocation, symbol.utf16Range.upperBound.rawValue))
-           ),
-           let textRange = NSTextRange(location: startLoc, end: endLoc)
-        {
-            layoutManager.ensureLayout(for: textRange)
-        }
-
-        editorController.setSelection(targetRange)
-        editorController.textView.scrollRangeToVisible(targetRange)
-        editorController.layoutVisibleViewport()
+    private func jump(to character: Int) {
+        let caret = NSRange(location: character, length: 0)
+        editorController.setSelection(caret)
+        editorController.jump(to: caret, placing: .top)
         updateCursorAndActiveSymbol()
         lineNumberGutterView.needsDisplay = true
         focusEditor()
@@ -1473,7 +1475,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return !panelCoordinator.isPaletteActive
         }
         if action == #selector(saveDocument(_:)) || action == #selector(saveDocumentAs(_:)) {
-            return !editorController.textView.hasMarkedText() && activeWorkspace != nil
+            return !editorController.textView.hasMarkedText() && hasOpenDocument
         }
         if action == #selector(previousWorkspace(_:)) || action == #selector(nextWorkspace(_:)) {
             return workspaces.count >= 2
@@ -1593,7 +1595,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func closeIfEmptyUntitled(_ session: WorkspaceSession?) {
         guard let session, session !== activeWorkspace, session.kind == .scratch,
-              session.holdsNoText, !session.isBeingSaved
+              session.holdsNoText, !session.isBeingSaved,
+              session.warmStack?.editorController.recoveryNotice != .safeStart
         else {
             return
         }
@@ -1607,13 +1610,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         mountEmptyPlaceholderState()
     }
 
-    private func mountEmptyPlaceholderState() {
-        unbindActiveEditor()
-        mountedWorkspaceId = nil
-
+    private func acquirePlaceholder(mode: EditorChromeMode) -> WarmWorkspaceStack {
         let (editor, gutter, _) = workspaceCoordinator.warmCache.shellPool.acquire(
             frame: currentStageFrame,
-            chromeMode: .monospaceWriter,
+            chromeMode: mode,
             documentIO: workspaceCoordinator.documentIO
         )
         let placeholder = WarmWorkspaceStack(
@@ -1622,6 +1622,28 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             undoController: WorkspaceUndoController()
         )
         unusedPlaceholderStack = placeholder
+        return placeholder
+    }
+
+    private func recyclePlaceholder() {
+        guard let placeholder = unusedPlaceholderStack else {
+            return
+        }
+        unusedPlaceholderStack = nil
+        placeholder.editorController.textView.isEditable = true
+        workspaceCoordinator.warmCache.shellPool.recycle(
+            editorController: placeholder.editorController,
+            lineNumberGutterView: placeholder.lineNumberGutterView,
+            undoController: placeholder.undoController
+        )
+    }
+
+    private func mountEmptyPlaceholderState() {
+        unbindActiveEditor()
+        mountedWorkspaceId = nil
+        recyclePlaceholder()
+        let placeholder = acquirePlaceholder(mode: .monospaceWriter)
+        let editor = placeholder.editorController
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1642,7 +1664,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         symbolsGeneration &+= 1
 
         isUpdatingSplitViewProgrammatically = true
-        chromeRootView.mountEditor(editor, lineNumberGutterView: gutter, state: layoutState)
+        missingView.show(nil)
+        chromeRootView.mountEditor(editor, lineNumberGutterView: placeholder.lineNumberGutterView, state: layoutState)
         isUpdatingSplitViewProgrammatically = false
 
         bindActiveEditor(editor)
@@ -1658,7 +1681,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func syncActiveSessionChromeState() {
         guard let mountedId = mountedWorkspaceId,
-              let current = workspaceCoordinator.workspace(for: mountedId)
+              let current = workspaceCoordinator.workspace(for: mountedId),
+              !current.isPendingRestore
         else {
             return
         }
@@ -1672,20 +1696,13 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         current.scratchDirty = scratchDirty
     }
 
-    private func mountWorkspace(_ session: WorkspaceSession, stack: WarmWorkspaceStack) {
-        if let outgoingId = mountedWorkspaceId,
-           outgoingId != session.id,
-           let outgoing = workspaceCoordinator.workspace(for: outgoingId)
-        {
-            outgoing.chromeMode = layoutState.mode
-            outgoing.isSidebarOutlineVisible = layoutState.isSidebarOutlineVisible
-            outgoing.isFloatingOutlineVisible = layoutState.isFloatingOutlineVisible
-            outgoing.symbols = symbols
-            outgoing.wordCount = wordCount
-            outgoing.cursorCoordinates = cursorCoordinates
-            outgoing.activeSymbolIndex = activeSymbolIndex
-            outgoing.scratchDirty = scratchDirty
+    /// Without a stack, the page about what is missing takes the place of the text.
+    private func mountWorkspace(_ session: WorkspaceSession, stack: WarmWorkspaceStack?) {
+        if mountedWorkspaceId != session.id {
+            syncActiveSessionChromeState()
         }
+        let missing = stack == nil ? session.missing : nil
+        let wasOnPage = mountedWorkspaceId == session.id && missing != nil && !missingView.isHidden
 
         unbindActiveEditor()
         mountedWorkspaceId = session.id
@@ -1695,38 +1712,102 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
         layoutState.mode = session.chromeMode
         layoutState.isSidebarOutlineVisible = session.isSidebarOutlineVisible
-        layoutState.isFloatingOutlineVisible = session.isFloatingOutlineVisible
+        layoutState.isFloatingOutlineVisible = session.isFloatingOutlineVisible && missing == nil
 
         workspaceRootURL = session.workspaceRootURL
         worktreeSnapshot = session.worktreeSnapshot
-        activeFileURL = session.activeFileURL
-        activeRelativePath = session.activeRelativePath
+        activeFileURL = missing == nil ? session.activeFileURL : nil
+        activeRelativePath = missing == nil ? session.activeRelativePath : nil
         gitBranch = session.gitBranch
-        fallbackDocumentTitle = session.fallbackDocumentTitle
+        fallbackDocumentTitle = missing?.item.name ?? session.fallbackDocumentTitle
+        if case .workspace = missing {
+            // There is no tree to show.
+            layoutState.mode = .monospaceWriter
+            workspaceRootURL = nil
+        }
         symbols = session.symbols
         wordCount = session.wordCount
         cursorCoordinates = session.cursorCoordinates
         activeSymbolIndex = session.activeSymbolIndex
         scratchDirty = session.scratchDirty
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
+        let shown = stack ?? unusedPlaceholderStack ?? acquirePlaceholder(mode: layoutState.mode)
+        shown.editorController.textView.isEditable = missing == nil
         isUpdatingSplitViewProgrammatically = true
+        missingView.show(missing)
         chromeRootView.mountEditor(
-            stack.editorController,
-            lineNumberGutterView: stack.lineNumberGutterView,
+            shown.editorController,
+            lineNumberGutterView: shown.lineNumberGutterView,
             state: layoutState
         )
         isUpdatingSplitViewProgrammatically = false
 
-        bindActiveEditor(stack.editorController)
+        bindActiveEditor(shown.editorController)
+        if stack != nil {
+            recyclePlaceholder()
+        }
         syncSidebarIfVisible()
         syncChromeModels(refreshDirtyWindow: true)
         syncVisibleOutlineViewsIfNeeded()
         syncOutsideClickMonitorForPopover()
         chromeRootView.syncLineNumberGutter()
-        focusEditor()
+        // The user can be on one of its buttons.
+        if !wasOnPage {
+            focusEditor()
+        }
 
         CATransaction.commit()
+    }
+
+    /// The button on the page. Selecting the Workspace again does the same.
+    private func lookForMissingWorkspace() {
+        guard let session = activeWorkspace, session.missing != nil else {
+            return
+        }
+        missingView.startWaiting()
+        workspaceCoordinator.tryAgain(session)
+    }
+
+    private func missingWorkspaceWasRead(_ session: WorkspaceSession, _ contents: WorkspaceContents) {
+        workspaceCoordinator.show(contents, in: session, stageFrame: currentStageFrame) { [weak self] session, stack in
+            self?.mountWorkspace(session, stack: stack)
+        }
+        panelCoordinator.invalidateSearchIndex(for: session.id)
+        syncCursorAndStatusFromActiveSession()
+        if let missing = session.missing {
+            missingView.announce("\(missing.item.title). \(missing.item.explanation)")
+        }
+    }
+
+    /// Unlike after Save As, the user didn't ask for this, so the focus stays where it is.
+    private func fileWasMoved(in session: WorkspaceSession) {
+        panelCoordinator.invalidateSearchIndex(for: session.id)
+        guard session === activeWorkspace else {
+            return
+        }
+        activeFileURL = session.activeFileURL
+        activeRelativePath = session.activeRelativePath
+        fallbackDocumentTitle = session.fallbackDocumentTitle
+        worktreeSnapshot = session.worktreeSnapshot
+        syncSidebarIfVisible()
+        syncChromeModels(refreshDirtyWindow: true)
+    }
+
+    /// The button on the bar about a deleted file. A folder stays open without its file.
+    private func closeDeletedFile() {
+        guard let session = activeWorkspace, session.workspaceRootURL != nil else {
+            closeWorkspace(nil)
+            return
+        }
+        fileLifecycle.settleUnsavedWork(in: session) { [weak self] in
+            guard let self, session === activeWorkspace, let stack = session.warmStack else {
+                return
+            }
+            workspaceCoordinator.showNoFile(in: session, stack: stack)
+            applyLoadedFileStateFromSession(session)
+        }
     }
 
     private func applyLoadedFileStateFromSession(_ session: WorkspaceSession) {
@@ -1739,6 +1820,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         cursorCoordinates = session.cursorCoordinates
         activeSymbolIndex = session.activeSymbolIndex
         symbolsGeneration &+= 1
+        forgetMarkedRows()
 
         worktreeSidebarView.setActiveFile(relativePath: activeRelativePath)
         syncVisibleOutlineViewsIfNeeded(force: true)
@@ -1772,7 +1854,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    private func selectWorkspaceAtIndexAction(_ index: Int) {
+    func selectWorkspaceAtIndexAction(_ index: Int) {
         guard workspaces.indices.contains(index) else {
             return
         }
@@ -1801,6 +1883,18 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private func wirePermanentChromeCallbacks() {
         workspaceCoordinator.onError = { [weak self] error in
             self?.onError?(error)
+        }
+        workspaceCoordinator.onMissingWorkspaceRead = { [weak self] session, contents in
+            self?.missingWorkspaceWasRead(session, contents)
+        }
+        workspaceCoordinator.onFileMoved = { [weak self] session in
+            self?.fileWasMoved(in: session)
+        }
+        missingView.onTryAgain = { [weak self] in
+            self?.lookForMissingWorkspace()
+        }
+        missingView.onCloseWorkspace = { [weak self] in
+            self?.closeWorkspace(nil)
         }
 
         workspaceCoordinator.onWorkspaceWatcherEvent = { [weak self] workspaceId, event in
@@ -1912,7 +2006,9 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         editorController.onSaveError = nil
         editorController.onSaveRequested = nil
         editorController.onReloadError = nil
+        editorController.onCloseRequested = nil
         editorController.textView.onFollowLink = nil
+        editorController.onDidScroll = nil
     }
 
     private func routeSaveRequests(of editor: GalleyEditorController) {
@@ -1923,6 +2019,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func bindActiveEditor(_ editor: GalleyEditorController) {
         editorController = editor
+        editor.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
 
         editor.onSyncStateChange = { [weak self, weak editor] _ in
             guard let self, editor === self.editorController else {
@@ -1947,8 +2044,19 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             self.onError?(error)
         }
 
+        editor.onCloseRequested = { [weak self] in
+            self?.closeDeletedFile()
+        }
+
         editor.textView.onFollowLink = { [weak self] target in
             self?.followLink(to: target)
+        }
+
+        editor.onDidScroll = { [weak self, weak editor] in
+            guard let self, editor === self.editorController else {
+                return
+            }
+            self.updateCursorAndActiveSymbol()
         }
 
         let center = NotificationCenter.default
@@ -2101,7 +2209,8 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     }
 
     private func setScratchDirty(_ isEdited: Bool) {
-        let isDirty = isEdited && editorController.textView.galleyTextStorage.length > 0
+        let isDirty = (isEdited || activeWorkspace?.isRecoveredNote == true)
+            && editorController.textView.galleyTextStorage.length > 0
         guard scratchDirty != isDirty else {
             return
         }
@@ -2128,10 +2237,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let bridge = editorController.documentState.engine.bridge
         let caret = editorController.textView.selectedRange().location
         let nextCursor = CursorCoordinates.compute(utf16Offset: caret, bridge: bridge)
-        let nextActiveIndex = OutlinePopoverModel.activeIndex(
-            forLine: nextCursor.line - 1,
-            in: symbols
-        )
+        editorController.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
+        let nextActiveIndex = editorController.markedLine.map {
+            OutlinePopoverModel.activeIndex(forLine: $0.rawValue, in: symbols)
+        } ?? activeSymbolIndex
 
         let cursorChanged = nextCursor != cursorCoordinates
         let activeChanged = nextActiveIndex != activeSymbolIndex
@@ -2179,6 +2288,12 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
+    /// Another document can have the same row marked, and its outline still has to scroll there.
+    private func forgetMarkedRows() {
+        documentSymbolsView.updateActiveSymbol(index: nil)
+        floatingOutlinePopoverView.updateActiveSymbol(index: nil)
+    }
+
     private func syncChromeModels(refreshDirtyWindow: Bool) {
         let crumbModel = BreadcrumbModel.make(
             workspaceRootURL: workspaceRootURL,
@@ -2222,6 +2337,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             gitBranch: gitBranch
         )
         statusStripView.apply(model: statusModel)
+        statusStripView.showsFileDetails = hasOpenDocument
     }
 
     private func makeOutlinePopoverModel() -> OutlinePopoverModel {
@@ -2243,43 +2359,6 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             return rawCount - 1
         }
         return max(1, rawCount)
-    }
-
-    private func restoreExactScrollYIfNeeded(_ savedScrollY: CGFloat) {
-        let savedScrollY = min(savedScrollY, editorController.textView.lowestPageTop)
-        let clipView = editorController.scrollView.contentView
-        guard abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 else {
-            return
-        }
-
-        let textView = editorController.textView
-        let requiredHeight = savedScrollY + clipView.bounds.height
-        if textView.frame.height < requiredHeight {
-            let layoutManager = textView.galleyTextLayoutManager
-            let origin = textView.textContainerOrigin
-            let targetRect = CGRect(
-                x: 0,
-                y: max(0, savedScrollY - origin.y),
-                width: max(textView.galleyTextContainer.size.width, 100),
-                height: max(clipView.bounds.height, 100)
-            )
-            layoutManager.ensureLayout(for: targetRect)
-            let usageHeight = layoutManager.usageBoundsForTextContainer.maxY
-                + textView.textContainerInset.height * 2
-            let targetDocHeight = max(requiredHeight, usageHeight)
-            if textView.frame.height < targetDocHeight {
-                textView.setFrameSize(NSSize(width: textView.frame.width, height: targetDocHeight))
-            }
-        }
-
-        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-        editorController.scrollView.reflectScrolledClipView(clipView)
-        editorController.layoutVisibleViewport()
-
-        if abs(clipView.bounds.origin.y - savedScrollY) > 0.0001 {
-            clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: savedScrollY))
-            editorController.scrollView.reflectScrolledClipView(clipView)
-        }
     }
 
     private func relativePath(for fileURL: URL, under rootURL: URL) -> String? {
@@ -2320,9 +2399,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         }
     }
 
-    private func focusEditor() {
-        if let window {
-            window.makeFirstResponder(editorController.textView)
-        }
+    func focusEditor() {
+        window?.makeFirstResponder(missingView.isHidden ? editorController.textView : missingView)
     }
 }

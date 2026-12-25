@@ -199,15 +199,64 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         hitTestRenderedTable(atContainerPoint: containerPoint)?.characterOffset.map { $0 + offsetShift }
     }
 
-    var isRenderedTableRow: Bool {
-        if case .pipeTable(let row) = decoration.blockSurface {
-            return !row.isActive
+    /// The caret and the character for a click in a finished row.
+    func finishedPress(atContainerPoint containerPoint: CGPoint) -> (caret: Int, character: Int)? {
+        hitTestRenderedTable(atContainerPoint: containerPoint).map {
+            ($0.nearestOffset + offsetShift, ($0.nearestCharacterOffset ?? $0.nearestOffset) + offsetShift)
         }
-        return false
+    }
+
+    var isRenderedTableRow: Bool {
+        finishedRow != nil
+    }
+
+    private var finishedRow: PipeTableRowRenderModel? {
+        guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
+            return nil
+        }
+        return row
+    }
+
+    /// The `|---|` row, which a finished table shows as a line. Up and Down pass over it.
+    var isFoldedDelimiterRow: Bool {
+        finishedRow?.kind == .delimiter
+    }
+
+    /// How many lines the text of the cell at `x` has. All of these take places in the coordinates of the text container.
+    func finishedLineCount(atX x: CGFloat) -> Int? {
+        finishedRow.map {
+            PipeTableLayoutEngine.lineCount(in: $0, cardRect: cardRectInContainer(for: $0), atX: x, theme: decoration.theme)
+        }
+    }
+
+    func finishedPlace(ofOffset offset: Int, isAtLineEnd: Bool) -> (x: CGFloat, line: Int)? {
+        finishedRow.flatMap {
+            PipeTableLayoutEngine.place(
+                ofSource: offset - offsetShift, isAtLineEnd: isAtLineEnd, in: $0, cardRect: cardRectInContainer(for: $0),
+                theme: decoration.theme
+            )
+        }
+    }
+
+    func finishedOffset(atX x: CGFloat, line: Int) -> (offset: Int, isAtLineEnd: Bool)? {
+        finishedRow.map {
+            let found = PipeTableLayoutEngine.offset(
+                atX: x, line: line, in: $0, cardRect: cardRectInContainer(for: $0), theme: decoration.theme
+            )
+            return (found.offset + offsetShift, found.isAtLineEnd)
+        }
+    }
+
+    func endOfFinishedText(before offset: Int) -> Int {
+        finishedRow.map { PipeTableLayoutEngine.endOfText(before: offset - offsetShift, in: $0) + offsetShift } ?? offset
+    }
+
+    private func cardRectInContainer(for row: PipeTableRowRenderModel) -> CGRect {
+        pipeTableCardRect(for: row, at: layoutFragmentFrame.origin)
     }
 
     private func hitTestRenderedTable(atContainerPoint containerPoint: CGPoint) -> PipeTableHit? {
-        guard case .pipeTable(let row) = decoration.blockSurface, !row.isActive else {
+        guard let row = finishedRow else {
             return nil
         }
         let localPoint = CGPoint(
@@ -223,6 +272,43 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
     }
 
+    /// TextKit puts all the extra height of a line above its letters. They are drawn this much higher, so that they
+    /// stand in the middle of the line, and with that of the caret, the selection and the card. The layout stays as
+    /// it is. Everything that is drawn on the baseline has to move by the same.
+    var textRise: CGFloat {
+        guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
+              let room = text.attribute(.lineRoom, at: 0, effectiveRange: nil) as? CGFloat,
+              let line = textLineFragments.first
+        else {
+            return 0
+        }
+        return room - (line.typographicBounds.height - line.glyphOrigin.y)
+    }
+
+    static let leastRawRowPadding: CGFloat = 4
+
+    /// The room above and below the Markdown of the table row with the caret in it. The row stays as tall as it was,
+    /// so that the text below stays where it is. TextKit asks for the margins before it lays out the lines, so they
+    /// are counted here.
+    private lazy var rawRowPadding: CGFloat = {
+        guard case .pipeTable(let row) = decoration.blockSurface,
+              let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0,
+              let style = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        else {
+            return Self.leastRawRowPadding
+        }
+        let typesetter = CTTypesetterCreateWithAttributedString(text)
+        let width = Double(decoration.containerWidth - style.headIndent + style.tailIndent)
+        let end = text.length - (text.string.hasSuffix("\n") ? 1 : 0)
+        var start = 0
+        var lines: CGFloat = 0
+        while start < end {
+            start += max(1, CTTypesetterSuggestLineBreak(typesetter, start, width))
+            lines += 1
+        }
+        return max(Self.leastRawRowPadding, (row.rowHeight - lines * style.minimumLineHeight) / 2)
+    }()
+
     public override var topMargin: CGFloat {
         switch decoration.blockSurface {
         case .fencedCode(let chrome):
@@ -234,7 +320,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
         case .pipeTable(let row):
             let outerTop = row.isTopOfCard ? decoration.theme.tableOuterVerticalMargin : 0
-            return row.isActive ? outerTop + 4 : outerTop
+            return row.isActive ? outerTop + rawRowPadding : outerTop
         case .frontmatter(let position, _):
             switch position {
             case .single, .first:
@@ -259,7 +345,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         case .pipeTable(let row):
             let outerBottom = row.isBottomOfCard ? decoration.theme.tableOuterVerticalMargin : 0
             if row.isActive {
-                return outerBottom + 4
+                return outerBottom + rawRowPadding
             }
             guard row.kind != .delimiter else {
                 return outerBottom
@@ -279,6 +365,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
 
     public override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
+        // TextKit cuts off what is above the line. The text moves up, and tall stacks of accents reach further still.
+        bounds = bounds.union(bounds.offsetBy(dx: 0, dy: -2 * textRise))
         let height = max(bounds.height, decoratedContentHeight)
         let columnOffsetX = -layoutFragmentFrame.origin.x
         let blockquoteOffset = CGFloat(decoration.blockquoteDepth) * decoration.theme.blockquoteIndent
@@ -382,6 +470,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             let cardRect = pipeTableCardRect(for: row, at: renderingOrigin)
             PipeTableLayoutEngine.drawRenderedRow(
                 row,
+                selection: tableSelection,
                 cardRect: cardRect,
                 in: context,
                 theme: decoration.theme
@@ -398,7 +487,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             }
 
             if row.isActive {
-                super.draw(at: renderingOrigin, in: context)
+                super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
             }
             if let marker = decoration.hangingMarker {
                 drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -421,7 +510,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             drawBlockquoteBars(depth: decoration.blockquoteDepth, at: renderingOrigin, in: context)
         }
 
-        super.draw(at: renderingOrigin, in: context)
+        super.draw(at: CGPoint(x: renderingOrigin.x, y: renderingOrigin.y - textRise), in: context)
 
         if let marker = decoration.hangingMarker {
             drawHangingMarker(marker, at: renderingOrigin, in: context)
@@ -437,6 +526,14 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 delegate.recordFragmentDraw()
             }
         }
+    }
+
+    private var tableSelection: TableSelection? {
+        guard let layoutDelegate, var selection = MainActor.assumeIsolated({ layoutDelegate.tableSelection }) else {
+            return nil
+        }
+        selection.range = selection.range.lowerBound - offsetShift..<selection.range.upperBound - offsetShift
+        return selection
     }
 
     private func drawMatchHighlights(at origin: CGPoint, in context: CGContext) {
@@ -464,9 +561,34 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                     drawText(color: color, at: origin, in: context)
                 }
             } else {
-                MatchHighlightStyle.draw(boxes, in: context)
+                MatchHighlightStyle.draw(boxes, seeThrough: seeThroughBoxes(ofText: match, at: origin), in: context)
             }
         }
+    }
+
+    /// Where a match lies on a fill that lets the page through.
+    private func seeThroughBoxes(ofText match: Range<Int>, at origin: CGPoint) -> [CGRect] {
+        switch decoration.blockSurface {
+        case .fencedCode, .frontmatter:
+            return boxes(ofText: match, at: origin)
+        case .pipeTable(let row):
+            return row.isActive ? boxes(ofText: match, at: origin) : []
+        case .thematicBreak, .none:
+            break
+        }
+        guard let text = (textElement as? NSTextParagraph)?.attributedString else {
+            return []
+        }
+        let start = Self.startOffset(of: textElement)
+        let local = (match.lowerBound - start..<match.upperBound - start).clamped(to: 0..<text.length)
+        var found: [CGRect] = []
+        text.enumerateAttribute(.backgroundColor, in: NSRange(local)) { fill, range, _ in
+            if fill as? NSColor == decoration.theme.inlineCodeBackgroundColor {
+                let code = start + range.location..<start + NSMaxRange(range)
+                found += boxes(ofText: code, inFontOf: match, at: origin)
+            }
+        }
+        return found
     }
 
     private func drawText(color: NSColor, at origin: CGPoint, in context: CGContext) {
@@ -508,7 +630,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         )
         let baseline = CGPoint(
             x: origin.x + line.typographicBounds.minX + line.glyphOrigin.x,
-            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y
+            y: origin.y + line.typographicBounds.minY + line.glyphOrigin.y - textRise
         )
         drawCTLine(ctLine, at: baseline, in: context)
 
@@ -563,7 +685,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         ]
     }
 
-    func boxes(ofText range: Range<Int>, at origin: CGPoint) -> [CGRect] {
+    /// `whole` is the match that `range` is a part of, when the boxes of both have to be equally high.
+    func boxes(ofText range: Range<Int>, inFontOf whole: Range<Int>? = nil, at origin: CGPoint) -> [CGRect] {
         if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
             let decorated = (range.lowerBound - offsetShift)..<(range.upperBound - offsetShift)
             return PipeTableLayoutEngine.boxes(
@@ -596,7 +719,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         }
 
         var font: NSFont?
-        let fontRange = lower < upper ? NSRange(lower..<upper) : NSRange(location: 0, length: text.length)
+        let measured = whole.map { ($0.lowerBound - start..<$0.upperBound - start).clamped(to: 0..<lineEnd) } ?? lower..<upper
+        let fontRange = measured.isEmpty ? NSRange(location: 0, length: text.length) : NSRange(measured)
         text.enumerateAttribute(.font, in: fontRange) { candidate, _, _ in
             if let candidate = candidate as? NSFont, candidate.pointSize > font?.pointSize ?? 0 {
                 font = candidate
@@ -615,7 +739,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                     MatchHighlightStyle.box(
                         minX: segment.minX + toDrawing.dx,
                         maxX: segment.maxX + toDrawing.dx,
-                        baseline: segment.minY + baseline + toDrawing.dy,
+                        baseline: segment.minY + baseline - textRise + toDrawing.dy,
                         font: font
                     )
                 )
@@ -664,22 +788,18 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         switch surface {
         case .fencedCode(let chrome):
             let position = chrome.position
-            let roundTop = position == .single || position == .first
-            let roundBottom = position == .single || position == .last
             guard let rect = drawRoundedCard(
                 position: position,
                 fillColor: theme.fencedCodeBackgroundColor,
                 borderColor: theme.fencedCodeBorderColor,
                 cornerRadius: theme.fencedCodeCornerRadius,
-                topBleed: roundTop ? 0 : 0.5,
-                bottomBleed: roundBottom ? 0 : 0.5,
                 at: origin,
                 in: context
             ) else {
                 return
             }
 
-            if roundTop, let language = chrome.language, !language.isEmpty {
+            if position == .single || position == .first, let language = chrome.language, !language.isEmpty {
                 let badgeText = NSAttributedString(
                     string: language,
                     attributes: [
@@ -690,7 +810,7 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
                 let ctLine = CTLineCreateWithAttributedString(badgeText)
                 let badgeWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
                 let badgeX = rect.maxX - theme.fencedCodeHorizontalInset - badgeWidth
-                let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender + 4)
+                let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: theme.languageBadgeFont.ascender)
                 drawCTLine(ctLine, at: CGPoint(x: badgeX, y: baselineY), in: context)
             }
 
@@ -698,15 +818,11 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             break
 
         case .frontmatter(let position, _):
-            let roundTop = position == .single || position == .first
-            let roundBottom = position == .single || position == .last
             _ = drawRoundedCard(
                 position: position,
                 fillColor: theme.frontmatterBackgroundColor,
                 borderColor: theme.frontmatterBorderColor,
                 cornerRadius: theme.frontmatterCornerRadius,
-                topBleed: roundTop ? 0 : 0.5,
-                bottomBleed: roundBottom ? 0 : 0.5,
                 at: origin,
                 in: context
             )
@@ -722,8 +838,6 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         fillColor: NSColor,
         borderColor: NSColor,
         cornerRadius: CGFloat,
-        topBleed: CGFloat,
-        bottomBleed: CGFloat,
         at origin: CGPoint,
         in context: CGContext
     ) -> CGRect? {
@@ -740,11 +854,8 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
         let roundTop = position == .single || position == .first
         let roundBottom = position == .single || position == .last
 
-        let rect = CGRect(
-            x: columnOriginX + blockquoteOffset,
-            y: origin.y - topBleed,
-            width: width,
-            height: height + topBleed + bottomBleed
+        let rect = context.onWholePixels(
+            CGRect(x: columnOriginX + blockquoteOffset, y: origin.y, width: width, height: height)
         )
         let radius = min(cornerRadius, min(width, height) * 0.5)
 
@@ -1137,24 +1248,23 @@ public final class GalleyLayoutFragment: NSTextLayoutFragment {
             markerWidth = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
         }
 
-        let baselineY: CGFloat
-        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive {
-            guard row.kind != .delimiter else {
-                return nil
-            }
-            let padY = row.kind == .header ? theme.tableHeaderVerticalPadding : theme.tableCellVerticalPadding
-            let font = row.kind == .header ? theme.tableHeaderFont : theme.tableBodyFont
-            baselineY = pipeTableCardRect(for: row, at: origin).minY + padY + font.ascender
-        } else {
-            baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive, row.kind == .delimiter {
+            return nil
         }
+        let baselineY = baselineYForFirstLine(at: origin, fallbackAscender: markerFont.ascender)
         let drawX = columnOriginX - theme.gutterMarkerGap - markerWidth
         return (ctLine, markerFont, CGPoint(x: drawX, y: baselineY))
     }
 
-    private func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
+    /// Where the letters of the first line stand on the page.
+    func baselineYForFirstLine(at origin: CGPoint, fallbackAscender: CGFloat) -> CGFloat {
+        if case .pipeTable(let row) = decoration.blockSurface, !row.isActive, row.kind != .delimiter {
+            // Core Text starts the first line of a cell at a whole point.
+            let font = row.kind == .header ? decoration.theme.tableHeaderFont : decoration.theme.tableBodyFont
+            return pipeTableCardRect(for: row, at: origin).minY + row.textInset(in: decoration.theme) + ceil(font.ascender)
+        }
         if let firstLine = textLineFragments.first {
-            return origin.y + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y
+            return origin.y + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y - textRise
         }
         return origin.y + fallbackAscender
     }
@@ -1218,6 +1328,7 @@ public final class GalleyLayoutManagerDelegate: NSObject, NSTextLayoutManagerDel
     public private(set) var drawnFragmentCount: Int = 0
     internal var onDidDrawFragment: (() -> Void)?
     var matchHighlights = MatchHighlights.none
+    var tableSelection: TableSelection?
 
     public init(documentState: EditorDocumentState) {
         self.documentState = documentState

@@ -238,14 +238,14 @@ final class FindEditorTests: XCTestCase {
     func testAMatchFarAwayIsCenteredAtOnceWithoutAnimation() {
         let editor = openEditor(numbered)
         editor.window.orderOut(nil)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         let line = editor.frame(at: editor.range("Line 1500 ").location)
         XCTAssertEqual(line.midY, editor.textView.visibleRect.midY, accuracy: 1)
     }
 
     func testAStallDoesNotLeaveTheScrollingUnfinished() {
         let editor = openEditor(numbered)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
         Thread.sleep(forTimeInterval: 0.5)
         editor.waitForScrolling()
@@ -255,7 +255,7 @@ final class FindEditorTests: XCTestCase {
 
     func testANewDocumentStopsTheScrollingInTheOldOne() {
         let editor = openEditor(numbered)
-        editor.controller.reveal(editor.range("Line 1500 "))
+        editor.controller.jump(to: editor.range("Line 1500 "), placing: .center)
         editor.controller.loadDocument(text: numbered, stabilize: true)
         editor.waitForScrolling()
         XCTAssertEqual(editor.scrollY, 0)
@@ -327,7 +327,7 @@ final class FindEditorTests: XCTestCase {
         editor.controller.scrollView.contentView.scroll(to: .zero)
         let top = screenY(0)
         editor.find.open()
-        XCTAssertEqual(top - screenY(0), editor.bar.frame.height, accuracy: 0.01, "at the top the text makes room")
+        XCTAssertEqual(screenY(0), top, accuracy: 0.01, "at the top the bar covers the first lines")
         editor.press(.escape)
         XCTAssertEqual(screenY(0), top, accuracy: 0.01)
     }
@@ -776,7 +776,7 @@ final class FindEditorTests: XCTestCase {
         let longer = "cat " + EditorHarness.slowText
         try Data(longer.utf8).write(to: url)
         _ = try await editor.controller.reloadFromDisk()
-        XCTAssertEqual(editor.count, "3 matches")
+        XCTAssertEqual(editor.count, "2 of 3", "the match that was selected still is")
         XCTAssertEqual(editor.highlighted, ["cat", "cat", "cat"])
 
         editor.select(NSRange(location: 0, length: 0))

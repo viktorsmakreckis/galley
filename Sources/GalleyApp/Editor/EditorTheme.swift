@@ -12,6 +12,26 @@ public struct GalleyFontTraits: OptionSet, Sendable, Hashable {
     public static let italic = GalleyFontTraits(rawValue: 1 << 1)
 }
 
+/// The line that a font stands in. Both are whole points, so that lines and cards end on whole pixels.
+struct LineBox: Equatable {
+    let height: CGFloat
+    /// From the top of the line to the top of its capitals, and the same from the baseline to the end of the line.
+    let room: CGFloat
+
+    /// `multiple` counts from the height that the font asks for.
+    init(font: NSFont, multiple: CGFloat) {
+        let capitals = font.capHeight.rounded()
+        let natural = ceil(font.ascender) + ceil(-font.descender) + font.leading
+        room = ((natural * multiple - capitals) / 2).rounded()
+        height = capitals + 2 * room
+    }
+}
+
+extension NSAttributedString.Key {
+    /// The `LineBox.room` of a paragraph. TextKit ignores it. `GalleyLayoutFragment.textRise` reads it.
+    static let lineRoom = NSAttributedString.Key("galley.lineRoom")
+}
+
 public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public static let technicalIDE = GalleyEditorTheme(chromeMode: .technicalIDE)
     public static let monospaceWriter = GalleyEditorTheme(chromeMode: .monospaceWriter)
@@ -49,7 +69,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let frontmatterVerticalPadding: CGFloat
     public let frontmatterCornerRadius: CGFloat
     public let concealedFontSize: CGFloat
-    public let lineHeightMultiple: CGFloat
     public let topBottomInset: CGFloat
 
     public let canvasColor: NSColor
@@ -86,7 +105,10 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let tableHeaderBorderColor: NSColor
     public let tableGridLineColor: NSColor
     public let tableActiveRowBackgroundColor: NSColor
-    public let tablePipeColor: NSColor
+    let tableActiveRowCodeBackgroundColor: NSColor
+    let tableCodeBackgroundColor: NSColor
+    let tableAltRowCodeBackgroundColor: NSColor
+    let tableHeaderCodeBackgroundColor: NSColor
     public let tableDelimiterColor: NSColor
     public let frontmatterBackgroundColor: NSColor
     public let frontmatterBorderColor: NSColor
@@ -121,8 +143,11 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
     public let gutterMarkerFont: NSFont
     public let languageBadgeFont: NSFont
     public let concealedFont: NSFont
-    public let codeLineHeight: CGFloat
-    public let frontmatterLineHeight: CGFloat
+    let bodyLine: LineBox
+    let codeLine: LineBox
+    let tableLine: LineBox
+    let frontmatterLine: LineBox
+    private let headingLines: [LineBox]
 
     private let headingFonts: [[NSFont]]
 
@@ -152,7 +177,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         blockquoteIndent: CGFloat = 16,
         blockquoteBarWidth: CGFloat = 2.5,
         fencedCodeHorizontalInset: CGFloat = 18,
-        fencedCodeVerticalPadding: CGFloat = 10,
         fencedCodeCornerRadius: CGFloat = 6,
         listIndentStep: CGFloat = 22,
         listBulletRadius: CGFloat = 2.6,
@@ -166,10 +190,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         tableOuterVerticalMargin: CGFloat = 8,
         tableCornerRadius: CGFloat = 8,
         frontmatterHorizontalInset: CGFloat = 14,
-        frontmatterVerticalPadding: CGFloat = 8,
         frontmatterCornerRadius: CGFloat = 6,
         concealedFontSize: CGFloat = 0.01,
-        lineHeightMultiple: CGFloat = 1.45,
         topBottomInset: CGFloat = 24
     ) {
         self.chromeMode = chromeMode
@@ -178,7 +200,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.blockquoteIndent = blockquoteIndent
         self.blockquoteBarWidth = blockquoteBarWidth
         self.fencedCodeHorizontalInset = fencedCodeHorizontalInset
-        self.fencedCodeVerticalPadding = fencedCodeVerticalPadding
         self.fencedCodeCornerRadius = fencedCodeCornerRadius
         self.listIndentStep = listIndentStep
         self.listBulletRadius = listBulletRadius
@@ -192,13 +213,11 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.tableOuterVerticalMargin = tableOuterVerticalMargin
         self.tableCornerRadius = tableCornerRadius
         self.frontmatterHorizontalInset = frontmatterHorizontalInset
-        self.frontmatterVerticalPadding = frontmatterVerticalPadding
         self.frontmatterCornerRadius = frontmatterCornerRadius
         self.concealedFontSize = concealedFontSize
-        self.lineHeightMultiple = lineHeightMultiple
         self.topBottomInset = topBottomInset
 
-        self.canvasColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x16181D)
+        self.canvasColor = ChromePalette.canvasBackground
         self.proseColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xE6EDF3)
         self.headingColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
         self.strongColor = ChromePalette.adaptiveColor(light: 0x111418, dark: 0xF0F3F8)
@@ -206,7 +225,8 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.blockquoteTextColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0xA5B1C2)
         self.blockquoteBarColor = ChromePalette.adaptiveColor(light: 0xC7D0DC, dark: 0x4E5B70)
         self.inlineCodeColor = ChromePalette.adaptiveColor(light: 0x9A5000, dark: 0xE5B567)
-        self.inlineCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F3F6, dark: 0x232730)
+        let codeFill: (light: UInt32, dark: UInt32) = (0xF1F3F6, 0x232730)
+        self.inlineCodeBackgroundColor = ChromePalette.pageTint(light: codeFill.light, dark: codeFill.dark)
         self.linkColor = ChromePalette.adaptiveColor(light: 0x0969DA, dark: 0x58A6FF)
         self.gutterMarkerColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x6E7681)
         self.gutterMarkerActiveColor = ChromePalette.adaptiveColor(light: 0x4B5563, dark: 0x9AA5B4)
@@ -218,7 +238,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             darkAlpha: 0.2
         )
         self.revealedDelimiterColor = ChromePalette.adaptiveColor(light: 0x656D76, dark: 0x8B949E)
-        self.fencedCodeBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1C2029)
+        self.fencedCodeBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1C2029)
         self.fencedCodeBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2E3440)
         self.fencedCodeTextColor = ChromePalette.adaptiveColor(light: 0x1F2328, dark: 0xDCE4EE)
         self.fencedCodeDelimiterColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x6E7681)
@@ -231,16 +251,25 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.checkboxCheckmarkColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x0D1117)
         self.completedTaskTextColor = ChromePalette.adaptiveColor(light: 0x6E7781, dark: 0x7D8590)
         self.thematicBreakColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x30363D)
-        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: 0xFFFFFF, dark: 0x161A22)
-        self.tableAltRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xF8FAFC, dark: 0x1B2029)
-        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: 0xF1F4F8, dark: 0x212734)
+        let rowFill: (light: UInt32, dark: UInt32) = (0xFFFFFF, 0x161A22)
+        let altRowFill: (light: UInt32, dark: UInt32) = (0xF8FAFC, 0x1B2029)
+        let headerFill: (light: UInt32, dark: UInt32) = (0xF1F4F8, 0x212734)
+        self.tableBackgroundColor = ChromePalette.adaptiveColor(light: rowFill.light, dark: rowFill.dark)
+        self.tableAltRowBackgroundColor = ChromePalette.adaptiveColor(light: altRowFill.light, dark: altRowFill.dark)
+        self.tableHeaderBackgroundColor = ChromePalette.adaptiveColor(light: headerFill.light, dark: headerFill.dark)
+        self.tableCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: rowFill)
+        self.tableAltRowCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: altRowFill)
+        self.tableHeaderCodeBackgroundColor = ChromePalette.tint(light: codeFill.light, dark: codeFill.dark, on: headerFill)
         self.tableBorderColor = ChromePalette.adaptiveColor(light: 0xD0D7DE, dark: 0x303746)
         self.tableHeaderBorderColor = ChromePalette.adaptiveColor(light: 0xC4CDD8, dark: 0x3B4457)
         self.tableGridLineColor = ChromePalette.adaptiveColor(light: 0xE5E9F0, dark: 0x282F3C)
-        self.tableActiveRowBackgroundColor = ChromePalette.adaptiveColor(light: 0xEDF4FD, dark: 0x1F2A3C)
-        self.tablePipeColor = ChromePalette.adaptiveColor(light: 0x9CA3AF, dark: 0x58606E)
+        let activeRowFill: (light: UInt32, dark: UInt32) = (0xEDF4FD, 0x1F2A3C)
+        self.tableActiveRowBackgroundColor = ChromePalette.pageTint(light: activeRowFill.light, dark: activeRowFill.dark)
+        self.tableActiveRowCodeBackgroundColor = ChromePalette.tint(
+            light: codeFill.light, dark: codeFill.dark, on: activeRowFill
+        )
         self.tableDelimiterColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
-        self.frontmatterBackgroundColor = ChromePalette.adaptiveColor(light: 0xF6F8FA, dark: 0x1A1E26)
+        self.frontmatterBackgroundColor = ChromePalette.pageTint(light: 0xF6F8FA, dark: 0x1A1E26)
         self.frontmatterBorderColor = ChromePalette.adaptiveColor(light: 0xD8DEE4, dark: 0x2C323E)
         self.frontmatterFenceColor = ChromePalette.adaptiveColor(light: 0x8C959F, dark: 0x606A78)
         self.frontmatterKeyColor = ChromePalette.adaptiveColor(light: 0x0550AE, dark: 0x79C0FF)
@@ -307,15 +336,19 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         self.languageBadgeFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         self.concealedFont = NSFont.systemFont(ofSize: concealedFontSize, weight: .regular)
 
-        let rawCodeHeight = ceil(codeFont.ascender - codeFont.descender + codeFont.leading)
-        let computedCodeLineHeight = ceil(rawCodeHeight * 1.42)
-        self.codeLineHeight = computedCodeLineHeight
+        // The line of a card already has room above and below its text, and the card only adds what is missing to
+        // the room at the sides.
+        let codeLine = LineBox(font: codeFont, multiple: 1.42)
+        self.codeLine = codeLine
+        self.fencedCodeVerticalPadding = fencedCodeHorizontalInset - codeLine.room
 
-        let rawFrontmatterHeight = ceil(
-            builtFrontmatterFont.ascender - builtFrontmatterFont.descender + builtFrontmatterFont.leading
-        )
-        let computedFrontmatterLineHeight = ceil(rawFrontmatterHeight * 1.42)
-        self.frontmatterLineHeight = computedFrontmatterLineHeight
+        let frontmatterLine = LineBox(font: builtFrontmatterFont, multiple: 1.42)
+        self.frontmatterLine = frontmatterLine
+        self.frontmatterVerticalPadding = frontmatterHorizontalInset - frontmatterLine.room
+
+        // About as tall as a wrapped line in a finished cell, so that a row needs no more height with the caret in it.
+        let tableLine = LineBox(font: codeFont, multiple: 1.3)
+        self.tableLine = tableLine
 
         let headingSpecs: [(CGFloat, NSFont.Weight)] = isMono
             ? [
@@ -337,6 +370,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
 
         var builtHeadingFonts: [[NSFont]] = []
         builtHeadingFonts.reserveCapacity(6)
+        var builtHeadingLines: [LineBox] = []
         var builtHeadingStyles: [NSParagraphStyle] = []
         builtHeadingStyles.reserveCapacity(6)
 
@@ -351,18 +385,20 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             let boldItalic = Self.italicized(bold)
             builtHeadingFonts.append([base, bold, italic, boldItalic])
 
+            let line = LineBox(font: base, multiple: 1.35)
+            builtHeadingLines.append(line)
             let style = NSMutableParagraphStyle()
-            style.lineHeightMultiple = 1.35
-            style.minimumLineHeight = ceil((base.ascender - base.descender + base.leading) * 1.35)
+            style.minimumLineHeight = line.height
             builtHeadingStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.headingFonts = builtHeadingFonts
+        self.headingLines = builtHeadingLines
         self.headingParagraphStyles = builtHeadingStyles
 
-        let bodyLineHeight = ceil((bodyBase.ascender - bodyBase.descender + bodyBase.leading) * lineHeightMultiple)
+        let bodyLine = LineBox(font: bodyBase, multiple: 1.45)
+        self.bodyLine = bodyLine
         let bodyStyle = NSMutableParagraphStyle()
-        bodyStyle.lineHeightMultiple = lineHeightMultiple
-        bodyStyle.minimumLineHeight = bodyLineHeight
+        bodyStyle.minimumLineHeight = bodyLine.height
         self.bodyParagraphStyle = bodyStyle.copy() as! NSParagraphStyle
 
         var builtQuoteStyles: [NSParagraphStyle] = []
@@ -372,8 +408,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             let indent = blockquoteIndent * CGFloat(depth)
             style.firstLineHeadIndent = indent
             style.headIndent = indent
-            style.lineHeightMultiple = lineHeightMultiple
-            style.minimumLineHeight = bodyLineHeight
+            style.minimumLineHeight = bodyLine.height
             builtQuoteStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.blockquoteParagraphStyles = builtQuoteStyles
@@ -388,8 +423,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
                 let indent = CGFloat(quoteDepth) * blockquoteIndent + CGFloat(depth) * listIndentStep
                 style.firstLineHeadIndent = indent
                 style.headIndent = indent
-                style.lineHeightMultiple = lineHeightMultiple
-                style.minimumLineHeight = bodyLineHeight
+                style.minimumLineHeight = bodyLine.height
                 depthRow.append(style.copy() as! NSParagraphStyle)
             }
             builtListStyles.append(depthRow)
@@ -420,8 +454,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
                                 listIndentStep: listIndentStep,
                                 listMarkerCharAdvance: computedMarkerCharAdvance,
                                 taskCheckboxSize: taskCheckboxSize,
-                                lineHeightMultiple: lineHeightMultiple,
-                                minimumLineHeight: bodyLineHeight
+                                minimumLineHeight: bodyLine.height
                             )
                         }
                     }
@@ -438,8 +471,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             style.firstLineHeadIndent = indent
             style.headIndent = indent
             style.tailIndent = -tableHorizontalInset
-            style.lineHeightMultiple = 1.42
-            style.minimumLineHeight = computedCodeLineHeight
+            style.minimumLineHeight = tableLine.height
             builtTableStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.tableParagraphStyles = builtTableStyles
@@ -448,24 +480,21 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         fmStyle.firstLineHeadIndent = frontmatterHorizontalInset
         fmStyle.headIndent = frontmatterHorizontalInset
         fmStyle.tailIndent = -frontmatterHorizontalInset
-        fmStyle.lineHeightMultiple = 1.42
-        fmStyle.minimumLineHeight = computedFrontmatterLineHeight
+        fmStyle.minimumLineHeight = frontmatterLine.height
         self.frontmatterParagraphStyle = fmStyle.copy() as! NSParagraphStyle
 
         let fencedStyle = NSMutableParagraphStyle()
         fencedStyle.firstLineHeadIndent = fencedCodeHorizontalInset
         fencedStyle.headIndent = fencedCodeHorizontalInset
         fencedStyle.tailIndent = -fencedCodeHorizontalInset
-        fencedStyle.lineHeightMultiple = 1.42
-        fencedStyle.minimumLineHeight = computedCodeLineHeight
+        fencedStyle.minimumLineHeight = codeLine.height
         self.fencedCodeParagraphStyle = fencedStyle.copy() as! NSParagraphStyle
 
         let fencedDelimStyle = NSMutableParagraphStyle()
         fencedDelimStyle.firstLineHeadIndent = fencedCodeHorizontalInset
         fencedDelimStyle.headIndent = fencedCodeHorizontalInset
         fencedDelimStyle.tailIndent = -fencedCodeHorizontalInset
-        fencedDelimStyle.lineHeightMultiple = 1.42
-        fencedDelimStyle.minimumLineHeight = computedCodeLineHeight
+        fencedDelimStyle.minimumLineHeight = codeLine.height
         self.fencedCodeDelimiterParagraphStyle = fencedDelimStyle.copy() as! NSParagraphStyle
 
         var builtQuotedFencedStyles: [NSParagraphStyle] = []
@@ -476,8 +505,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             style.firstLineHeadIndent = indent
             style.headIndent = indent
             style.tailIndent = -fencedCodeHorizontalInset
-            style.lineHeightMultiple = 1.42
-            style.minimumLineHeight = computedCodeLineHeight
+            style.minimumLineHeight = codeLine.height
             builtQuotedFencedStyles.append(style.copy() as! NSParagraphStyle)
         }
         self.quotedFencedCodeParagraphStyles = builtQuotedFencedStyles
@@ -537,15 +565,23 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = clampedHeight
         style.maximumLineHeight = clampedHeight
-        style.lineHeightMultiple = 0
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         return style.copy() as! NSParagraphStyle
     }
 
-    public func headingParagraphStyle(level: Int) -> NSParagraphStyle {
+    func headingLine(level: Int) -> LineBox {
+        headingLines[min(max(level - 1, 0), headingLines.count - 1)]
+    }
+
+    public func headingParagraphStyle(level: Int, blockquoteDepth: Int = 0) -> NSParagraphStyle {
         let clampedIndex = min(max(level - 1, 0), headingParagraphStyles.count - 1)
-        return headingParagraphStyles[clampedIndex]
+        guard blockquoteDepth > 0 else {
+            return headingParagraphStyles[clampedIndex]
+        }
+        let style = blockquoteParagraphStyle(depth: blockquoteDepth).mutableCopy() as! NSMutableParagraphStyle
+        style.minimumLineHeight = headingLine(level: level).height
+        return style.copy() as! NSParagraphStyle
     }
 
     public func blockquoteParagraphStyle(depth: Int) -> NSParagraphStyle {
@@ -557,8 +593,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let indent = blockquoteIndent * CGFloat(clampedDepth)
         style.firstLineHeadIndent = indent
         style.headIndent = indent
-        style.lineHeightMultiple = lineHeightMultiple
-        style.minimumLineHeight = bodyParagraphStyle.minimumLineHeight
+        style.minimumLineHeight = bodyLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -582,8 +617,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let markerWidth = CGFloat(max(0, revealedMarkerColumns)) * listMarkerCharAdvance
         style.firstLineHeadIndent = max(quoteX, indent - markerWidth)
         style.headIndent = indent
-        style.lineHeightMultiple = bodyParagraphStyle.lineHeightMultiple
-        style.minimumLineHeight = bodyParagraphStyle.minimumLineHeight
+        style.minimumLineHeight = bodyLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -618,8 +652,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             listIndentStep: listIndentStep,
             listMarkerCharAdvance: listMarkerCharAdvance,
             taskCheckboxSize: taskCheckboxSize,
-            lineHeightMultiple: bodyParagraphStyle.lineHeightMultiple,
-            minimumLineHeight: bodyParagraphStyle.minimumLineHeight
+            minimumLineHeight: bodyLine.height
         )
     }
 
@@ -633,8 +666,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         style.tailIndent = -tableHorizontalInset
-        style.lineHeightMultiple = 1.42
-        style.minimumLineHeight = codeLineHeight
+        style.minimumLineHeight = tableLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -660,8 +692,7 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         style.firstLineHeadIndent = indent
         style.headIndent = indent
         style.tailIndent = -fencedCodeHorizontalInset
-        style.lineHeightMultiple = 1.42
-        style.minimumLineHeight = codeLineHeight
+        style.minimumLineHeight = codeLine.height
         return style.copy() as! NSParagraphStyle
     }
 
@@ -697,7 +728,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
             && lhs.frontmatterVerticalPadding == rhs.frontmatterVerticalPadding
             && lhs.frontmatterCornerRadius == rhs.frontmatterCornerRadius
             && lhs.concealedFontSize == rhs.concealedFontSize
-            && lhs.lineHeightMultiple == rhs.lineHeightMultiple
             && lhs.topBottomInset == rhs.topBottomInset
     }
 
@@ -711,7 +741,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         listIndentStep: CGFloat,
         listMarkerCharAdvance: CGFloat,
         taskCheckboxSize: CGFloat,
-        lineHeightMultiple: CGFloat,
         minimumLineHeight: CGFloat
     ) -> NSParagraphStyle {
         let quoteX = CGFloat(blockquoteDepth) * blockquoteIndent
@@ -725,7 +754,6 @@ public struct GalleyEditorTheme: @unchecked Sendable, Equatable {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = firstLineHeadIndent
         style.headIndent = headIndent
-        style.lineHeightMultiple = lineHeightMultiple
         style.minimumLineHeight = minimumLineHeight
         return style.copy() as! NSParagraphStyle
     }

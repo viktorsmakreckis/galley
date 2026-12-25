@@ -17,6 +17,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let showOutline: Bool
     public let holdSeconds: Double?
     public let sessionFilePath: String?
+    public let recoveryFolderPath: String?
     public let restoreSession: Bool
     public let workspaceLiveProbe: Bool
     public let workspaceRelaunchProbePath: String?
@@ -27,9 +28,34 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
-    public var isUnattended: Bool {
+    var isProbe: Bool {
         smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
-            || workspaceRelaunchProbePath != nil || holdSeconds != nil
+            || workspaceRelaunchProbePath != nil
+    }
+
+    public var isUnattended: Bool {
+        isProbe || holdSeconds != nil
+    }
+
+    /// Whether this run writes down which Workspaces are open. Only a run for a person may do that in the usual file.
+    var keepsSession: Bool {
+        !isProbe && (sessionFilePath != nil || holdSeconds == nil)
+    }
+
+    /// `nil` when this run neither shows nor keeps unsaved text. Only a run for a person may use the real folder.
+    var recoveryFolderURL: URL? {
+        guard keepsSession else {
+            return nil
+        }
+        if let recoveryFolderPath {
+            return URL(fileURLWithPath: (recoveryFolderPath as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return sessionFilePath == nil && holdSeconds == nil ? RecoveryStore.defaultFolderURL : nil
+    }
+
+    /// Why Galley can't start with these arguments. The probe replaces the session with its own Workspaces.
+    var mistake: String? {
+        workspaceLiveProbe && sessionFilePath == nil ? "--workspace-live-probe needs --session-file" : nil
     }
 
     public init(
@@ -46,6 +72,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         showOutline: Bool = false,
         holdSeconds: Double? = nil,
         sessionFilePath: String? = nil,
+        recoveryFolderPath: String? = nil,
         restoreSession: Bool = false,
         workspaceLiveProbe: Bool = false,
         workspaceRelaunchProbePath: String? = nil,
@@ -69,6 +96,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         self.showOutline = showOutline
         self.holdSeconds = holdSeconds
         self.sessionFilePath = sessionFilePath
+        self.recoveryFolderPath = recoveryFolderPath
         self.restoreSession = restoreSession
         self.workspaceLiveProbe = workspaceLiveProbe
         self.workspaceRelaunchProbePath = workspaceRelaunchProbePath
@@ -94,6 +122,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
         var showOutline = false
         var holdSeconds: Double?
         var sessionFilePath: String?
+        var recoveryFolderPath: String?
         var restoreSession = false
         var workspaceLiveProbe = false
         var workspaceRelaunchProbePath: String?
@@ -150,6 +179,11 @@ public struct LaunchConfiguration: Sendable, Equatable {
                 if index + 1 < arguments.count {
                     index += 1
                     sessionFilePath = arguments[index]
+                }
+            case "--recovery-dir":
+                if index + 1 < arguments.count {
+                    index += 1
+                    recoveryFolderPath = arguments[index]
                 }
             case "--workspace-relaunch-probe":
                 if index + 1 < arguments.count {
@@ -230,6 +264,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
             showOutline: showOutline,
             holdSeconds: holdSeconds,
             sessionFilePath: sessionFilePath,
+            recoveryFolderPath: recoveryFolderPath,
             restoreSession: restoreSession,
             workspaceLiveProbe: workspaceLiveProbe,
             workspaceRelaunchProbePath: workspaceRelaunchProbePath,
@@ -248,7 +283,7 @@ private struct WorkspaceRelaunchExpectation: Codable, Sendable {
         let id: String
         let rootPath: String
         let activeFilePath: String
-        let expectedScrollY: Double
+        let place: DocumentPlace
         let chromeMode: String
     }
 
@@ -277,7 +312,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
     private var isQuitWaiting = false
     private var saveFailuresOnScreen: [SaveFailure] = []
     var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
-    private var shouldPersistSessionOnTerminate = false
 
     init(configuration: LaunchConfiguration, launchStart: ContinuousClock.Instant) {
         self.configuration = configuration
@@ -327,14 +361,6 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             && !configuration.inputLiveProbe
             && !configuration.appearanceLiveProbe
 
-        shouldPersistSessionOnTerminate = !isSmokeOnly
-            && !configuration.liveProbe
-            && !configuration.chromeLiveProbe
-            && !configuration.inputLiveProbe
-            && !configuration.appearanceLiveProbe
-            && !isWorkspaceRelaunchProbe
-            && (configuration.sessionFilePath != nil || configuration.holdSeconds == nil)
-
         let startupPath = configuration.openFilePath ?? pendingOpenURL?.path(percentEncoded: false)
         pendingOpenURL = nil
         let target = StartupTarget.resolve(
@@ -347,7 +373,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             contentRect: MainWindowController.defaultWindowRect,
             initialMode: resolvedMode,
             autoWatchFiles: !isSmokeOnly && !configuration.inputLiveProbe && !configuration.appearanceLiveProbe,
-            sessionStore: sessionStore
+            sessionStore: sessionStore,
+            recoveryStore: configuration.recoveryFolderURL.map { RecoveryStore(folderURL: $0) }
         )
         controller.onError = { [weak self, weak controller] error in
             guard let window = controller?.window else {
@@ -456,11 +483,24 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             return
         }
 
-        let shouldAttemptRestore = configuration.restoreSession
-            || (!isSmokeOnly && startupPath == nil && configuration.initialFilePath == nil)
+        let hasPath = startupPath != nil || configuration.initialFilePath != nil
+        let shouldAttemptRestore = configuration.restoreSession || configuration.keepsSession || (!isSmokeOnly && !hasPath)
+        let isSafeStart = controller.workspaceCoordinator.recovery?.start() ?? false
+        if isSafeStart {
+            controller.startSafely { [weak self, weak controller, configuration] in
+                do {
+                    try controller?.openWhatWasOpen()
+                    if hasPath {
+                        try controller?.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
+                    }
+                } catch {
+                    self?.show(error, on: window)
+                }
+            }
+        }
 
         var restoredAnyWorkspace = false
-        if shouldAttemptRestore {
+        if shouldAttemptRestore, !isSafeStart {
             do {
                 let outcome = try controller.restoreSession()
                 restoredAnyWorkspace = !outcome.restoredWorkspaceIDs.isEmpty
@@ -470,25 +510,24 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
         }
 
-        if !restoredAnyWorkspace
-            && (!isSmokeOnly || startupPath != nil || configuration.initialFilePath != nil)
-        {
+        var openFailure: (any Error)?
+        if !isSafeStart, hasPath || (!restoredAnyWorkspace && !isSmokeOnly) {
             do {
                 try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
             } catch {
                 fputs("error: failed to open startup target: \(error)\n", stderr)
                 fflush(stderr)
-                exit(1)
-            }
-        } else if restoredAnyWorkspace, startupPath != nil || configuration.initialFilePath != nil {
-            do {
-                try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
-            } catch {
-                fputs("error: failed to open startup target: \(error)\n", stderr)
-                fflush(stderr)
-                exit(1)
+                guard !configuration.isProbe else {
+                    exit(1)
+                }
+                openFailure = error
+                if controller.workspaces.isEmpty {
+                    try? controller.openStartupTarget(.scratchDocument, overrideChromeMode: configuration.chromeMode)
+                }
             }
         }
+
+        controller.workspaceCoordinator.keepsSession = configuration.keepsSession
 
         if configuration.showOutline {
             controller.setOutlineVisible(true)
@@ -496,7 +535,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(controller.editorController.textView)
+        controller.focusEditor()
         if !configuration.smokeExit || configuration.screenshotPath != nil {
             NSApplication.shared.activate()
         }
@@ -541,6 +580,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             exit(1)
         }
 
+        if let openFailure {
+            show(openFailure, on: window)
+        }
+
         if let holdSeconds = configuration.holdSeconds {
             print("ready pid=\(getpid())")
             fflush(stdout)
@@ -565,16 +608,33 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             self?.isQuitWaiting = false
             sender.reply(toApplicationShouldTerminate: mayQuit)
         } ?? .terminateNow
-        isQuitWaiting = answer == .terminateLater
+        if answer == .terminateLater {
+            isQuitWaiting = true
+        }
         return answer
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if shouldPersistSessionOnTerminate {
-            _ = try? windowController?.saveSession()
+        let recovery = windowController?.workspaceCoordinator.recovery
+        if isQuitWaiting {
+            // A second `terminate` doesn't wait for the answer. If this fails, the copies stay as they are.
+            try? recovery?.leaveForNextStart(without: [])
+        } else {
+            recovery?.end()
+        }
+        // The rest asks the disk about open files, and could wait for the one that doesn't answer.
+        guard windowController?.fileLifecycle.isQuittingAnyway != true else {
+            return
+        }
+        if let windowController, windowController.workspaceCoordinator.keepsSession {
+            _ = try? windowController.saveSession()
         }
         inputCoordinator?.detach()
         windowController?.shutdownWorkspaces()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        windowController?.workspaceCoordinator.sessionDidChange()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -633,7 +693,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
             saveFailuresOnScreen.append(failure)
         }
-        NSAlert(error: error).beginSheetModal(for: window) { [weak self] _ in
+        NSAlert(error: UnavailableItem(error) ?? error).beginSheetModal(for: window) { [weak self] _ in
             self?.saveFailuresOnScreen.removeAll { $0 == failure }
         }
     }
@@ -647,8 +707,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             controller.window?.displayIfNeeded()
         } catch {
             if let window = controller.window {
-                let alert = NSAlert(error: error)
-                alert.beginSheetModal(for: window)
+                show(error, on: window)
             }
         }
     }
@@ -1022,7 +1081,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         )
 
         let editingCommands: Set<CommandId> = [
-            .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+            .pasteAsIs, .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
         ]
         let findCommands: Set<CommandId> = [
             .findInDocument, .findAndReplaceInDocument, .findNextMatch, .findPreviousMatch
@@ -1460,7 +1519,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         let targetLines = [10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000, 45_000]
         var workspaceIDs: [WorkspaceID] = []
-        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedPositions: [WorkspaceID: GalleyEditorController.ReadingPosition] = [:]
         var expectedSelections: [WorkspaceID: NSRange] = [:]
         var expectedTokens: [WorkspaceID: String] = [:]
         var originalPrefixSamples: [WorkspaceID: (range: NSRange, original: String)] = [:]
@@ -1499,10 +1558,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 window.displayIfNeeded()
                 CATransaction.flush()
 
-                let scrollY = editor.scrollView.contentView.bounds.origin.y
                 let selection = editor.textView.selectedRange()
                 workspaceIDs.append(session.id)
-                expectedScrollYs[session.id] = scrollY
+                expectedPositions[session.id] = editor.readingPosition
                 expectedSelections[session.id] = selection
                 expectedTokens[session.id] = token
                 originalPrefixSamples[session.id] = (
@@ -1584,8 +1642,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
                 let expectedId = workspaceIDs[targetIndex]
                 let editor = controller.editorController
-                let observedY = editor.scrollView.contentView.bounds.origin.y
-                let delta = abs(observedY - (expectedScrollYs[expectedId] ?? 0))
+                let delta = editor.drift(from: expectedPositions[expectedId])
                 maxWarmScrollDelta = max(maxWarmScrollDelta, delta)
                 tk1Switches += editor.textView.willSwitchToNSLayoutManagerCount
                 unsupportedAttrs += editor.textView.unsupportedAttributeAddedCount
@@ -1625,7 +1682,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     ws8Rehydrations += 1
                 }
                 rehydratedDistinctIndices.insert(targetIndex)
-                let expectedY = expectedScrollYs[targetId] ?? 0
+                let expectedPosition = expectedPositions[targetId]
                 let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
                 let expectedToken = expectedTokens[targetId] ?? ""
 
@@ -1639,8 +1696,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     rehydrationLatenciesMs.append(elapsedMs)
 
                     let editor = controller.editorController
-                    let observedY = editor.scrollView.contentView.bounds.origin.y
-                    let delta = abs(observedY - expectedY)
+                    let delta = editor.drift(from: expectedPosition)
                     maxRehydrationScrollDelta = max(maxRehydrationScrollDelta, delta)
                     tk1Switches += editor.textView.willSwitchToNSLayoutManagerCount
                     unsupportedAttrs += editor.textView.unsupportedAttributeAddedCount
@@ -1667,12 +1723,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                             && postRedoBacking.substring(with: NSRange(location: tokenStart, length: expectedToken.utf16.count)) == expectedToken
                         undoRedoOK = revertedClean && revertedTextOK && restoredDirty && restoredTokenOK
 
-                        _ = WorkspaceScrollRestorer.restore(
-                            editorController: editor,
-                            window: window,
-                            targetScrollY: expectedY,
-                            selectionUTF16Range: expectedSel
-                        )
+                        editor.setSelection(expectedSel)
+                        editor.restore(expectedPosition)
                     }
 
                     if metrics.wasWarmHit
@@ -1712,7 +1764,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             let snapshot = try controller.saveSession()
             if let activeId = snapshot.activeWorkspaceId {
                 let entries: [WorkspaceRelaunchExpectation.Entry] = snapshot.workspaces.compactMap { persisted in
-                    guard let activeFile = persisted.activeFile,
+                    guard let activeFile = persisted.activeFile, let place = activeFile.place,
                           let ws = controller.workspaceCoordinator.workspace(for: persisted.id)
                     else {
                         return nil
@@ -1721,7 +1773,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                         id: persisted.id.rawValue,
                         rootPath: persisted.rootPath,
                         activeFilePath: activeFile.path,
-                        expectedScrollY: activeFile.verticalScrollOffset,
+                        place: place,
                         chromeMode: ws.kind.defaultChromeMode.rawValue
                     )
                 }
@@ -1839,7 +1891,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     else {
                         return false
                     }
-                    return Set(afObj.keys) == Set(["path", "verticalScrollOffset"])
+                    return Set(afObj.keys) == Set(["path", "verticalScrollOffset", "place"])
                 }
             }
         } catch {
@@ -1889,8 +1941,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 CATransaction.flush()
 
                 let editor = controller.editorController
-                let observedY = editor.scrollView.contentView.bounds.origin.y
-                let delta = abs(observedY - CGFloat(entry.expectedScrollY))
+                let text = editor.textView.galleyTextStorage.string as NSString
+                let delta = editor.drift(
+                    from: .init(character: entry.place.top(in: text), y: entry.place.distanceFromTop)
+                )
                 maxScrollDelta = max(maxScrollDelta, delta)
 
                 let observedFilePath = controller.activeFileURL.map { CanonicalFilePath(url: $0).path }
@@ -2007,6 +2061,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         var symbolJumpOK = true
         if let targetSymbol = controller.symbols.last, controller.symbols.count > 1 {
+            // The probe goes on at once and has no time for a jump in motion.
+            controller.editorController.reducesMotion = { true }
             controller.jumpToSymbol(targetSymbol)
             symbolJumpOK = controller.cursorCoordinates.line == targetSymbol.line.oneBased
         }
@@ -2039,13 +2095,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             && window.isDocumentEdited
             && !controller.statusStripView.model.formattedDirtyIndicator.isEmpty
 
-        let scrollBefore = editor.scrollView.contentView.bounds.origin.y
+        let scrollBefore = editor.verticalScrollOffset
+        let positionBefore = editor.readingPosition
         let selectionBefore = textView.selectedRange()
 
         controller.toggleViewMode(nil)
         window.layoutIfNeeded()
         window.displayIfNeeded()
-        let scrollAfterFirst = editor.scrollView.contentView.bounds.origin.y
+        let driftAfterFirst = editor.drift(from: positionBefore)
         let selectionAfterFirst = textView.selectedRange()
         let dirtyAfterFirst = controller.isDocumentDirty
             && controller.breadcrumbBar.isDirtyIndicatorVisible
@@ -2054,17 +2111,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         controller.toggleViewMode(nil)
         window.layoutIfNeeded()
         window.displayIfNeeded()
-        let scrollAfterSecond = editor.scrollView.contentView.bounds.origin.y
+        let driftAfterSecond = editor.drift(from: positionBefore)
         let selectionAfterSecond = textView.selectedRange()
         let dirtyAfterSecond = controller.isDocumentDirty
             && controller.breadcrumbBar.isDirtyIndicatorVisible
             && window.isDocumentEdited
 
-        let scrollDelta = max(
-            abs(scrollAfterFirst - scrollBefore),
-            abs(scrollAfterSecond - scrollBefore)
-        )
-        let scrollPreservedOK = scrollDelta <= 0.001
+        let scrollDelta = max(driftAfterFirst, driftAfterSecond)
+        let scrollPreservedOK = scrollDelta <= 1
         let selectionPreservedOK = selectionAfterFirst == selectionBefore
             && selectionAfterSecond == selectionBefore
         let dirtyPreservedOK = dirtyBeforeToggle && dirtyAfterFirst && dirtyAfterSecond
@@ -2816,6 +2870,10 @@ enum GalleyApplication {
     static func main() {
         let launchStart = ContinuousClock.now
         let configuration = LaunchConfiguration.parse(arguments: CommandLine.arguments)
+        if let mistake = configuration.mistake {
+            fputs("error: \(mistake)\n", stderr)
+            exit(64)
+        }
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
 

@@ -520,17 +520,17 @@ final class OraclesTests: XCTestCase {
         editor.setSelection(outsideSel)
         app.refreshLayout()
 
-        let baselineScrollY = editor.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(baselineScrollY, 10_000.0)
+        XCTAssertGreaterThan(editor.scrollView.contentView.bounds.minY, 10_000.0)
+        let lineBelow = lineUTF16.upperBound.rawValue
+        let baselineHeight = try editor.heightOnScreen(ofLineAt: lineBelow)
 
-        var maxScrollJump: CGFloat = 0
+        var maxJump: CGFloat = 0
         for step in 0..<10 {
             let revealStep = (step % 2 == 0)
             editor.setSelection(revealStep ? insideSel : outsideSel)
             app.refreshLayout()
 
-            let currentScrollY = editor.scrollView.contentView.bounds.origin.y
-            maxScrollJump = max(maxScrollJump, abs(currentScrollY - baselineScrollY))
+            maxJump = max(maxJump, abs(try editor.heightOnScreen(ofLineAt: lineBelow) - baselineHeight))
 
             let revealedCount = editor.documentState.currentPlan.revealedDelimiterSpans.count
             if revealStep {
@@ -540,7 +540,7 @@ final class OraclesTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(maxScrollJump, 0.0, accuracy: 0.001, "Expected 0.00 pt vertical scroll jump on same-wrap toggles")
+        XCTAssertEqual(maxJump, 0.0, accuracy: 0.001, "Expected the text below to move by 0.00 pt on same-wrap toggles")
         app.assertTextKit2Clean(context: "Oracle3 hostile_50k.md")
     }
 
@@ -629,8 +629,8 @@ final class OraclesTests: XCTestCase {
             "Lost focus after scroll: \(String(describing: app.window.firstResponder))"
         )
 
-        let expectedScrollY = editor.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(expectedScrollY, 1_000.0)
+        let expectedPosition = editor.readingPosition
+        XCTAssertGreaterThan(editor.verticalScrollOffset, 1_000.0)
 
         var cleanUpdatedLines = baseLines
         cleanUpdatedLines[4] = "Line 5: **Externally** updated clean line."
@@ -643,7 +643,7 @@ final class OraclesTests: XCTestCase {
         XCTAssertTrue(cleanReloaded, "Expected silent auto-reload for clean watched file")
         XCTAssertEqual(editor.conflictBannerState, .hidden)
         XCTAssertTrue(editor.conflictBannerView.isHidden)
-        XCTAssertEqual(editor.scrollView.contentView.bounds.origin.y, expectedScrollY, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(editor.drift(from: expectedPosition), 1)
         XCTAssertFalse(controller.isDocumentDirty)
 
         let endOffset = textView.galleyTextStorage.length
@@ -772,7 +772,7 @@ final class OraclesTests: XCTestCase {
         var workspaceIDs: [WorkspaceID] = []
         var originalTexts: [WorkspaceID: String] = [:]
         var expectedTokens: [WorkspaceID: String] = [:]
-        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedPositions: [WorkspaceID: GalleyEditorController.ReadingPosition] = [:]
         var expectedSelections: [WorkspaceID: NSRange] = [:]
         var expectedFilePaths: [WorkspaceID: String] = [:]
 
@@ -828,14 +828,13 @@ final class OraclesTests: XCTestCase {
             editor.textView.breakUndoCoalescing()
             app1.refreshLayout()
 
-            let scrollY = editor.scrollView.contentView.bounds.origin.y
             let selection = editor.textView.selectedRange()
-            XCTAssertGreaterThan(scrollY, 200.0)
+            XCTAssertGreaterThan(editor.verticalScrollOffset, 200.0)
 
             workspaceIDs.append(session.id)
             originalTexts[session.id] = docText
             expectedTokens[session.id] = token
-            expectedScrollYs[session.id] = scrollY
+            expectedPositions[session.id] = editor.readingPosition
             expectedSelections[session.id] = selection
             expectedFilePaths[session.id] = CanonicalFilePath(url: readmeURL).path
         }
@@ -852,11 +851,7 @@ final class OraclesTests: XCTestCase {
             app1.refreshLayout()
             XCTAssertTrue(metrics.wasWarmHit)
             let editor = controller1.editorController
-            XCTAssertEqual(
-                editor.scrollView.contentView.bounds.origin.y,
-                try XCTUnwrap(expectedScrollYs[targetId]),
-                accuracy: 0.5
-            )
+            XCTAssertLessThanOrEqual(editor.drift(from: expectedPositions[targetId]), 1)
             XCTAssertEqual(editor.textView.selectedRange(), expectedSelections[targetId])
             XCTAssertTrue(editor.undoManager(for: editor.textView)?.canUndo ?? false)
         }
@@ -869,8 +864,7 @@ final class OraclesTests: XCTestCase {
             XCTAssertTrue(metrics.reusedPooledShell)
 
             let editor = controller1.editorController
-            let targetScrollY = try XCTUnwrap(expectedScrollYs[targetId])
-            XCTAssertEqual(editor.scrollView.contentView.bounds.origin.y, targetScrollY, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(editor.drift(from: expectedPositions[targetId]), 1)
             XCTAssertEqual(editor.textView.selectedRange(), expectedSelections[targetId])
             XCTAssertTrue(editor.textView.galleyTextStorage.string.contains(try XCTUnwrap(expectedTokens[targetId])))
 
@@ -882,13 +876,6 @@ final class OraclesTests: XCTestCase {
             XCTAssertTrue(editor.textView.galleyTextStorage.string.contains(try XCTUnwrap(expectedTokens[targetId])))
             XCTAssertTrue(controller1.isDocumentDirty)
 
-            _ = WorkspaceScrollRestorer.restore(
-                editorController: editor,
-                window: app1.window,
-                targetScrollY: targetScrollY,
-                selectionUTF16Range: expectedSelections[targetId]
-            )
-            app1.refreshLayout()
         }
 
         XCTAssertGreaterThan(controller1.warmCacheStats.shellRecycles, 0)
@@ -902,11 +889,6 @@ final class OraclesTests: XCTestCase {
 
         let savedSnapshot = try controller1.saveSession()
         let savedActiveId = try XCTUnwrap(savedSnapshot.activeWorkspaceId)
-        let savedScrollById = Dictionary(
-            uniqueKeysWithValues: savedSnapshot.workspaces.compactMap { ws in
-                ws.activeFile.map { (ws.id, $0.verticalScrollOffset) }
-            }
-        )
         app1.tearDown()
 
         let rawSessionData = try Data(contentsOf: sharedSessionURL)
@@ -920,7 +902,7 @@ final class OraclesTests: XCTestCase {
         for entry in wsEntries {
             XCTAssertEqual(Set(entry.keys), Set(["id", "rootPath", "activeFile"]))
             let af = try XCTUnwrap(entry["activeFile"] as? [String: Any])
-            XCTAssertEqual(Set(af.keys), Set(["path", "verticalScrollOffset"]))
+            XCTAssertEqual(Set(af.keys), Set(["path", "verticalScrollOffset", "place"]))
         }
 
         let app2 = try HostedOracleApp(
@@ -946,12 +928,10 @@ final class OraclesTests: XCTestCase {
             app2.refreshLayout()
             let observedFile = controller2.activeFileURL.map { CanonicalFilePath(url: $0).path }
             XCTAssertEqual(observedFile, expectedFilePaths[wsId])
-            let expectedY = try XCTUnwrap(savedScrollById[wsId])
-            XCTAssertEqual(
-                Double(controller2.editorController.scrollView.contentView.bounds.origin.y),
-                expectedY,
-                accuracy: 0.5
-            )
+            let place = try XCTUnwrap(savedSnapshot.workspaces.first { $0.id == wsId }?.activeFile?.place)
+            let editor = controller2.editorController
+            let line = place.top(in: editor.textView.galleyTextStorage.string as NSString)
+            XCTAssertLessThanOrEqual(editor.drift(from: .init(character: line, y: place.distanceFromTop)), 1)
             XCTAssertTrue(controller2.floatingOutlinePopoverView.isHidden)
         }
         app2.assertTextKit2Clean(context: "Oracle5 post-relaunch")

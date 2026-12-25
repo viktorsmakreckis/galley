@@ -3,6 +3,9 @@ import AppKit
 @MainActor
 public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidations {
     public let conflictBannerView: ConflictBannerView
+    /// At most one of these two and `conflictBannerView` is up.
+    let fileDeletedBannerView = FileDeletedBannerView(frame: .zero)
+    let recoveryBannerView = RecoveryBannerView(frame: .zero)
     public private(set) var documentFindBar: FindBarView?
     public var onSaveDocument: (() -> Void)?
     public var shouldAllowTextMutatingCommand: (() -> Bool)?
@@ -15,6 +18,8 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         super.init(frame: frameRect)
 
         addSubview(banner)
+        addSubview(fileDeletedBannerView)
+        addSubview(recoveryBannerView)
     }
 
     @available(*, unavailable)
@@ -32,7 +37,35 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         addSubview(bar)
     }
 
+    var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        guard let keepTextInPlace, documentView != nil, newSize != frame.size else {
+            return super.setFrameSize(newSize)
+        }
+        keepTextInPlace { super.setFrameSize(newSize) }
+    }
+
+    /// macOS changes it when somebody connects a mouse. Permanent scroll bars make the text narrower.
+    public override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set {
+            guard let keepTextInPlace, newValue != super.scrollerStyle else {
+                super.scrollerStyle = newValue
+                return
+            }
+            keepTextInPlace { super.scrollerStyle = newValue }
+        }
+    }
+
+    /// AppKit scrolls then for a moment, when a bar is open.
+    private(set) var isTiling = false
+
     public override func tile() {
+        let isInside = isTiling
+        isTiling = true
+        defer { isTiling = isInside }
+        let offset = contentView.bounds.origin
         super.tile()
         var top: CGFloat = 0
         func place(_ view: NSView, height: CGFloat) {
@@ -45,12 +78,16 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             )
             top += height
         }
+        let banner = [conflictBannerView, fileDeletedBannerView].first { !$0.isHidden }
         if let documentFindBar, showsDocumentFindBar {
-            let sharedMargin = conflictBannerView.isHidden ? 0 : FindBarView.outerInset
+            let sharedMargin = banner == nil && recoveryBannerView.isHidden ? 0 : FindBarView.outerInset
             place(documentFindBar, height: documentFindBar.preferredHeight(forWidth: bounds.width) - sharedMargin)
         }
-        if !conflictBannerView.isHidden {
-            place(conflictBannerView, height: ConflictBannerView.preferredHeight)
+        if let banner {
+            place(banner, height: ConflictBannerView.preferredHeight)
+        }
+        if !recoveryBannerView.isHidden {
+            place(recoveryBannerView, height: recoveryBannerView.preferredHeight(forWidth: bounds.width))
         }
         guard top > 0 else {
             return
@@ -64,6 +101,13 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             frame.size.height = max(0, min(frame.maxY, maxY) - max(frame.minY, minY))
             frame.origin.y = max(frame.minY, minY)
             view.frame = frame
+        }
+
+        // AppKit gave the page its full height for a moment, and near the end of the text that scrolls it.
+        let page = contentView.constrainBoundsRect(NSRect(origin: offset, size: contentView.bounds.size))
+        if page.origin != contentView.bounds.origin {
+            contentView.scroll(to: page.origin)
+            reflectScrolledClipView(contentView)
         }
     }
 
@@ -106,7 +150,7 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
     }
 
     private var visibleBars: [NSView] {
-        [documentFindBar, conflictBannerView].compactMap { $0 }.filter { !$0.isHidden }
+        [documentFindBar, conflictBannerView, fileDeletedBannerView, recoveryBannerView].compactMap { $0 }.filter { !$0.isHidden }
     }
 
     public override func accessibilityChildren() -> [Any]? {

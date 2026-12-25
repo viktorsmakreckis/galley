@@ -93,6 +93,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     public let rootPath: CanonicalFilePath
 
+    private let watchesOneFile: Bool
     private let documentIO: CoordinatedDocumentIO
     private let latency: CFTimeInterval
     private let signposts: GalleySignposts
@@ -108,8 +109,11 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private let generationLock = OSAllocatedUnfairLock(initialState: GenerationState())
     private let snapshotLock: OSAllocatedUnfairLock<WorktreeSnapshot>
 
+    /// With `watchesOneFile`, `rootURL` is a document, which doesn't have to exist yet. Nothing around it
+    /// is read or watched.
     public init(
         rootURL: URL,
+        watchesOneFile: Bool = false,
         documentIO: CoordinatedDocumentIO,
         latency: CFTimeInterval = 0.15,
         signposts: GalleySignposts = .shared,
@@ -120,7 +124,16 @@ public final class WorktreeFSEventsWatcher: Sendable {
             throw WorktreeWatcherError.invalidRootURL(rootURL)
         }
 
-        let initialSnapshot = try WorktreeWalker.walk(rootURL: rootURL)
+        let initialSnapshot = watchesOneFile
+            ? WorktreeSnapshot(
+                rootPath: CanonicalFilePath(url: rootURL).path,
+                root: WorktreeNode(name: rootURL.lastPathComponent, relativePath: "", kind: .file),
+                relativePaths: [],
+                skippedCyclicSymlinks: [],
+                ignoreMatcher: GitIgnoreMatcher()
+            )
+            : try WorktreeWalker.walk(rootURL: rootURL)
+        self.watchesOneFile = watchesOneFile
         self.rootPath = CanonicalFilePath(path: initialSnapshot.rootPath)
         self.documentIO = documentIO
         self.latency = latency
@@ -202,6 +215,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let pathsToWatch = [rootPath.path] as CFArray
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents
+                // Nothing else tells when a folder above is renamed.
+                | kFSEventStreamCreateFlagWatchRoot
         )
 
         guard let streamRef = FSEventStreamCreate(
@@ -334,7 +349,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let previousSnapshot = snapshotLock.withLock { $0 }
         do {
             let updatedSnapshot: WorktreeSnapshot
-            if batch.requiresFullRescan {
+            if watchesOneFile {
+                updatedSnapshot = previousSnapshot
+            } else if batch.requiresFullRescan {
                 updatedSnapshot = try WorktreeWalker.walk(rootPath: rootPath.path)
             } else {
                 updatedSnapshot = try previousSnapshot.applying(changedPaths: batch.paths)
@@ -351,6 +368,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
                     generation: generation
                 )
             }
+        } catch WorktreeError.rootNotFound {
+            // The documents in it are reported missing below.
         } catch {
             emit(.watcherError("Worktree update failed: \(error)"), generation: generation)
         }
@@ -360,27 +379,66 @@ public final class WorktreeFSEventsWatcher: Sendable {
             guard isActive(generation: generation) else {
                 return
             }
-            do {
-                if let result = try documentIO.evaluateExternalChangeSync(for: buffer.canonicalPath) {
-                    emit(
-                        .documentReloaded(
-                            url: result.url,
-                            outcome: result.outcome,
-                            state: result.state
-                        ),
-                        generation: generation
-                    )
-                }
-            } catch CoordinatedDocumentIOError.fileNotFound {
+            reportChange(of: buffer, generation: generation)
+        }
+        reportLinks(in: batch, generation: generation)
+    }
+
+    /// A buffer is known by its real file. Nothing happens there when a link to it goes away, comes back or changes.
+    private func reportLinks(in batch: CoalescedFSEventBatch, generation: UInt64) {
+        let links = documentIO.trackedBuffers().compactMap { buffer in
+            WorkspaceCoordinator.writtenPath(for: buffer.url, under: rootPath.url)
+                .map { (path: rootPath.path + "/" + $0, buffer: buffer) }
+        }.filter { $0.path != $0.buffer.canonicalPath.path }
+        guard !links.isEmpty else {
+            return
+        }
+        // A folder on the way can be a link too, and that is not reported as a folder.
+        let changedPaths = normalizeWorkspacePaths(batch.paths + batch.directorySubtreePaths)
+        for (path, buffer) in links
+            where batch.requiresFullRescan
+            || isBufferPathAffected(path, changedPaths: changedPaths, directorySubtreePaths: changedPaths)
+        {
+            if access(buffer.url.path, F_OK) == 0 {
+                reportChange(of: documentIO.followLink(of: buffer), generation: generation)
+            } else {
                 emit(.documentMissing(url: buffer.url), generation: generation)
-            } catch {
-                emit(
-                    .watcherError(
-                        "Document reload failed for \(buffer.url.path(percentEncoded: false)): \(error)"
-                    ),
-                    generation: generation
-                )
             }
+        }
+    }
+
+    private func reportChange(
+        of buffer: (canonicalPath: CanonicalFilePath, url: URL),
+        accepting unfinished: Data? = nil,
+        generation: UInt64
+    ) {
+        do {
+            switch try documentIO.evaluateExternalChangeSync(for: buffer.canonicalPath, accepting: unfinished) {
+            case nil:
+                break
+            case .settled(let url, let outcome, let state):
+                emit(.documentReloaded(url: url, outcome: outcome, state: state), generation: generation)
+                if documentIO.isRespelled(buffer.canonicalPath) {
+                    emit(.documentMissing(url: url), generation: generation)
+                }
+            case .unfinished(let sha256):
+                // Other files and other changes don't wait for this one.
+                workerQueue.asyncAfter(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting) { [weak self] in
+                    guard let self, isActive(generation: generation) else {
+                        return
+                    }
+                    reportChange(of: buffer, accepting: sha256, generation: generation)
+                }
+            }
+        } catch CoordinatedDocumentIOError.fileNotFound {
+            emit(.documentMissing(url: buffer.url), generation: generation)
+        } catch {
+            emit(
+                .watcherError(
+                    "Document reload failed for \(buffer.url.path(percentEncoded: false)): \(error)"
+                ),
+                generation: generation
+            )
         }
     }
 

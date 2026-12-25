@@ -2,13 +2,12 @@ import Foundation
 import GalleyCore
 
 extension WorkspaceCoordinator {
-    /// Whether another workspace shows `fileURL` or is writing its document there right now.
-    func isInUse(_ fileURL: URL, besides session: WorkspaceSession) -> Bool {
+    /// Whether a workspace other than `session` shows `fileURL` or is writing its document there right now.
+    func isInUse(_ fileURL: URL, besides session: WorkspaceSession? = nil) -> Bool {
         let target = CanonicalFilePath(url: fileURL)
         return workspaces.contains { other in
-            other !== session && [other.activeFileURL, other.warmStack?.fileBeingSaved].contains {
-                $0.map(CanonicalFilePath.init(url:)) == target
-            }
+            let files = [other.activeFileURL].compactMap { $0 } + (other.warmStack?.filesBeingSaved ?? [])
+            return other !== session && files.contains { CanonicalFilePath(url: $0) == target }
         }
     }
 
@@ -24,6 +23,9 @@ extension WorkspaceCoordinator {
     /// folder gets a workspace of its own. The editor moves along with its undo history.
     func rebind(_ session: WorkspaceSession, to fileURL: URL, mayChangeWorkspace: Bool) -> WorkspaceSession {
         let previousURL = session.activeFileURL
+        if previousURL != fileURL {
+            session.rememberPlace()
+        }
         let owner = mayChangeWorkspace ? moveToItsPlace(session, savedTo: fileURL) : session
 
         owner.activeFileURL = fileURL
@@ -45,6 +47,7 @@ extension WorkspaceCoordinator {
         }
 
         makeSharedDocumentIOGuard(for: previousURL, excluding: owner.id)?()
+        sessionDidChange()
         return owner
     }
 
@@ -71,7 +74,8 @@ extension WorkspaceCoordinator {
               Self.relativePath(for: fileURL, under: folder) != nil,
               let folderWorkspace = findWorkspace(matchingCanonicalRootPath: CanonicalFilePath(url: folder).path),
               folderWorkspace.id != activeWorkspaceId,
-              !folderWorkspace.hasUnfinishedWork
+              !folderWorkspace.hasUnfinishedWork,
+              bringBackFolder(folderWorkspace)
         else {
             return session
         }
@@ -98,17 +102,19 @@ extension WorkspaceCoordinator {
         stack: WarmWorkspaceStack,
         rootURL: URL
     ) -> PendingSessionRestoreState {
-        let scrollY = max(0, stack.editorController.scrollView.contentView.bounds.origin.y)
         let activeFile = session.activeFileURL.flatMap {
-            PersistedActiveFile(path: CanonicalFilePath(url: $0).path, verticalScrollOffset: scrollY)
+            PersistedActiveFile(
+                path: CanonicalFilePath(url: $0).path,
+                verticalScrollOffset: stack.editorController.verticalScrollOffset,
+                place: stack.editorController.place
+            )
         }
         return PendingSessionRestoreState(
             persisted: PersistedWorkspace(
                 id: session.id,
                 rootPath: CanonicalFilePath(url: rootURL).path,
                 activeFile: activeFile
-            )!,
-            targetScrollY: scrollY
+            )!
         )
     }
 }

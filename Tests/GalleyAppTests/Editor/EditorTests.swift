@@ -901,12 +901,13 @@ final class EditorTests: XCTestCase {
 
         let fragmentBefore = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
         let wrapBefore = fragmentBefore.textLineFragments.count
+        let lineBelow = try nsRange(of: "Line 46 ", in: document).location
 
         for iteration in 0..<10 {
-            let beforeRevealY = controller.scrollView.contentView.bounds.origin.y
+            let beforeRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
             controller.setSelection(NSRange(location: insideOffset, length: 0))
             hosted.refreshLayout()
-            let afterRevealY = controller.scrollView.contentView.bounds.origin.y
+            let afterRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
             let fragmentRevealed = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
             XCTAssertEqual(fragmentRevealed.textLineFragments.count, wrapBefore)
             XCTAssertFalse(controller.documentState.currentPlan.revealedDelimiterSpans.isEmpty)
@@ -916,10 +917,10 @@ final class EditorTests: XCTestCase {
                 "Reveal iteration \(iteration) jumped vertically by \(afterRevealY - beforeRevealY)pt"
             )
 
-            let beforeCollapseY = controller.scrollView.contentView.bounds.origin.y
+            let beforeCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
             controller.setSelection(NSRange(location: outsideOffset, length: 0))
             hosted.refreshLayout()
-            let afterCollapseY = controller.scrollView.contentView.bounds.origin.y
+            let afterCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
             let fragmentCollapsed = try XCTUnwrap(layoutFragment(atUTF16Offset: targetLineRange.location, in: controller))
             XCTAssertEqual(fragmentCollapsed.textLineFragments.count, wrapBefore)
             XCTAssertTrue(controller.documentState.currentPlan.revealedDelimiterSpans.isEmpty)
@@ -1081,7 +1082,7 @@ final class EditorTests: XCTestCase {
         let savedSelection = try nsRange(of: "Paragraph 31", in: textView.galleyTextStorage.string)
         controller.setSelection(savedSelection)
         hosted.refreshLayout()
-        let scrollBeforeModes = controller.scrollView.contentView.bounds.origin.y
+        let positionBeforeModes = controller.readingPosition
 
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter, .technicalIDE, .monospaceWriter] {
             controller.setChromeMode(mode)
@@ -1089,11 +1090,7 @@ final class EditorTests: XCTestCase {
             XCTAssertEqual(controller.documentState.chromeMode, mode)
             XCTAssertEqual(controller.documentState.engine.buffer.fullString(), textView.galleyTextStorage.string)
             XCTAssertEqual(textView.selectedRange(), savedSelection)
-            XCTAssertEqual(
-                abs(controller.scrollView.contentView.bounds.origin.y - scrollBeforeModes),
-                0.0,
-                "Chrome mode switch to \(mode) drifted scrollY"
-            )
+            XCTAssertLessThanOrEqual(controller.drift(from: positionBeforeModes), 1, "Chrome mode switch to \(mode) moved the text")
             assertZeroTextKit1Fallbacks(controller, context: "chrome switch to \(mode)")
         }
     }
@@ -1495,32 +1492,6 @@ final class EditorTests: XCTestCase {
         XCTAssertFalse(EditorBenchRunner.enforcesLatencyGates(environment: ["GALLEY_BENCH_SKIP_LATENCY_GATES": " YES "]))
     }
 
-    private func renderFragmentsToBitmap(
-        _ fragments: [GalleyLayoutFragment],
-        appearance: NSAppearance
-    ) {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: 800,
-            height: 200,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            XCTFail("Failed to allocate bitmap CGContext")
-            return
-        }
-        appearance.performAsCurrentDrawingAppearance {
-            for fragment in fragments {
-                let bounds = fragment.renderingSurfaceBounds
-                XCTAssertFalse(bounds.isNull)
-                fragment.draw(at: CGPoint(x: 90, y: 20), in: ctx)
-            }
-        }
-    }
-
     private func paragraphAttributedString(
         atUTF16Offset offset: Int,
         in controller: GalleyEditorController,
@@ -1557,7 +1528,7 @@ final class EditorTests: XCTestCase {
           * level two
             + level three
         1. first ordered
-           2) nested ordered
+           1) nested ordered
 
         > - quoted item
         """
@@ -1583,7 +1554,7 @@ final class EditorTests: XCTestCase {
                 let level2Line = try nsRange(of: "  * level two", in: markdown)
                 let level3Line = try nsRange(of: "    + level three", in: markdown)
                 let ord1Line = try nsRange(of: "1. first ordered", in: markdown)
-                let ord2Line = try nsRange(of: "   2) nested ordered", in: markdown)
+                let ord2Line = try nsRange(of: "   1) nested ordered", in: markdown)
                 let quotedLine = try nsRange(of: "> - quoted item", in: markdown)
 
                 let rootInfo = try paragraphAttributedString(atUTF16Offset: rootLine.location, in: controller)
@@ -1619,14 +1590,14 @@ final class EditorTests: XCTestCase {
                 XCTAssertEqual(ord1MarkerColor, theme.listMarkerColor)
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: ord1Line.location, length: 2)), 4.0)
 
-                let ord2MarkerOffset = try nsRange(of: "2)", in: markdown).location
+                let ord2MarkerOffset = try nsRange(of: "1)", in: markdown).location
                 let ord2MarkerInfo = try paragraphAttributedString(atUTF16Offset: ord2MarkerOffset, in: controller)
                 XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.font, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSFont, theme.listMarkerFont)
                 XCTAssertEqual(ord2MarkerInfo.paragraph.attribute(.foregroundColor, at: ord2MarkerInfo.localOffset, effectiveRange: nil) as? NSColor, theme.listMarkerColor)
                 let ord2Style = try XCTUnwrap(ord2Info.paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
                 XCTAssertGreaterThan(ord2Style.headIndent, ord2Style.firstLineHeadIndent)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [
                         rootInfo.fragment,
                         level2Info.fragment,
@@ -1784,7 +1755,7 @@ final class EditorTests: XCTestCase {
                     NSUnderlineStyle.single.rawValue
                 )
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [openFrag, doneFrag, upperFrag, ordOpenFrag, ordDoneFrag, quotedFrag],
                     appearance: appearance
                 )
@@ -1883,7 +1854,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: starRange), 0.05)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: underRange), 0.05)
 
-                renderFragmentsToBitmap([dashFrag, starFrag, underFrag, quoteFrag], appearance: appearance)
+                assertDrawn([dashFrag, starFrag, underFrag, quoteFrag], appearance: appearance)
 
                 controller.setSelection(NSRange(location: dashRange.location + 1, length: 0))
                 hosted.refreshLayout()
@@ -1896,44 +1867,17 @@ final class EditorTests: XCTestCase {
         }
     }
 
-    private func renderFragmentsToBitmapPixels(
+    /// Each paragraph leaves something on an empty page.
+    private func assertDrawn(
         _ fragments: [GalleyLayoutFragment],
         appearance: NSAppearance,
-        width: Int = 1000,
-        height: Int = 360
-    ) -> [UInt8] {
-        let bytesPerRow = width * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let rendered = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
-            guard let baseAddress = rawBuffer.baseAddress,
-                  let ctx = CGContext(
-                      data: baseAddress,
-                      width: width,
-                      height: height,
-                      bitsPerComponent: 8,
-                      bytesPerRow: bytesPerRow,
-                      space: colorSpace,
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  )
-            else {
-                return false
-            }
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: 1, y: -1)
-            appearance.performAsCurrentDrawingAppearance {
-                var drawY: CGFloat = 16
-                for fragment in fragments {
-                    let bounds = fragment.renderingSurfaceBounds
-                    XCTAssertFalse(bounds.isNull)
-                    fragment.draw(at: CGPoint(x: 80, y: drawY), in: ctx)
-                    drawY += max(1, fragment.layoutFragmentFrame.height)
-                }
-            }
-            return true
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        for fragment in fragments {
+            let shot = Shot(of: [fragment], appearance: appearance, scale: 1)
+            XCTAssertNotNil(shot.ink(in: shot.whole, on: shot.color(0, 0), by: 4), file: file, line: line)
         }
-        XCTAssertTrue(rendered, "Failed to allocate bitmap CGContext")
-        return pixels
     }
 
     private func pipeTableRowModel(
@@ -2072,12 +2016,12 @@ final class EditorTests: XCTestCase {
                 let col1Del = (col1Text as NSString).range(of: "del")
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Ital.location, effectiveRange: nil) as? NSFont, theme.tableBodyItalicFont)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.font, at: col1Code.location, effectiveRange: nil) as? NSFont, theme.tableInlineCodeFont)
-                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.inlineCodeBackground, at: col1Code.location, effectiveRange: nil) as? NSColor, theme.inlineCodeBackgroundColor)
+                XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.inlineCodeBackground, at: col1Code.location, effectiveRange: nil) as? NSColor, theme.tableCodeBackgroundColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(.foregroundColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.underlineColor, at: col1Link.location, effectiveRange: nil) as? NSColor, theme.linkColor)
                 XCTAssertEqual(col1Cell.displayAttributedString.attribute(GalleyTableAttributes.strikethroughColor, at: col1Del.location, effectiveRange: nil) as? NSColor, theme.secondaryTextColor)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [headerInfo.fragment, delimInfo.fragment, bodyInfo.fragment, secondBodyInfo.fragment, quotedInfo.fragment],
                     appearance: appearance
                 )
@@ -2098,7 +2042,7 @@ final class EditorTests: XCTestCase {
                 let activeLinkInfo = try paragraphAttributedString(atUTF16Offset: autolinkHost.location, in: controller)
 
                 XCTAssertEqual(activeBodyInfo.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
-                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+                XCTAssertEqual(activeBodyInfo.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.revealedDelimiterColor)
                 XCTAssertEqual(activeBoldInfo.paragraph.attribute(.font, at: activeBoldInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableBoldFont)
                 XCTAssertEqual(activeItalInfo.paragraph.attribute(.font, at: activeItalInfo.localOffset, effectiveRange: nil) as? NSFont, theme.tableItalicFont)
                 XCTAssertEqual(activeCodeInfo.paragraph.attribute(.font, at: activeCodeInfo.localOffset, effectiveRange: nil) as? NSFont, theme.inlineCodeFont)
@@ -2106,7 +2050,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertNil(activeLinkInfo.paragraph.attribute(.link, at: activeLinkInfo.localOffset, effectiveRange: nil))
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: escapedPipe.location, length: 1)), 0.05)
 
-                renderFragmentsToBitmap(
+                assertDrawn(
                     [activeHeaderInfo.fragment, activeBodyInfo.fragment, activeSecondInfo.fragment],
                     appearance: appearance
                 )
@@ -2256,6 +2200,21 @@ final class EditorTests: XCTestCase {
                 pressure: 1.0
             )
         )
+        let releaseEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: col2WindowPoint,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: hosted.window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 0
+            )
+        )
+        XCTAssertTrue(EditorHarness.waitUntilQueueKeepsPlace(of: releaseEvent))
+        NSApp.postEvent(releaseEvent, atStart: true)
         controller.textView.mouseDown(with: clickEvent)
         hosted.refreshLayout()
         let clickedCaret = controller.textView.selectedRange().location
@@ -2273,11 +2232,11 @@ final class EditorTests: XCTestCase {
         let freshDelimFrag = try XCTUnwrap(layoutFragment(atUTF16Offset: delimOffset, in: controller))
         let freshPr17Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr17Offset, in: controller))
         let freshPr18Frag = try XCTUnwrap(layoutFragment(atUTF16Offset: pr18Offset, in: controller))
-        let lightPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: light)
-        let darkPixels = renderFragmentsToBitmapPixels([freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: dark)
-        XCTAssertTrue(lightPixels.contains { $0 != 0 }, "Expected non-empty Light bitmap")
-        XCTAssertTrue(darkPixels.contains { $0 != 0 }, "Expected non-empty Dark bitmap")
-        XCTAssertNotEqual(lightPixels, darkPixels, "Expected distinct Light and Dark table renders")
+        let lightTable = Shot(of: [freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: light)
+        let darkTable = Shot(of: [freshHdrFrag, freshDelimFrag, freshPr17Frag, freshPr18Frag], appearance: dark)
+        let ground = lightTable.color(lightTable.width / 2, lightTable.height / 2)
+        let darkGround = darkTable.color(darkTable.width / 2, darkTable.height / 2)
+        XCTAssertGreaterThan(Shot.contrast(ground, darkGround), 10, "Expected a light and a dark table")
 
         controller.setSelection(NSRange(location: pr19Offset + 2, length: 0))
         hosted.refreshLayout()
@@ -2289,7 +2248,7 @@ final class EditorTests: XCTestCase {
         XCTAssertTrue(revealedPr19.isActive)
         XCTAssertFalse(revealedPr20.isActive)
         XCTAssertEqual(revealedPr19Info.paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, theme.tableFont)
-        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.tablePipeColor)
+        XCTAssertEqual(revealedPr19Info.paragraph.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, theme.revealedDelimiterColor)
 
         controller.setSelection(NSRange(location: 0, length: 0))
         hosted.refreshLayout()
@@ -2367,6 +2326,46 @@ final class EditorTests: XCTestCase {
             return true
         }
         XCTAssertGreaterThanOrEqual(blocks, minimumBlocks, "\(context): blocks on screen", file: file, line: line)
+    }
+
+    func testTypingAnEmptyRowKeepsTheTableAndTheTextBelowIt() throws {
+        let hosted = HostedEditor(chromeMode: .technicalIDE)
+        defer { hosted.tearDown() }
+        let controller = hosted.controller
+        let table = "| Name | Role |\n|---|---|\n| Ann | Lead |"
+        controller.loadDocument(text: "# Top\n\n\(table)\n\n## After\n\n| K | V |\n|---|---|\n| a | b |\n\n## Last\n")
+        let rowEnd = try nsRange(of: "| Lead |", in: controller.textView.galleyTextStorage.string)
+        controller.setSelection(NSRange(location: NSMaxRange(rowEnd), length: 0))
+        hosted.refreshLayout()
+
+        for (key, rows) in [("\n", 3), ("|", 4), (" ", 4), (" ", 4), ("|", 4), (" ", 4), (" ", 4), ("|", 4)] {
+            controller.textView.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
+            hosted.refreshLayout()
+            let typed = controller.textView.galleyTextStorage.string
+            XCTAssertEqual(controller.documentState.currentPlan.pipeTables.map(\.rows.count), [rows, 3], typed)
+            XCTAssertEqual(
+                DocumentSymbolExtractor.extract(from: controller.documentState.engine).map(\.title),
+                ["Top", "After", "Last"],
+                typed
+            )
+        }
+    }
+
+    func testTextAfterACodeBlockInAListIsNotDrawnAsCode() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let hosted = HostedEditor(chromeMode: mode)
+            defer { hosted.tearDown() }
+            let controller = hosted.controller
+            controller.loadDocument(text: "Top\n\n- item\n\n  ```sh\n  run\n  ```\n  **after** the block\n")
+            hosted.refreshLayout()
+            let text = controller.textView.galleyTextStorage.string
+            let codeRange = try nsRange(of: "run", in: text)
+            let code = try XCTUnwrap(layoutFragment(atUTF16Offset: codeRange.location, in: controller))
+            XCTAssertNotNil(code.decoration.fencedCodeChrome, "\(mode)")
+            let afterRange = try nsRange(of: "**after**", in: text)
+            let after = try XCTUnwrap(layoutFragment(atUTF16Offset: afterRange.location, in: controller))
+            XCTAssertNil(after.decoration.fencedCodeChrome, "\(mode)")
+        }
     }
 
     func testTablesFillTextColumnWhenAlwaysVisibleScrollerAppearsAndDisappears() throws {
@@ -2536,7 +2535,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: yamlAutolink.location, length: 1)), 2.0)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: yamlBodyStars.location, length: 2)), 0.05)
 
-                renderFragmentsToBitmap([yOpen.fragment, yTitle.fragment, yClose.fragment], appearance: appearance)
+                assertDrawn([yOpen.fragment, yTitle.fragment, yClose.fragment], appearance: appearance)
 
                 controller.loadDocument(text: tomlDoc, stabilize: true)
                 controller.setSelection(NSRange(location: 0, length: 0))
@@ -2559,7 +2558,7 @@ final class EditorTests: XCTestCase {
                 XCTAssertGreaterThan(controller.concealedWidth(for: NSRange(location: tomlLiteral.location, length: 2)), 4.0)
                 XCTAssertLessThanOrEqual(controller.concealedWidth(for: NSRange(location: tomlBodyItal.location, length: 1)), 0.05)
 
-                renderFragmentsToBitmap([tOpen.fragment, tSection.fragment, tClose.fragment], appearance: appearance)
+                assertDrawn([tOpen.fragment, tSection.fragment, tClose.fragment], appearance: appearance)
 
                 assertZeroTextKit1Fallbacks(controller, context: "frontmatter mode=\(mode) appearance=\(appearanceName.rawValue)")
             }
@@ -2647,7 +2646,6 @@ final class EditorTests: XCTestCase {
             ("tableHeaderBorderColor", theme.tableHeaderBorderColor),
             ("tableGridLineColor", theme.tableGridLineColor),
             ("tableActiveRowBackgroundColor", theme.tableActiveRowBackgroundColor),
-            ("tablePipeColor", theme.tablePipeColor),
             ("tableDelimiterColor", theme.tableDelimiterColor),
             ("frontmatterBackgroundColor", theme.frontmatterBackgroundColor),
             ("frontmatterBorderColor", theme.frontmatterBorderColor),
@@ -2828,6 +2826,7 @@ final class EditorTests: XCTestCase {
         controller.scrollView.reflectScrolledClipView(controller.scrollView.contentView)
         hosted.refreshLayout()
 
+        let lineBelow = try nsRange(of: "Filler line 51 ", in: scrollDoc).location
         for target in toggleTargets {
             let match = try nsRange(of: target.needle, in: scrollDoc)
             let insideOffset = match.location + target.offsetDelta
@@ -2836,20 +2835,20 @@ final class EditorTests: XCTestCase {
             hosted.refreshLayout()
 
             for iteration in 0..<10 {
-                let beforeRevealY = controller.scrollView.contentView.bounds.origin.y
+                let beforeRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 controller.setSelection(NSRange(location: insideOffset, length: 0))
                 hosted.refreshLayout()
-                let afterRevealY = controller.scrollView.contentView.bounds.origin.y
+                let afterRevealY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 XCTAssertEqual(
                     abs(afterRevealY - beforeRevealY),
                     0.0,
                     "\(target.label) reveal iteration \(iteration) jumped by \(afterRevealY - beforeRevealY)pt"
                 )
 
-                let beforeCollapseY = controller.scrollView.contentView.bounds.origin.y
+                let beforeCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 controller.setSelection(NSRange(location: outsideLine, length: 0))
                 hosted.refreshLayout()
-                let afterCollapseY = controller.scrollView.contentView.bounds.origin.y
+                let afterCollapseY = try controller.heightOnScreen(ofLineAt: lineBelow)
                 XCTAssertEqual(
                     abs(afterCollapseY - beforeCollapseY),
                     0.0,

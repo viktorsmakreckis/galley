@@ -329,7 +329,7 @@ final class FileSystemLiveTests: XCTestCase {
             XCTAssertEqual(io.keepMyEdits(url: url)?.effect, .conflictDismissed)
         }
         for url in reloadedDirty {
-            let reloaded = try await io.reloadFromDisk(url: url)
+            let reloaded = try await io.load(url: url)
             memoryBuffers.withLock { $0[reloaded.canonicalPath] = reloaded.text }
         }
 
@@ -402,6 +402,8 @@ final class FileSystemLiveTests: XCTestCase {
         defer { watcher.stop() }
 
         let canonicalRoot = watcher.rootPath.path
+        // To notice when the folder itself is renamed, the system may keep that one open.
+        let expected = [[], [canonicalRoot]]
 
         _ = try await io.load(url: fileURLs[0])
         watcher.flushSync()
@@ -438,7 +440,7 @@ final class FileSystemLiveTests: XCTestCase {
         // The system can report a file twice, and the second read may still be on its way. A leaked descriptor stays open.
         var lsofAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsViaLsof(workspaceCanonicalRoot: canonicalRoot)
         let deadline = Date(timeIntervalSinceNow: 5)
-        while !lsofAfterReload.workspaceFDs.isEmpty, Date() < deadline {
+        while !expected.contains(lsofAfterReload.workspaceFDs), Date() < deadline {
             watcher.flushSync()
             lsofAfterReload = try FileSystemTestSupport.countOpenFileDescriptorsViaLsof(workspaceCanonicalRoot: canonicalRoot)
         }
@@ -451,10 +453,10 @@ final class FileSystemLiveTests: XCTestCase {
                 + "post-reload: lsof=\(lsofAfterReload.totalNumericFDs) devfd=\(devFDAfterReload) ws=\(lsofAfterReload.workspaceFDs.count)"
         )
 
-        XCTAssertEqual(lsof1.workspaceFDs.count, 0, "Unexpected open workspace FDs at 1 buffer: \(lsof1.workspaceFDs)")
-        XCTAssertEqual(lsof50.workspaceFDs.count, 0, "Unexpected open workspace FDs at 50 buffers: \(lsof50.workspaceFDs)")
-        XCTAssertEqual(lsof200.workspaceFDs.count, 0, "Unexpected open workspace FDs at 200 buffers: \(lsof200.workspaceFDs)")
-        XCTAssertEqual(lsofAfterReload.workspaceFDs.count, 0, "Leaked workspace FDs after reload: \(lsofAfterReload.workspaceFDs)")
+        XCTAssertTrue(expected.contains(lsof1.workspaceFDs), "Unexpected open workspace FDs at 1 buffer: \(lsof1.workspaceFDs)")
+        XCTAssertTrue(expected.contains(lsof50.workspaceFDs), "Unexpected open workspace FDs at 50 buffers: \(lsof50.workspaceFDs)")
+        XCTAssertTrue(expected.contains(lsof200.workspaceFDs), "Unexpected open workspace FDs at 200 buffers: \(lsof200.workspaceFDs)")
+        XCTAssertTrue(expected.contains(lsofAfterReload.workspaceFDs), "Leaked workspace FDs after reload: \(lsofAfterReload.workspaceFDs)")
 
         XCTAssertLessThanOrEqual(abs(lsof50.totalNumericFDs - lsof1.totalNumericFDs), 4)
         XCTAssertLessThanOrEqual(abs(lsof200.totalNumericFDs - lsof1.totalNumericFDs), 4)

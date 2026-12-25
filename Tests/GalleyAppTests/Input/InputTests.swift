@@ -23,6 +23,7 @@ private final class SpyMenuTarget: NSObject, NSUserInterfaceValidations {
     @objc func copyMarkdown(_ sender: Any?) { invokedSelectors.append("copyMarkdown:") }
     @objc func copyRenderedRichText(_ sender: Any?) { invokedSelectors.append("copyRenderedRichText:") }
     @objc func copyPathAndHeadingReference(_ sender: Any?) { invokedSelectors.append("copyPathAndHeadingReference:") }
+    @objc func pasteAsIs(_ sender: Any?) { invokedSelectors.append("pasteAsIs:") }
     @objc func toggleBold(_ sender: Any?) { invokedSelectors.append("toggleBold:") }
     @objc func toggleItalic(_ sender: Any?) { invokedSelectors.append("toggleItalic:") }
     @objc func toggleStrikethrough(_ sender: Any?) { invokedSelectors.append("toggleStrikethrough:") }
@@ -517,6 +518,7 @@ final class InputTests: XCTestCase {
             (.copyMarkdown, "c", "c", [.command], 8),
             (.copyRenderedRichText, "C", "C", [.command, .shift], 8),
             (.copyPathAndHeadingReference, "Ç", "C", [.command, .shift, .option], 8),
+            (.pasteAsIs, "◊", "V", [.command, .shift, .option], 9),
             (.previousWorkspace, "{", "{", [.command, .shift], 33),
             (.nextWorkspace, "}", "}", [.command, .shift], 30),
             (.toggleOutline, "|", "|", [.command, .shift], 42),
@@ -868,7 +870,7 @@ final class InputTests: XCTestCase {
     }
 
     private static let editingCommands: [CommandId] = [
-        .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
+        .pasteAsIs, .toggleBold, .toggleItalic, .toggleStrikethrough, .toggleInlineCode, .insertLink, .toggleTaskCheckbox
     ]
 
     func testEditingCommandsAreEnabledOnlyInTheEditorOfAnOpenDocument() throws {
@@ -910,6 +912,7 @@ final class InputTests: XCTestCase {
 
     func testEditingChordsEditTheDocumentAndYieldToTheUsersKeymap() throws {
         let chords: [(command: CommandId, characters: String, modifiers: NSEvent.ModifierFlags, result: String)] = [
+            (.pasteAsIs, "V", [.command, .shift, .option], "- a\n- b\n"),
             (.toggleBold, "b", [.command], "**word**\n"),
             (.toggleItalic, "i", [.command], "*word*\n"),
             (.toggleStrikethrough, "X", [.command, .shift], "~~word~~\n"),
@@ -929,6 +932,8 @@ final class InputTests: XCTestCase {
             let editor = controller.editorController
             let window = try XCTUnwrap(controller.window)
             editor.textView.pasteboard = makeIsolatedPasteboard()
+            editor.textView.pasteboard.clearContents()
+            editor.textView.pasteboard.setString("- a\n- b", forType: .string)
             window.makeFirstResponder(editor.textView)
             editor.setSelection(NSRange(location: 0, length: 4))
             try body(coordinator, editor) { characters, modifiers in

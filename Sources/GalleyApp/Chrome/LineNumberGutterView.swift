@@ -135,6 +135,9 @@ public final class LineNumberGutterView: NSView {
                 return !sawLaidOutFragment
             }
             sawLaidOutFragment = true
+            guard let fragment = fragment as? GalleyLayoutFragment else {
+                return true
+            }
 
             let fragFrame = fragment.layoutFragmentFrame
             if fragFrame.minY > visibleMaxY + 24 {
@@ -144,10 +147,7 @@ public final class LineNumberGutterView: NSView {
                 return true
             }
 
-            if let galleyFragment = fragment as? GalleyLayoutFragment,
-               let marker = galleyFragment.decoration.hangingMarker,
-               marker.displayText.count >= 4
-            {
+            if let marker = fragment.decoration.hangingMarker, marker.displayText.count >= 4 {
                 return true
             }
 
@@ -172,12 +172,9 @@ public final class LineNumberGutterView: NSView {
             lastDrawnLine = lineIndex.rawValue
 
             let fragGutterY = textOrigin.y + fragFrame.origin.y - clipBounds.origin.y
-            let baselineY: CGFloat
-            if let firstLine = fragment.textLineFragments.first {
-                baselineY = fragGutterY + firstLine.typographicBounds.origin.y + firstLine.glyphOrigin.y
-            } else {
-                baselineY = fragGutterY + numberFont.ascender
-            }
+            let baselineY = fragment.baselineYForFirstLine(
+                at: CGPoint(x: 0, y: fragGutterY), fallbackAscender: numberFont.ascender
+            )
 
             let attrs = (lineIndex.rawValue == activeLine) ? activeAttributes : mutedAttributes
             appearance.performAsCurrentDrawingAppearance {

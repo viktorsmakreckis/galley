@@ -263,6 +263,36 @@ final class SyntaxTests: XCTestCase {
         XCTAssertEqual(reparsed.sExpression(), cold.sExpression())
     }
 
+    /// Fails when an update of the vendored grammar loses a part of patches/tree-sitter-markdown-41ff24a.patch.
+    func testVendoredGrammarKeepsBothTablePatches() throws {
+        let rowCases = [
+            ("scanner.c: a row of empty cells is not a delimiter row", "|  |  |  |"),
+            ("grammar.js: a cell may be empty", "||Ann|May|"),
+            ("grammar.js: a cell may be empty at the end", "|Build|||"),
+        ]
+        for (patch, row) in rowCases {
+            let engine = DualGrammarEngine("|A|B|C|\n|---|---|---|\n|1|2|3|\n\(row)\n|4|5|6|\n\nAfter\n", stabilize: false)
+            let tree = engine.blockSExpression()
+            XCTAssertFalse(tree.contains("ERROR"), "\(patch): \(tree)")
+
+            var rows: [String] = []
+            var paragraphs: [String] = []
+            engine.withBlockTree { blockTree in
+                SyntaxNode.forEachDescendant(of: blockTree.rootNode(), in: nil) { node in
+                    let text = engine.buffer.string(in: SyntaxNode.byteRange(of: node)) ?? ""
+                    if SyntaxNode.isType(node, "pipe_table_row") {
+                        rows.append(text)
+                    } else if SyntaxNode.isType(node, "paragraph") {
+                        paragraphs.append(text)
+                    }
+                    return true
+                }
+            }
+            XCTAssertEqual(rows, ["|1|2|3|", row, "|4|5|6|"], patch)
+            XCTAssertEqual(paragraphs, ["After\n"], patch)
+        }
+    }
+
     func testSyntaxCursorTrailingBlankLineLinearFallback() throws {
         let doc = "# Heading One\n\nFirst paragraph.\n\n\n\n## Heading Two\n\nSecond paragraph.\n\n\n"
         let engine = DualGrammarEngine(doc, stabilize: false)
@@ -320,6 +350,31 @@ final class SyntaxTests: XCTestCase {
         let texts = descriptors.compactMap { engine.buffer.string(in: $0.byteRange) }
         XCTAssertTrue(texts.contains(where: { $0.contains("Heading Two") }))
         XCTAssertTrue(texts.contains(where: { $0.contains("Second paragraph") }))
+    }
+
+    /// Our own change to the vendored `scanner.c`, which an update of the grammar must not lose. Right below text, only the
+    /// number 1 starts a list. Below a table every number does.
+    func testOnlyTheNumberOneStartsAListRightBelowText() {
+        let cases: [(text: String, items: Int)] = [
+            ("a\n3. b", 0), ("a\n0. b", 0), ("a\n9) b\n10) c", 0), ("a\n31. b", 0), ("a\n  2. b\n\nc", 0),
+            ("> a\n> 3. b", 0), ("- a\n  3. b", 1), ("1. a\n   3. b\n   4) c", 1), ("3. a\n   8. b\n\n      c\n   9. d", 1),
+            ("a\n1. b\n3. c", 2), ("a\n01. b\n02. c", 2), ("a\n001) b", 1), ("- a\n  1. b\n  2. c", 3),
+            ("a\n\n3. b", 1), ("# a\n3. b", 1), ("- a\n3. b", 2), ("1. a\n2. b\n3. c", 3), ("> a\n3. b", 1),
+            ("| a |\n| --- |\n| b |\n3. c", 1), ("| a |\n| --- |\n31. c", 1), ("1. a\n   | b |\n   | --- |\n   9. c", 2)
+        ]
+        for (text, count) in cases {
+            for ending in ["\n", "\r\n"] {
+                let engine = DualGrammarEngine(text.replacingOccurrences(of: "\n", with: ending) + ending)
+                var items = 0
+                engine.withBlockTree { tree in
+                    SyntaxNode.forEachDescendant(of: tree.rootNode()) { node in
+                        items += SyntaxNode.isType(node, "list_item") ? 1 : 0
+                        return true
+                    }
+                }
+                XCTAssertEqual(items, count, text.debugDescription)
+            }
+        }
     }
 
     func testChunkedInlineTreeCacheReuseBlockContinuationAndEviction() throws {

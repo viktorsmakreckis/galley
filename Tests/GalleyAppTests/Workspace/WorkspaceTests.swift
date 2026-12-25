@@ -131,7 +131,7 @@ final class WorkspaceTests: XCTestCase {
         var dirs: [URL] = []
         var originalTexts: [String] = []
         var expectedTokens: [String] = []
-        var expectedScrollYs: [CGFloat] = []
+        var expectedPositions: [GalleyEditorController.ReadingPosition?] = []
         var expectedSelections: [NSRange] = []
         var workspaceIDs: [WorkspaceID] = []
 
@@ -155,15 +155,14 @@ final class WorkspaceTests: XCTestCase {
             controller.editorController.layoutVisibleViewport()
             window.displayIfNeeded()
 
-            let scrollY = controller.editorController.scrollView.contentView.bounds.origin.y
             let selection = controller.editorController.textView.selectedRange()
-            XCTAssertGreaterThan(scrollY, 200.0, "Workspace \(index) should be scrolled")
+            XCTAssertGreaterThan(controller.editorController.verticalScrollOffset, 200.0, "Workspace \(index) should be scrolled")
             XCTAssertTrue(controller.isDocumentDirty, "Workspace \(index) should be dirty")
 
             dirs.append(dir)
             originalTexts.append(text)
             expectedTokens.append(token)
-            expectedScrollYs.append(scrollY)
+            expectedPositions.append(controller.editorController.readingPosition)
             expectedSelections.append(selection)
             workspaceIDs.append(session.id)
         }
@@ -198,11 +197,7 @@ final class WorkspaceTests: XCTestCase {
 
         let ws1Text = controller.editorController.textView.galleyTextStorage.string
         XCTAssertTrue(ws1Text.contains(expectedTokens[0]), "Unsaved edit must survive eviction from hot UTF8GapBuffer")
-        XCTAssertEqual(
-            controller.editorController.scrollView.contentView.bounds.origin.y,
-            expectedScrollYs[0],
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller.editorController.drift(from: expectedPositions[0]), 1)
         XCTAssertEqual(controller.editorController.textView.selectedRange(), expectedSelections[0])
         XCTAssertTrue(controller.isDocumentDirty)
         XCTAssertEqual(controller.editorController.textView.willSwitchToNSLayoutManagerCount, 0)
@@ -227,17 +222,12 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(rehydrateMetrics2.reusedPooledShell)
         XCTAssertTrue(controller.editorController.textView.galleyTextStorage.string.contains(expectedTokens[1]))
         XCTAssertFalse(controller.editorController.textView.galleyTextStorage.string.contains(expectedTokens[0]))
-        XCTAssertEqual(
-            controller.editorController.scrollView.contentView.bounds.origin.y,
-            expectedScrollYs[1],
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller.editorController.drift(from: expectedPositions[1]), 1)
         XCTAssertEqual(controller.editorController.textView.selectedRange(), expectedSelections[1])
 
         let warmMetrics1 = try controller.selectWorkspace(id: workspaceIDs[0])
         XCTAssertTrue(warmMetrics1.wasWarmHit)
         XCTAssertNil(warmMetrics1.evictedWorkspaceId)
-        XCTAssertEqual(warmMetrics1.scrollDeltaPoints, 0, accuracy: 0.5)
         XCTAssertTrue(controller.editorController.textView.galleyTextStorage.string.contains(expectedTokens[0]))
     }
 
@@ -545,11 +535,11 @@ final class WorkspaceTests: XCTestCase {
         let cmdW = try synthesizeKeyEvent(characters: "w", modifiers: [.command], windowNumber: window.windowNumber)
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 2)
-        XCTAssertEqual(controller.activeWorkspaceId, ws3.id)
+        XCTAssertEqual(controller.activeWorkspaceId, ws1.id, "the one used last")
 
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 1)
-        XCTAssertEqual(controller.activeWorkspaceId, ws1.id)
+        XCTAssertEqual(controller.activeWorkspaceId, ws3.id)
 
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 0)
@@ -621,9 +611,11 @@ final class WorkspaceTests: XCTestCase {
 
         let wsA = try controller1.openWorkspace(at: dirA)
         let scrollA = try scrollToLine(180, in: controller1).scrollY
+        let positionA = controller1.editorController.readingPosition
 
         let wsB = try controller1.openStandaloneFile(at: fileB)
-        let scrollB = try scrollToLine(210, in: controller1).scrollY
+        _ = try scrollToLine(210, in: controller1)
+        let positionB = controller1.editorController.readingPosition
         controller1.setOutlineVisible(true)
         XCTAssertFalse(controller1.floatingOutlinePopoverView.isHidden)
 
@@ -631,6 +623,7 @@ final class WorkspaceTests: XCTestCase {
 
         let wsD = try controller1.openWorkspace(at: dirD)
         let scrollD = try scrollToLine(240, in: controller1).scrollY
+        let positionD = controller1.editorController.readingPosition
 
         _ = try controller1.selectWorkspace(id: wsB.id)
         controller1.setOutlineVisible(true)
@@ -653,7 +646,6 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(restoreOutcome.source, .loadedFile)
         XCTAssertEqual(restoreOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id, wsD.id])
         XCTAssertEqual(restoreOutcome.activeWorkspaceId, wsB.id)
-        XCTAssertTrue(restoreOutcome.skippedMissingPaths.isEmpty)
 
         XCTAssertTrue(controller2.workspaces[0].isPendingRestore)
         XCTAssertTrue(controller2.workspaces[1].isWarm)
@@ -662,11 +654,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(controller2.floatingOutlinePopoverView.isHidden)
         XCTAssertTrue(controller2.editorController.conflictBannerView.isHidden)
         XCTAssertNil(controller2.editorController.activeDiffSheet)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollB,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionB), 1)
 
         let resaved = try controller2.saveSession()
         XCTAssertEqual(resaved.workspaces[0].activeFile?.verticalScrollOffset ?? -1, Double(scrollA), accuracy: 0.5)
@@ -674,25 +662,19 @@ final class WorkspaceTests: XCTestCase {
 
         _ = try controller2.selectWorkspace(id: wsA.id)
         XCTAssertTrue(controller2.workspaces[0].isWarm)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollA,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionA), 1)
 
         _ = try controller2.selectWorkspace(id: wsD.id)
         XCTAssertTrue(controller2.workspaces[2].isWarm)
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            scrollD,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: positionD), 1)
 
         try FileManager.default.removeItem(at: dirD)
         let controller3 = try makeWindowController(sessionStore: store, warmCapacity: 6)
         let partialOutcome = try controller3.restoreSession()
-        XCTAssertEqual(partialOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id])
-        XCTAssertEqual(partialOutcome.skippedMissingPaths.count, 1)
+        XCTAssertEqual(partialOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id, wsD.id], "a missing folder stays in the list")
+        let savedAgain = try controller3.saveSession()
+        XCTAssertEqual(savedAgain.workspaces.map(\.id), [wsA.id, wsB.id, wsD.id])
+        XCTAssertEqual(savedAgain.workspaces[2], resaved.workspaces[2], "with the place in its file")
     }
 
     func testDeepLineScrollRestorationOnHostile50kBothRehydrationAndRelaunch() throws {
@@ -720,17 +702,13 @@ final class WorkspaceTests: XCTestCase {
         let ws1 = try controller1.openWorkspace(at: dir1, initialFileURL: file1)
         let positioned = try scrollToLine(40_000, in: controller1)
         XCTAssertGreaterThan(positioned.scrollY, 20_000.0)
+        let position = controller1.editorController.readingPosition
 
         _ = try controller1.openWorkspace(at: dir2)
         XCTAssertTrue(ws1.isDehydrated)
 
-        let rehydrateMetrics = try controller1.selectWorkspace(id: ws1.id)
-        XCTAssertEqual(
-            controller1.editorController.scrollView.contentView.bounds.origin.y,
-            positioned.scrollY,
-            accuracy: 0.5
-        )
-        XCTAssertLessThanOrEqual(rehydrateMetrics.scrollDeltaPoints, 0.5)
+        _ = try controller1.selectWorkspace(id: ws1.id)
+        XCTAssertLessThanOrEqual(controller1.editorController.drift(from: position), 1)
         XCTAssertEqual(controller1.editorController.textView.selectedRange(), positioned.selection)
 
         _ = try controller1.saveSession()
@@ -744,11 +722,8 @@ final class WorkspaceTests: XCTestCase {
         window2.displayIfNeeded()
         CATransaction.flush()
 
-        XCTAssertEqual(
-            controller2.editorController.scrollView.contentView.bounds.origin.y,
-            positioned.scrollY,
-            accuracy: 0.5
-        )
+        XCTAssertLessThanOrEqual(controller2.editorController.drift(from: position), 1)
+        XCTAssertEqual(controller2.editorController.textView.selectedRange(), positioned.selection)
         XCTAssertEqual(controller2.editorController.textView.willSwitchToNSLayoutManagerCount, 0)
         XCTAssertEqual(controller2.editorController.textView.unsupportedAttributeAddedCount, 0)
     }

@@ -163,7 +163,7 @@ The specification names several unverified gaps and missing fixtures. Each ownin
 - **Unprobed live-drag pause (`PR-02`, `PR-04`).** Pausing full-document layout while dragging a window edge or `ChromeSplitView` divider was not tried in the prototype. `NSSplitView` emits no dedicated drag-start or drag-end notifications, so `ChromeSplitView` needs explicit mouse-tracking hooks shared by `PR-02` and `PR-04`.
 - **Wrapped-line `Shift+Up` and `Shift+Down` (`PR-08`).** Fix the prototype's off-by-one bug on wrapped lines before merge.
 - **Git-invisible semantic conflict (`PR-08` and `PR-23`).** `PR-23` builds a second `ConcealmentPlan` in `EditorDocumentState` to measure the first 128 rows of a table. That call must pass `PR-08`'s pre-selection caret and open-table-row state, or the two plans disagree about which row is open.
-- **Unknown cause of issue #47 (`PR-01`) and 0.6 ms mark-reveal delta (`PR-21R`).** `PR-01` closes all leaked test windows, bounds `NSAttributedString(html:)` and three `while` loops, and installs `scripts/run-with-watchdog.sh` so any future CI freeze prints a `sample` stack trace (checking for `_estimatedTextLocationForVerticalOffset`). `PR-21R` re-measures mark-reveal latency on a quiet Mac to explain or resolve the 0.6 ms delta noted in section 2.3.
+- **Unknown cause of issue #47 (`PR-01`) and mark-reveal delta (`PR-21R`).** `PR-01` closes all leaked test windows, bounds `NSAttributedString(html:)` and three `while` loops, and installs `scripts/run-with-watchdog.sh` so any future CI freeze prints a `sample` stack trace (checking for `_estimatedTextLocationForVerticalOffset`). `PR-21R` measured the mark-reveal delta noted in section 2.3 again: it is about 0.2 ms now, and it goes into the redraw when marks appear (see the result in `PR-21R`).
 
 ---
 
@@ -680,7 +680,7 @@ This pull request changes reload recovery, conflict banner emphasis, and externa
 - [ ] Guard against half-written external files:
 	- In `CoordinatedDocumentIO` and `WorkspaceCoordinator.catchUp(_:)`, when a watcher-driven read returns empty text or a strict prefix of the currently open text, wait 250 ms off the main thread and re-read once before emitting auto-reload or conflict state. Never delay other reloads and never delay an explicit click on **Reload from Disk**.
 - [ ] Make every reload one undo step named `"Reload from Disk"`:
-	- Replace `editorUndoManager.removeAllActions()` in `GalleyEditorController.applyCleanAutoReload(_:)` with an undoable replacement keeping earlier undo steps and coalescing consecutive silent reloads that have no edit between them into one step.
+	- Replace `editorUndoManager.removeAllActions()` in `GalleyEditorController.applyCleanAutoReload(_:)` with an undoable replacement keeping earlier undo steps. Each silent reload is a step of its own. Only an empty or cut-off version joins the one after it.
 	- Undo restores old text, encoding, line endings, and reading position as unsaved text while keeping the freshly read disk `FileIdentity` as the known disk version (so `Cmd+S` saves cleanly unless disk changed again). Redo marks clean only if the disk still holds that version.
 - [ ] Preserve text typed while a reload runs (#42) and put the safe button first:
 	- In `GalleyEditorController.reloadFromDisk()`, capture `editRevision`, read with `documentIO.load(url: fileURL, track: false)` without mutating tracked state, and check `editRevision` on completion. If the user typed meanwhile, keep the buffer text and show the conflict banner again with the newly read snapshot.
@@ -1309,7 +1309,18 @@ This pull request gates tagging and shipping `v1.2.0` and requires operator revi
 	- **Oracle 6 (Structure).** Run 3,000 random lists with Tab, Shift+Tab, Return, and two-line list paste judged by the second Markdown reader.
 	- **Oracle 7 (Never stuck, v1.2 scope).** Confirm a missing file, missing folder, simulated stuck save, and crash-on-open document never block the main thread for more than 1 second, quit unexpectedly, or leave a blank window.
 	- **Oracle 8 (Release).** Confirm the full suite plus TSan and ASan passes on `macos-15`, `macos-26`, and newest macOS.
-- [ ] Re-measure mark-reveal latency in `EditorPerfTests` and `scripts/xctrace-audit.sh` to investigate and record (or eliminate) the 0.6 ms mark-reveal delta noted in SPEC section 2.3.
+- [x] Re-measure mark-reveal latency in `EditorPerfTests` to investigate and record (or eliminate) the 0.6 ms mark-reveal delta noted in SPEC section 2.3.
+	- **Result.** The delta is now about 0.2 ms, not 0.6 ms. `2441655` and the v1.2 stack ran in turns, three rounds each, on a quiet Mac (macOS 27.2.0). Medians in ms:
+
+		| Marks | Build | Select | Viewport | Display | Flush | Total |
+		| --- | --- | --- | --- | --- | --- | --- |
+		| appear | `2441655` | 0.287 | 0.288 | 0.349 | 0.566 | 1.489 |
+		| appear | v1.2 | 0.290 | 0.245 | 0.360 | 0.787 | 1.683 |
+		| hide | `2441655` | 0.283 | 0.283 | 0.359 | 0.422 | 1.354 |
+		| hide | v1.2 | 0.285 | 0.243 | 0.371 | 0.465 | 1.366 |
+
+	- **Where it goes.** Into `CATransaction.flush()` when marks appear, where Core Animation redraws the changed layers. Samples of both builds show more time in filling rectangles there, compared with the time for glyphs. Which rectangles these are was not measured.
+	- **Decision.** Nothing changes in the product. The p99 is 1.8 ms, far below the 8.33 ms of a frame.
 
 ### Result you see
 

@@ -612,7 +612,7 @@ final class ChromeTests: XCTestCase {
         XCTAssertTrue(controller.floatingOutlinePopoverView.isHidden)
     }
 
-    func testTwentyModeTogglesPreserveExactScrollSelectionDirtyUndoAndTextKit2Invariants() throws {
+    func testTwentyModeTogglesPreserveTopLineSelectionDirtyUndoAndTextKit2Invariants() throws {
         let dir = try makeTempDirectory()
         let file = dir.appendingPathComponent("long_doc.md")
         let original = makeLongMarkdownDocument(lineCount: 420)
@@ -650,9 +650,9 @@ final class ChromeTests: XCTestCase {
         editor.layoutVisibleViewport()
         window.displayIfNeeded()
 
-        let expectedScrollY = clipView.bounds.origin.y
+        let expectedPosition = editor.readingPosition
         let expectedSelection = textView.selectedRange()
-        XCTAssertGreaterThan(expectedScrollY, 500.0)
+        XCTAssertGreaterThan(clipView.bounds.origin.y, 500.0)
         XCTAssertTrue(controller.isDocumentDirty)
 
         for step in 1...20 {
@@ -664,12 +664,7 @@ final class ChromeTests: XCTestCase {
             XCTAssertEqual(controller.layoutState.mode, expectedMode, "Step \(step) mode mismatch")
             XCTAssertTrue(editor.scrollView === initialScrollView, "Step \(step) replaced scrollView")
             XCTAssertTrue(editor.scrollView.superview === initialSuperview, "Step \(step) detached scrollView")
-            XCTAssertEqual(
-                clipView.bounds.origin.y,
-                expectedScrollY,
-                accuracy: 0.001,
-                "Step \(step) drifted scrollY"
-            )
+            XCTAssertLessThanOrEqual(editor.drift(from: expectedPosition), 1, "Step \(step) moved the text")
             XCTAssertEqual(textView.selectedRange(), expectedSelection, "Step \(step) altered selection")
             XCTAssertTrue(controller.isDocumentDirty, "Step \(step) lost dirty state")
             XCTAssertTrue(controller.breadcrumbBar.isDirtyIndicatorVisible, "Step \(step) hid titlebar dirty dot")

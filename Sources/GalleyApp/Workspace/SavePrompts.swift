@@ -11,6 +11,8 @@ public struct UnsavedChangesQuestion: Sendable, Equatable {
     /// `nil` for text that was never saved to a file.
     public var fileName: String?
     public var documentsAfterThis = 0
+    /// Then the text can be the last copy, also without changes.
+    public var isFileMissing = false
 }
 
 public typealias UnsavedChangesPrompt = @MainActor (
@@ -32,8 +34,40 @@ public typealias SaveLocationPrompt = @MainActor (
     _ completion: @escaping (URL?) -> Void
 ) -> Void
 
+public struct LinkQuestion: Sendable, Equatable {
+    public var fileName: String
+    public var realPath: String
+}
+
+/// Completes with `true` when the user wants to save to the file the link leads to.
+public typealias LinkPrompt = @MainActor (
+    _ controller: MainWindowController,
+    _ question: LinkQuestion,
+    _ completion: @escaping (Bool) -> Void
+) -> Void
+
 @MainActor
 enum SavePrompts {
+    static func showLinkSheet(
+        in controller: MainWindowController,
+        question: LinkQuestion,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = windowReadyForSheet(of: controller) else {
+            completion(false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "This is a link to \((question.realPath as NSString).abbreviatingWithTildeInPath). Save there?"
+        alert.informativeText = "“\(question.fileName)” leads out of the open folder. Galley asks this once."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            alert.window.orderOut(nil)
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+
     static func showUnsavedChangesSheet(
         in controller: MainWindowController,
         question: UnsavedChangesQuestion,
@@ -46,6 +80,10 @@ enum SavePrompts {
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes you made to “\(question.fileName ?? "Untitled")”?"
         alert.informativeText = "Your changes will be lost if you don’t save them."
+        if question.isFileMissing, let fileName = question.fileName {
+            alert.messageText = "“\(fileName)” was moved or deleted. Do you want to save it again?"
+            alert.informativeText = "The text in this window will be lost if you don’t save it."
+        }
         switch question.documentsAfterThis {
         case 0:
             break
@@ -101,11 +139,18 @@ enum SavePrompts {
         return (panel, nameCompletion)
     }
 
-    /// Returns what closes the sheet, or `nil` when there is no room for one.
+    enum SlowSaveChoice: String {
+        case stopWaiting = "Stop Waiting"
+        case saveCopy = "Save a Copy…"
+        case quitAnyway = "Quit Anyway"
+    }
+
+    /// Returns what closes the sheet without an answer, or `nil` when there is no room for one.
     static func showSlowSaveSheet(
         in controller: MainWindowController,
         fileName: String,
-        stopWaiting: @escaping () -> Void
+        offersQuit: Bool,
+        completion: @escaping (SlowSaveChoice) -> Void
     ) -> (() -> Void)? {
         guard let window = windowReadyForSheet(of: controller) else {
             return nil
@@ -114,11 +159,16 @@ enum SavePrompts {
         alert.messageText = "“\(fileName)” is still being saved."
         alert.informativeText = "Galley waits for this before it closes anything. "
             + "If you stop waiting, everything stays open and the save goes on."
-        alert.addButton(withTitle: "Stop Waiting")
+        if offersQuit {
+            alert.informativeText += " If you quit anyway, unsaved text comes back at the next start."
+        }
+        let choices: [SlowSaveChoice] = [.stopWaiting, .saveCopy] + (offersQuit ? [.quitAnyway] : [])
+        choices.forEach { alert.addButton(withTitle: $0.rawValue) }
         alert.beginSheetModal(for: window) { response in
             alert.window.orderOut(nil)
-            if response == .alertFirstButtonReturn {
-                stopWaiting()
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            if choices.indices.contains(index) {
+                completion(choices[index])
             }
         }
         return { window.endSheet(alert.window, returnCode: .abort) }

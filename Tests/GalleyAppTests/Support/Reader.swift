@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import XCTest
 @testable import GalleyApp
 @testable import GalleyCore
 
@@ -19,11 +20,24 @@ final class Reader {
     var editor: GalleyEditorController { controller.editorController }
     var textView: GalleyTextView { editor.textView }
     var pageHeight: CGFloat { clipView.bounds.height }
+    /// A whole point on the screen of a CI machine, and half of one on a Retina screen.
+    var pixel: CGFloat { 1 / window.backingScaleFactor }
     private var clipView: NSClipView { editor.scrollView.contentView }
 
-    init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {
-        TestApplication.start()
+    convenience init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {
         let session = FileManager.default.temporaryDirectory.appendingPathComponent("galley-reader-\(UUID().uuidString).json")
+        try self.init(session: session, mode: mode, size: size) { controller in
+            try controller.openStandaloneFile(at: file, chromeMode: mode)
+        }
+    }
+
+    init(
+        session: URL,
+        mode: EditorChromeMode = .technicalIDE,
+        size: NSSize = NSSize(width: 1_280, height: 800),
+        open: (MainWindowController) throws -> Void
+    ) throws {
+        TestApplication.start()
         controller = MainWindowController(
             contentRect: NSRect(origin: .zero, size: size),
             initialMode: mode,
@@ -32,7 +46,9 @@ final class Reader {
         )
         window = controller.window!
         window.orderBack(nil)
-        try controller.openStandaloneFile(at: file, chromeMode: mode)
+        // AppKit makes a new window fit the screen, and the screen of a CI machine is 1024 pt wide.
+        window.setContentSize(size)
+        try open(controller)
         window.layoutIfNeeded()
         finishEvent()
     }
@@ -194,5 +210,15 @@ final class Reader {
         let offset = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
         let line = UTF16CodeUnitOffset(exact: offset).flatMap { editor.documentState.engine.bridge.lineIndex(for: $0) }
         return line!.rawValue + 1
+    }
+}
+
+extension GalleyEditorController {
+    /// Where a line stands below the top edge of the page. The scroll position alone does not show when text moves.
+    func heightOnScreen(ofLineAt offset: Int) throws -> CGFloat {
+        let storage = textView.galleyContentStorage
+        let location = try XCTUnwrap(storage.location(storage.documentRange.location, offsetBy: offset))
+        let fragment = try XCTUnwrap(textView.galleyTextLayoutManager.textLayoutFragment(for: location))
+        return fragment.layoutFragmentFrame.minY - scrollView.contentView.bounds.minY
     }
 }

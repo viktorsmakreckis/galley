@@ -20,17 +20,28 @@ public final class GalleyTextView: NSTextView {
     internal var onDidDrawFrame: (() -> Void)?
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
+    internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+    internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var onDidLayOut: (() -> Void)?
+    internal var onScrollToEnd: (() -> Void)?
+    internal var onMoveToEnd: (() -> Void)?
+    internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLinkTarget) -> Void)?
     internal var onToggleTaskCheckbox: ((TaskCheckboxHitTarget) -> Void)?
     internal var onMarkdownEdit: ((_ plan: MarkdownEditPlan, _ actionName: String) -> Void)?
 
     internal let documentState: EditorDocumentState
+    private let selectionNavigation: GalleySelectionNavigation
     private let atomicNavigator: GalleyAtomicNavigator
     private var selectionAnchor: Int?
+    private var isFocused = false
     private var pressedTarget: PointerTarget?
+    /// While AppKit builds a menu for a finished row, it can only select this.
+    private var rangesForMenu: [NSValue]?
     /// Where the pointer last moved inside this view. `flagsChanged` events don't say where it is.
     private var pointerLocationInWindow: NSPoint?
     private var showsLinkCursor = false
+    private var isDropping = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
     private var pointerTrackingArea: NSTrackingArea?
@@ -67,6 +78,9 @@ public final class GalleyTextView: NSTextView {
         textContainer.lineFragmentPadding = 0
         textContainer.widthTracksTextView = true
         textLayoutManager.textContainer = textContainer
+        let selectionNavigation = GalleySelectionNavigation(layoutManager: textLayoutManager)
+        textLayoutManager.textSelectionNavigation = selectionNavigation
+        self.selectionNavigation = selectionNavigation
 
         contentStorage.addTextLayoutManager(textLayoutManager)
         contentStorage.primaryTextLayoutManager = textLayoutManager
@@ -139,18 +153,98 @@ public final class GalleyTextView: NSTextView {
         let theme = GalleyEditorTheme.theme(for: documentState.chromeMode)
         // Without a color nothing is drawn. AppKit turns a clear one gray while the text is not focused.
         selectedTextAttributes = showsSelectionAsMatch ? [:] : [.backgroundColor: theme.selectionBackgroundColor]
+        updateTableSelection()
+    }
+
+    /// AppKit paints the selection where TextKit thinks the text is. Finished table rows draw their own.
+    private func updateTableSelection() {
+        guard let layoutDelegate = galleyTextLayoutManager.delegate as? GalleyLayoutManagerDelegate else {
+            return
+        }
+        let range = selectedRange()
+        let color = isFocused && window?.isKeyWindow == true
+            ? GalleyEditorTheme.theme(for: documentState.chromeMode).selectionBackgroundColor
+            : NSColor.unemphasizedSelectedTextBackgroundColor
+        let new = range.length == 0 || showsSelectionAsMatch
+            ? nil
+            : TableSelection(range: range.lowerBound..<range.upperBound, color: color)
+        let old = layoutDelegate.tableSelection
+        guard new != old else {
+            return
+        }
+        layoutDelegate.tableSelection = new
+        for range in [old?.range, new?.range].compactMap({ $0 }) {
+            redrawFinishedRows(in: range)
+        }
+    }
+
+    /// Only what is on the page, because all of a long table can be selected.
+    private func redrawFinishedRows(in changed: Range<Int>) {
+        guard !documentState.currentPlan.pipeTables.isEmpty,
+              let page = galleyTextLayoutManager.textViewportLayoutController.viewportRange,
+              let start = galleyContentStorage.location(galleyContentStorage.documentRange.location, offsetBy: changed.lowerBound),
+              let end = galleyContentStorage.location(galleyContentStorage.documentRange.location, offsetBy: changed.upperBound),
+              start.compare(page.endLocation) != .orderedDescending, end.compare(page.location) != .orderedAscending
+        else {
+            return
+        }
+        var frames: [CGRect] = []
+        let first = start.compare(page.location) == .orderedAscending ? page.location : start
+        galleyTextLayoutManager.enumerateTextLayoutFragments(from: first, options: []) { fragment in
+            let isInRange = fragment.rangeInElement.location.compare(end) != .orderedDescending
+                && fragment.rangeInElement.location.compare(page.endLocation) == .orderedAscending
+            if isInRange, (fragment as? GalleyLayoutFragment)?.isRenderedTableRow == true {
+                frames.append(fragment.layoutFragmentFrame.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
+            }
+            return isInRange
+        }
+        redrawText { view in
+            guard view.subviews.isEmpty else {
+                return false
+            }
+            let frame = convert(view.bounds, from: view)
+            return frames.contains { $0.minY < frame.maxY - 0.5 && frame.minY < $0.maxY - 0.5 }
+        }
+    }
+
+    public override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let previous = selectedRanges
+        super.setSelectedRanges(rangesForMenu ?? ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if selectedRanges != previous {
+            endTypingStep()
+        }
+        selectionNavigation.forgetColumn()
+        updateTableSelection()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        isFocused = super.becomeFirstResponder()
+        updateTableSelection()
+        return isFocused
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        isFocused = !super.resignFirstResponder()
+        updateTableSelection()
+        return !isFocused
     }
 
     /// Each paragraph draws into a view of its own, which only redraws when it is told to.
     func redrawVisibleText() {
+        redrawText { _ in true }
+        setNeedsDisplay(visibleRect)
+    }
+
+    private func redrawText(where isIncluded: (NSView) -> Bool) {
         func markNeedsDisplay(_ view: NSView) {
             for subview in view.subviews {
-                subview.needsDisplay = true
+                if isIncluded(subview) {
+                    subview.needsDisplay = true
+                }
                 markNeedsDisplay(subview)
             }
         }
         markNeedsDisplay(self)
-        setNeedsDisplay(visibleRect)
     }
 
     public func clearSelectionAnchor() {
@@ -188,14 +282,117 @@ public final class GalleyTextView: NSTextView {
 
     private static let textEditedRenderingAttributeKey = NSAttributedString.Key("NSTextEdited")
 
+    // MARK: - Undo steps while typing
+
+    /// AppKit's name for the attribute on an inline prediction. It arrives as marked text, like a composition.
+    private static let predictionAttributeKey = NSAttributedString.Key("NSTextCompletion")
+    private static let returnCommands: Set<Selector> = [
+        #selector(insertNewline(_:)),
+        #selector(insertNewlineIgnoringFieldEditor(_:)),
+        #selector(insertLineBreak(_:)),
+        #selector(insertParagraphSeparator(_:))
+    ]
+
+    var typingClock: () -> ContinuousClock.Instant = { .now }
+    private var typingUndo = TypingUndoCoalescer()
+    private var isTyping = false
+    private var markedTextIsPrediction = false
+
+    private var showsPrediction: Bool {
+        markedTextIsPrediction && hasMarkedText()
+    }
+
+    private var isComposing: Bool {
+        hasMarkedText() && !showsPrediction
+    }
+
+    /// Every way to type goes through here, so any other change of the text or the caret ends the step.
+    /// `edit` is `nil` when the user typed nothing.
+    private func type(_ edit: TypingUndoCoalescer.Edit?, _ change: () -> Void) {
+        guard !isTyping else {
+            change()
+            return
+        }
+        isTyping = true
+        defer { isTyping = false }
+        if let edit, typingUndo.startsNewStep(edit, at: typingClock()) {
+            if showsPrediction {
+                // Undo would bring it back as if it had been typed.
+                super.setMarkedText("", selectedRange: NSRange(), replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            breakUndoCoalescing()
+        }
+        change()
+    }
+
+    func endTypingStep() {
+        if !isTyping {
+            typingUndo.endStep()
+        }
+    }
+
+    private func textBefore(_ offset: Int) -> String {
+        let end = min(offset, galleyTextStorage.length)
+        let start = max(0, end - 2)
+        return (galleyTextStorage.string as NSString).substring(with: NSRange(location: start, length: end - start))
+    }
+
+    private func edit(inserting string: Any, replacing replacementRange: NSRange) -> TypingUndoCoalescer.Edit {
+        let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        var range = replacementRange
+        if range.location == NSNotFound {
+            range = showsPrediction ? NSRange(location: markedRange().location, length: 0) : selectedRange()
+        }
+        if isComposing {
+            return .composition
+        }
+        if text.isEmpty {
+            return .deletion
+        }
+        return range.length > 0 ? .replacement : .insertion(text, after: textBefore(range.location))
+    }
+
     public override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange)
+        type(edit(inserting: string, replacing: replacementRange)) {
+            super.insertText(string, replacementRange: replacementRange)
+        }
         clearTransientEditedRenderingAttribute()
     }
 
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = string as? NSAttributedString ?? NSAttributedString(string: string as? String ?? "")
+        let isPrediction = text.length > 0
+            && text.attribute(Self.predictionAttributeKey, at: 0, effectiveRange: nil) != nil
+        let edit: TypingUndoCoalescer.Edit?
+        if isComposing {
+            edit = .composition
+        } else if isPrediction || text.length == 0 {
+            edit = nil
+        } else {
+            let start = replacementRange.location == NSNotFound ? self.selectedRange().location : replacementRange.location
+            edit = .compositionStart(after: textBefore(start))
+        }
+        type(edit) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+        markedTextIsPrediction = isPrediction
+    }
+
     public override func unmarkText() {
-        super.unmarkText()
+        type(isComposing ? .composition : nil) {
+            super.unmarkText()
+        }
         clearTransientEditedRenderingAttribute()
+    }
+
+    public override func doCommand(by selector: Selector) {
+        if Self.returnCommands.contains(selector) {
+            type(isComposing ? .composition : .lineBreak) { super.doCommand(by: selector) }
+        } else if NSStringFromSelector(selector).hasPrefix("delete") {
+            type(isComposing ? .composition : .deletion) { super.doCommand(by: selector) }
+        } else {
+            super.doCommand(by: selector)
+        }
     }
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -217,10 +414,26 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func paste(_ sender: Any?) {
+        pasteText(asIs: false, actionName: "Paste")
+    }
+
+    /// AppKit takes every point of a finished table row for the end of its line, behind the last cell.
+    public override func characterIndexForInsertion(at point: NSPoint) -> Int {
+        selectionNavigation.caretInFinishedRow(at: containerPoint(for: point)) ?? super.characterIndexForInsertion(at: point)
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard !hasMarkedText() else {
-            return
+            return false
         }
-        super.paste(sender)
+        isDropping = true
+        defer { isDropping = false }
+        return super.performDragOperation(sender)
+    }
+
+    /// Services come through here as well, and their text already has the prefixes it needs.
+    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        isDropping && dropText(from: pboard) || super.readSelection(from: pboard, type: type)
     }
 
     @objc public func saveDocument(_ sender: Any?) {
@@ -350,7 +563,8 @@ public final class GalleyTextView: NSTextView {
             return isEditorClipboardActive() && !hasMarkedText()
         case #selector(followLink(_:)):
             return isEditorClipboardActive() && !hasMarkedText() && linkAtCaret != nil
-        case #selector(toggleBold(_:)),
+        case #selector(pasteAsIs(_:)),
+             #selector(toggleBold(_:)),
              #selector(toggleItalic(_:)),
              #selector(toggleStrikethrough(_:)),
              #selector(toggleInlineCode(_:)),
@@ -444,6 +658,7 @@ public final class GalleyTextView: NSTextView {
 
     public override func didChangeText() {
         super.didChangeText()
+        selectionNavigation.forgetColumn()
         onDidChangeText?()
         clearTransientEditedRenderingAttribute()
     }
@@ -458,7 +673,7 @@ public final class GalleyTextView: NSTextView {
     /// off screen by itself, and laying them out again would take longer with every line.
     nonisolated static let fullLayoutLimit = (characters: 100_000, lines: 2_000)
 
-    private var staysLaidOut: Bool {
+    var staysLaidOut: Bool {
         galleyTextStorage.length <= Self.fullLayoutLimit.characters
             && documentState.engine.bridge.lineCount <= Self.fullLayoutLimit.lines
     }
@@ -491,31 +706,45 @@ public final class GalleyTextView: NSTextView {
         (galleyTextLayoutManager.usageBoundsForTextContainer.maxY + textContainerInset.height * 2).rounded(.up)
     }
 
-    /// The lowest offset with a full page of text. An offset from before a change can be lower, and nothing is there.
-    /// In a document that is not laid out in full, nobody knows the end of the text.
-    var lowestPageTop: CGFloat {
-        layOutShortDocument()
-        guard staysLaidOut, !inLiveResize, let scrollView = enclosingScrollView else {
-            return .greatestFiniteMagnitude
-        }
-        return max(0, heightOfText - scrollView.contentView.bounds.height)
-    }
-
     public override func layout() {
         layOutShortDocument()
         keepingPage { super.layout() }
-        if !staysLaidOut, isBlank {
-            fillPage()
+        if !staysLaidOut {
+            if isBlank {
+                fillPage()
+            }
+            rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
+        onDidLayOut?()
     }
 
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
     func keepingPage(during change: () -> Void) {
         let line = staysLaidOut ? nil : firstLineOnPage()
+        let wasPastAnEnd = isPastAnEnd
         change()
         if let line {
-            keepOnPage(line)
+            keepOnPage(line, mayStayPastAnEnd: wasPastAnEnd)
+        }
+    }
+
+    /// While the page bounces, or after the text got a new height.
+    private var isPastAnEnd: Bool {
+        guard let clipView = enclosingScrollView?.contentView else {
+            return false
+        }
+        return abs(clipView.constrainBoundsRect(clipView.bounds).minY - clipView.bounds.minY) > 0.01
+    }
+
+    /// The first line on the page, and where it stood, after the last layout pass.
+    private var lastFirstLine: (start: any NSTextLocation, frame: Range<CGFloat>)?
+
+    private func rememberFirstLine() {
+        lastFirstLine = nil
+        if let line = firstLineOnPage(), let fragment = galleyTextLayoutManager.textLayoutFragment(for: line.range.location) {
+            let top = fragment.layoutFragmentFrame.minY
+            lastFirstLine = (line.range.location, top..<max(top, fragment.layoutFragmentFrame.maxY))
         }
     }
 
@@ -581,16 +810,24 @@ public final class GalleyTextView: NSTextView {
                 return true
             }
         }
-        // A line without layout was just edited, and it has to grow downwards.
-        guard let first, first.state == .layoutAvailable, first.layoutFragmentFrame.minY < page.upperBound else {
+        if let first, first.state == .layoutAvailable {
+            let top = first.layoutFragmentFrame.minY
+            return top < page.upperBound ? (first.rangeInElement, top - page.lowerBound) : nil
+        }
+        // The line was just edited, or it is the only one below the place that TextKit reports. It still starts where it
+        // did, and it has to grow downwards.
+        guard let last = lastFirstLine, last.frame.overlaps(page),
+              let line = galleyTextLayoutManager.textLayoutFragment(for: last.start),
+              line.rangeInElement.location.compare(last.start) == .orderedSame
+        else {
             return nil
         }
-        return (first.rangeInElement, first.layoutFragmentFrame.minY - page.lowerBound)
+        return (line.rangeInElement, last.frame.lowerBound - page.lowerBound)
     }
 
     /// TextKit guesses the height of lines it has not laid out. When lines above the page turn out taller or shorter,
     /// the text would jump under the reader, so the page moves along with it.
-    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat)) {
+    private func keepOnPage(_ line: (range: NSTextRange, y: CGFloat), mayStayPastAnEnd: Bool = false) {
         guard let scrollView = enclosingScrollView else {
             return
         }
@@ -614,8 +851,10 @@ public final class GalleyTextView: NSTextView {
                     continue
                 }
             }
-            // Without a shift the page stays as it is, also while it bounces past an end.
-            guard abs(shift) > 0.01, abs(page.minY - clipView.bounds.minY) > 0.01 else {
+            // Without a shift the page stays as it is, also while it bounces past an end. But AppKit can put it there too,
+            // when the text above turns out shorter.
+            let hasToMove = abs(shift) > 0.01 || !mayStayPastAnEnd && isPastAnEnd
+            guard hasToMove, abs(page.minY - clipView.bounds.minY) > 0.01 else {
                 // macOS 15 sometimes builds the page from other lines, as if two lines stood in one place. And the
                 // guesses can put the first line so low that no line stands at the top of the page.
                 let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange
@@ -640,14 +879,48 @@ public final class GalleyTextView: NSTextView {
         galleyTextLayoutManager.isInLiveResize = true
     }
 
+    /// AppKit scrolls here, to a line of its own choice. The text far from the screen gets the new width only now.
     public override func viewDidEndLiveResize() {
-        super.viewDidEndLiveResize()
-        galleyTextLayoutManager.isInLiveResize = false
-        needsLayout = true
+        func end() {
+            holdingViewportRange { super.viewDidEndLiveResize() }
+            galleyTextLayoutManager.isInLiveResize = false
+        }
+        guard let keepTextInPlace else {
+            return end()
+        }
+        keepTextInPlace(end)
     }
 
+    /// While it takes a new size, NSTextView uses the range of the lines on the page without holding on to it. A layout
+    /// pass in between puts another range in its place, and AppKit then used freed memory.
+    private func holdingViewportRange(during resize: () -> Void) {
+        withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
+    }
+
+    private var roomBelowText: CGFloat = 0
+
+    /// What AppKit asked for last.
+    internal var heightWithoutRoom: CGFloat {
+        frame.height - roomBelowText
+    }
+
+    /// Not while AppKit scrolls. For a mouse wheel macOS 15 scrolls twice, and the second time to a share of the height.
+    /// With another height that is another place.
+    internal func setRoomBelowText(_ room: CGFloat) {
+        let text = heightWithoutRoom
+        if room != roomBelowText {
+            roomBelowText = room
+            holdingViewportRange { super.setFrameSize(NSSize(width: frame.width, height: text + room)) }
+        }
+    }
+
+    /// AppKit asks for the height of the text. The room below it has to change in the same step. In a second one, the page
+    /// would be too short in between, and that scrolls it.
     public override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
+        // With another width or a new layer, AppKit passes on the height that the view has.
+        let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
+        roomBelowText = roomForLastHeading?(height) ?? roomBelowText
+        holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
             return
@@ -741,30 +1014,97 @@ public final class GalleyTextView: NSTextView {
             window?.makeFirstResponder(self)
             return
         }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.clickCount == 1,
-           !modifiers.contains(.shift),
-           !modifiers.contains(.command)
-        {
-            let viewPoint = convert(event.locationInWindow, from: nil)
-            let origin = textContainerOrigin
-            let containerPoint = CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
-            if let fragment = galleyTextLayoutManager.textLayoutFragment(for: containerPoint) as? GalleyLayoutFragment,
-               let hitOffset = fragment.hitTestRenderedTableUTF16Offset(atContainerPoint: containerPoint)
-            {
-                if window?.firstResponder !== self {
-                    window?.makeFirstResponder(self)
-                }
-                let destination = NSRange(location: hitOffset, length: 0)
-                if let onAtomicSelectionChange {
-                    onAtomicSelectionChange(destination)
-                } else {
-                    setSelectedRange(destination)
-                }
-                return
-            }
-        }
+        let point = containerPoint(for: convert(event.locationInWindow, from: nil))
+        selectionNavigation.press(at: point, clickCount: event.clickCount)
+        // The row opens when the button is up. Before that, the caret would stand at the left edge of the row.
+        // A clear `insertionPointColor` fades in, so the caret would still flash there.
+        let caret = selectionNavigation.isPressOnFinishedRow ? subviews.first { $0 is NSTextInsertionIndicator } : nil
+        caret?.alphaValue = 0
+        documentState.isSelectingWithMouse = true
+        // Follows the pointer and returns when the button is up.
         super.mouseDown(with: event)
+        documentState.isSelectingWithMouse = false
+        onAtomicSelectionChange?(selectedRange())
+        caret?.alphaValue = 1
+    }
+
+    /// AppKit selects the line break of a finished row, wherever in the row the menu opens. Cut would then join two rows.
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let point = containerPoint(for: convert(event.locationInWindow, from: nil))
+        let selected = selectedRanges
+        if let range = selectionNavigation.rangeForMenu(at: point, selected: selected.map(\.rangeValue)) {
+            let pointed = NSValue(range: range)
+            let ranges = selected.contains(pointed) ? selected : [pointed]
+            setSelectedRanges(ranges, affinity: selectionAffinity, stillSelecting: false)
+            rangesForMenu = ranges
+        }
+        defer { rangesForMenu = nil }
+        return super.menu(for: event)
+    }
+
+    public override func moveUp(_ sender: Any?) {
+        moveVertically { super.moveUp(sender) }
+    }
+
+    public override func moveDown(_ sender: Any?) {
+        moveVertically { super.moveDown(sender) }
+    }
+
+    public override func moveUpAndModifySelection(_ sender: Any?) {
+        moveVertically(extending: true) { super.moveUpAndModifySelection(sender) }
+    }
+
+    public override func moveDownAndModifySelection(_ sender: Any?) {
+        moveVertically(extending: true) { super.moveDownAndModifySelection(sender) }
+    }
+
+    public override func moveToEndOfDocument(_ sender: Any?) {
+        super.moveToEndOfDocument(sender)
+        onMoveToEnd?()
+    }
+
+    public override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) {
+        super.moveToEndOfDocumentAndModifySelection(sender)
+        onMoveToEnd?()
+    }
+
+    private func moveVertically(extending: Bool = false, _ move: () -> Void) {
+        guard !hasMarkedText() else {
+            return move()
+        }
+        let selection = selectedRange()
+        if !extending {
+            selectionAnchor = nil
+        } else if selection.length == 0 {
+            selectionAnchor = selection.location
+        } else if selectionAnchor != selection.location, selectionAnchor != NSMaxRange(selection) {
+            // AppKit made this selection, and its affinity tells which end stays.
+            selectionAnchor = selectionAffinity == .upstream ? NSMaxRange(selection) : selection.location
+        }
+        selectionNavigation.moveVertically(fixedEnd: selectionAnchor, move)
+    }
+
+    public override func scrollPageUp(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageUp(sender)
+    }
+
+    public override func scrollPageDown(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollPageDown(sender)
+    }
+
+    public override func scrollToBeginningOfDocument(_ sender: Any?) {
+        onScrollByKey?()
+        super.scrollToBeginningOfDocument(sender)
+    }
+
+    public override func scrollToEndOfDocument(_ sender: Any?) {
+        onScrollByKey?()
+        guard let onScrollToEnd else {
+            return super.scrollToEndOfDocument(sender)
+        }
+        onScrollToEnd()
     }
 
     public override func moveRight(_ sender: Any?) {
@@ -951,6 +1291,17 @@ public final class GalleyTextView: NSTextView {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateLinkCursor(modifiers: [])
+                self?.updateTableSelection()
+            }
+        }
+
+        let becomeKeyToken = center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateTableSelection()
             }
         }
 
@@ -974,7 +1325,7 @@ public final class GalleyTextView: NSTextView {
             }
         }
 
-        notificationTokens = [resignKeyToken, switchToken, unsupportedToken]
+        notificationTokens = [resignKeyToken, becomeKeyToken, switchToken, unsupportedToken]
     }
 
     private func clearTransientEditedRenderingAttribute() {
@@ -1011,6 +1362,7 @@ public final class GalleyTextView: NSTextView {
     }
 
     private func performAtomicNavigation(direction: CursorStepDirection, extending: Bool) {
+        selectionNavigation.forgetColumn()
         let current = selectedRange()
         let activeAnchor: Int?
         if extending {

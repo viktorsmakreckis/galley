@@ -25,23 +25,6 @@ private final class DragLog: NSObject {
     }
 }
 
-/// Sends the next mouse event each time its timer fires.
-@MainActor
-private final class Hand: NSObject {
-    private var events: [NSEvent]
-
-    init(_ events: [NSEvent]) {
-        self.events = events
-    }
-
-    @objc func move(_ timer: Timer) {
-        NSApp.postEvent(events.removeFirst(), atStart: false)
-        if events.isEmpty {
-            timer.invalidate()
-        }
-    }
-}
-
 @MainActor
 final class ScrollAndFreezeRegressionTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath)
@@ -603,14 +586,9 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         let log = DragLog(reader)
 
         let width = sidebar.frame.width
-        // One event at a time, as from a hand. macOS 15 lays nothing out between events that already wait.
         var events = stride(from: CGFloat(10), through: 50, by: 10).map { mouse(.leftMouseDragged, draggedBy: $0) }
         events.append(mouse(.leftMouseUp, draggedBy: 50))
-        let hand = Hand(events)
-        RunLoop.current.add(
-            Timer(timeInterval: 0.1, target: hand, selector: #selector(Hand.move), userInfo: nil, repeats: true),
-            forMode: .eventTracking
-        )
+        Hand.send(events, every: 0.1)
         split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
         XCTAssertEqual(sidebar.frame.width, width + 50, accuracy: 1)
         // The first step still counts what was laid out before the drag.
@@ -619,6 +597,70 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertLessThan(laterSteps.max() ?? 0, 200)
         reader.finishEvent()
         XCTAssertEqual(reader.laidOutLineCount, reader.lineCount)
+    }
+
+    // MARK: - Replace All
+
+    func testReplaceAllInALongDocumentLaysOutOnlyTheTextNearThePage() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-replace-\(UUID().uuidString).md")
+        // One list, and its first and last item stay the same. So the parser marks more lines than the edit covers.
+        let text = "- first\n" + (1...3_000).map { "- word \($0)\n" }.joined() + "- last\n"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .monospaceWriter)
+        defer { reader.close() }
+        let find = reader.editor.find
+        find.open(showingReplace: true)
+        find.bar.query = "word"
+        find.findBarQueryDidChange(find.bar)
+        find.bar.replacementField.stringValue = "text"
+        reader.finishEvent()
+        let counter = LayoutCounter(reader)
+        find.findBarReplaceAll(find.bar)
+        reader.finishEvent()
+        XCTAssertFalse(reader.textView.string.contains("word"))
+        XCTAssertGreaterThan(counter.count, 0)
+        XCTAssertLessThan(counter.count, 1_000, "lines")
+    }
+
+    /// Above 2,000 lines TextKit guesses the height of lines far away, and every line gets another height here.
+    func testReplaceAllFarFromTheCaretKeepsTheLineAtTheTopAndUndoShowsTheCaret() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-replace-\(UUID().uuidString).md")
+        let text = (1...3_000).map { "word \($0)\n" }.joined(separator: "\n")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try Reader(file, mode: .monospaceWriter)
+        defer { reader.close() }
+        let middle = (text as NSString).range(of: "word 1500\n").location
+        let find = reader.editor.find
+        find.open(showingReplace: true)
+        find.bar.query = "word"
+        find.findBarQueryDidChange(find.bar)
+        find.bar.replacementField.stringValue = "-"
+        reader.editor.setSelection(NSRange(location: middle, length: 0))
+        reader.editor.jump(to: (text as NSString).range(of: "word 500\n"), placing: .top)
+        waitUntilPageStands(reader)
+        let before = try XCTUnwrap(reader.lines.first { $0.top >= 0 })
+
+        find.findBarReplaceAll(find.bar)
+        reader.finishEvent()
+        XCTAssertFalse(reader.textView.string.contains("word"))
+        let after = try XCTUnwrap(reader.lines.first { $0.number == before.number }, "\(reader.lines.first?.number ?? 0)")
+        XCTAssertEqual(after.top, before.top, accuracy: 1)
+
+        reader.undo()
+        waitUntilPageStands(reader)
+        XCTAssertEqual(reader.textView.string, text)
+        let caret = reader.textView.selectedRange().location
+        let line = (text as NSString).substring(to: caret).filter { $0 == "\n" }.count + 1
+        XCTAssertTrue(reader.lines.contains { $0.number == line }, "caret \(line), page \(reader.lines.first?.number ?? 0)")
+    }
+
+    private func waitUntilPageStands(_ reader: Reader) {
+        for _ in 0..<100 where reader.editor.isJumping {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        reader.finishEvent()
     }
 
     // MARK: - Freezes
@@ -652,6 +694,37 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
             memory.restart()
             var session = EditingSession(seed: seed, isLong: isLong)
             session.run(reporting: memory.note)
+            XCTAssertEqual(session.slowSteps, [], "steps over a second")
+            // A run of many sessions takes minutes, and the watchdog stops a run that says nothing.
+            FileHandle.standardError.write(Data("[Session] \(seed)\(isLong ? " long" : "") ended\n".utf8))
         }
+    }
+}
+
+/// Counts the lines that TextKit makes a layout for.
+@MainActor
+private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
+    private let delegate: any NSTextLayoutManagerDelegate
+    private(set) var count = 0
+
+    init(_ reader: Reader) {
+        let layoutManager = reader.textView.galleyTextLayoutManager
+        delegate = layoutManager.delegate!
+        super.init()
+        layoutManager.delegate = self
+    }
+
+    nonisolated func textLayoutManager(
+        _ layoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in element: NSTextElement
+    ) -> NSTextLayoutFragment {
+        nonisolated(unsafe) let (layoutManager, location, element) = (layoutManager, location, element)
+        nonisolated(unsafe) var fragment: NSTextLayoutFragment!
+        MainActor.assumeIsolated {
+            count += 1
+            fragment = delegate.textLayoutManager!(layoutManager, textLayoutFragmentFor: location, in: element)
+        }
+        return fragment
     }
 }

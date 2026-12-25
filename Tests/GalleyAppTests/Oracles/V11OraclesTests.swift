@@ -225,7 +225,7 @@ final class V11OraclesTests: XCTestCase {
           * nested item
             + deep item
         1. first number
-           2) nested number
+           1) nested number
         - [ ] open task
         - [x] done task
 
@@ -253,10 +253,10 @@ final class V11OraclesTests: XCTestCase {
             func offset(of needle: String, _ distance: Int = 0) -> Int {
                 (text as NSString).range(of: needle).location + distance
             }
-            func moveCaret(to offset: Int) -> CGFloat {
+            func moveCaret(to offset: Int) throws -> CGFloat {
                 editor.setSelection(NSRange(location: offset, length: 0))
                 app.refreshLayout()
-                return editor.scrollView.contentView.bounds.origin.y
+                return try editor.heightOnScreen(ofLineAt: middle + block.utf16.count)
             }
             func width(_ location: Int, _ length: Int) -> CGFloat {
                 editor.concealedWidth(for: NSRange(location: location, length: length))
@@ -266,8 +266,8 @@ final class V11OraclesTests: XCTestCase {
 
             let rest = offset(of: "Caret rests here.")
             textView.scrollRangeToVisible(NSRange(location: rest, length: block.utf16.count))
-            let scrollY = moveCaret(to: rest)
-            XCTAssertGreaterThan(scrollY, 100_000)
+            let below = try moveCaret(to: rest)
+            XCTAssertGreaterThan(editor.scrollView.contentView.bounds.minY, 100_000)
 
             for (source, markers, caret) in [
                 ("- parent item", 0..<1, 0),
@@ -283,12 +283,12 @@ final class V11OraclesTests: XCTestCase {
             ] {
                 let start = offset(of: source)
                 XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden")
-                XCTAssertEqual(moveCaret(to: start + caret), scrollY, "\(mode) \(source): entering scrolled")
+                XCTAssertEqual(try moveCaret(to: start + caret), below, accuracy: 0.001, "\(mode) \(source): entering moved the text below")
                 XCTAssertGreaterThan(width(start + markers.lowerBound, markers.count), 2, "\(mode) \(source) is shown")
-                XCTAssertEqual(moveCaret(to: rest), scrollY, "\(mode) \(source): leaving scrolled")
+                XCTAssertEqual(try moveCaret(to: rest), below, accuracy: 0.001, "\(mode) \(source): leaving moved the text below")
                 XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden again")
             }
-            for number in ["1. first number", "2) nested number"] {
+            for number in ["1. first number", "1) nested number"] {
                 XCTAssertGreaterThan(width(offset(of: number), 2), 4, "\(mode) \(number) keeps its number")
             }
 
@@ -300,11 +300,11 @@ final class V11OraclesTests: XCTestCase {
                     let character = NSRange(location: offset(of: needle, distance), length: 1)
                     return try XCTUnwrap(editor.selectionFrames(for: character).first, needle)
                 }
-                func drawnMark(before source: String, _ markerLength: Int) throws -> [Pixel] {
+                func drawnMark(before source: String, _ markerLength: Int) throws -> Shot {
                     let text = try frame(of: source, markerLength)
                     let mark = NSRect(x: floor(text.minX) - 20, y: floor(text.midY) - 9, width: 18, height: 18)
-                    let drawn = try pixels(in: mark, of: textView)
-                    XCTAssertGreaterThan(drawn.count { $0.differs(from: drawn[0]) }, 12, "\(context): no mark before \(source)")
+                    let drawn = Shot(of: textView, in: mark)
+                    XCTAssertNotNil(drawn.ink(in: drawn.whole, on: drawn.color(0, 0)), "\(context): no mark before \(source)")
                     return drawn
                 }
 
@@ -313,14 +313,14 @@ final class V11OraclesTests: XCTestCase {
                 }
                 let empty = try drawnMark(before: "- [ ] open task", 6)
                 let ticked = try drawnMark(before: "- [x] done task", 6)
-                XCTAssertGreaterThan(zip(empty, ticked).count { $0.differs(from: $1) }, 40, "\(context): both checkboxes look alike")
+                XCTAssertGreaterThan(empty.rows(differingFrom: ticked).count, 16, "\(context): both checkboxes look alike")
 
                 let itemAbove = try frame(of: "- [x] done task", 6)
                 let marker = try frame(of: "---\n\n| Key")
                 let gap = NSRect(x: ceil(marker.minX), y: ceil(itemAbove.maxY), width: 300, height: ceil(marker.maxY - itemAbove.maxY))
-                let drawn = try pixels(in: gap, of: textView)
-                let fullRows = stride(from: 0, to: drawn.count, by: Int(gap.width)).count { row in
-                    drawn[row..<row + Int(gap.width)].allSatisfy { $0.differs(from: drawn[0]) }
+                let drawn = Shot(of: textView, in: gap)
+                let fullRows = (0..<drawn.height).count { y in
+                    (0..<drawn.width).allSatisfy { Shot.differ(drawn.color($0, y), drawn.color(0, 0), by: 4) }
                 }
                 XCTAssertGreaterThan(fullRows, 0, "\(context): no rule between the list and the table")
             }
@@ -337,7 +337,7 @@ final class V11OraclesTests: XCTestCase {
                 nested item
                 deep item
                 1. first number
-                   2) nested number
+                   1) nested number
                 open task
                 done task
 
@@ -354,41 +354,6 @@ final class V11OraclesTests: XCTestCase {
             XCTAssertTrue(spoken.hasPrefix(frontmatter), "frontmatter is read as written")
             XCTAssertEqual(textView.galleyTextStorage.string, text)
             app.assertTextKit2Clean(context: "Tier 1 in \(mode)")
-        }
-    }
-
-    private struct Pixel {
-        let channels: SIMD4<Int16>
-
-        func differs(from other: Pixel) -> Bool {
-            let difference = channels &- other.channels
-            return max(difference.max(), (0 &- difference).max()) > 4
-        }
-    }
-
-    private func pixels(in area: NSRect, of view: NSView) throws -> [Pixel] {
-        let width = Int(area.width), height = Int(area.height)
-        let bitmap = try XCTUnwrap(
-            NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: width,
-                pixelsHigh: height,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: width * 4,
-                bitsPerPixel: 32
-            )
-        )
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            view.cacheDisplay(in: area, to: bitmap)
-        }
-        let bytes = UnsafeRawPointer(try XCTUnwrap(bitmap.bitmapData))
-        return (0..<width * height).map { index -> Pixel in
-            let channels = bytes.loadUnaligned(fromByteOffset: index * 4, as: SIMD4<UInt8>.self)
-            return Pixel(channels: SIMD4<Int16>(truncatingIfNeeded: channels))
         }
     }
 
@@ -515,7 +480,7 @@ final class V11OraclesTests: XCTestCase {
         func measure(_ name: String, _ action: () throws -> Void) rethrows {
             let start = ContinuousClock.now
             try action()
-            app.refreshLayout()
+            app.finishEvent()
             let milliseconds = EditorBenchRunner.milliseconds(from: start.duration(to: .now))
             print("oracle7 64KB \(name) \(milliseconds) ms")
             XCTAssertLessThan(milliseconds, 1_000, name)
@@ -525,6 +490,14 @@ final class V11OraclesTests: XCTestCase {
         for (name, location) in [("above", 0), ("inside", start + 32_768)] {
             measure("key \(name)") { editor.textView.insertText("x", replacementRange: NSRange(location: location, length: 0)) }
         }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        editor.textView.pasteboard = pasteboard
+        app.window.makeFirstResponder(editor.textView)
+        editor.setSelection(NSRange(location: start, length: slow.utf16.count))
+        measure("copy") { editor.textView.copy(nil) }
+        XCTAssertEqual(pasteboard.string(forType: .string)?.utf16.count, slow.utf16.count)
+        measure("copy as rich text") { _ = editor.textView.performCopyRenderedRichText() }
         XCTAssertEqual(editor.textView.string.utf16.count, "Before **bold**.\n\n\n\nAfter\n".utf16.count + slow.utf16.count + 2)
     }
 

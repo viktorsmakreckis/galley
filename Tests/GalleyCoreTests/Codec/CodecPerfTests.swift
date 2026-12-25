@@ -67,6 +67,38 @@ final class CodecPerfTests: XCTestCase {
         XCTAssertLessThanOrEqual(summary.p99Milliseconds, 45.0, summary.formattedSummary)
     }
 
+    /// The part of a save that knows about line endings, for ten edited lines in 50,000.
+    func testEncodeEditedFile50k() throws {
+        guard BenchRunner.isBenchmarkModeEnabled else {
+            throw XCTSkip("Set GALLEY_BENCH=1 to run CodecPerfTests")
+        }
+
+        var medians: [String: Double] = [:]
+        for name in ["uniform", "mixed", "mixed, saved before"] {
+            let isMixed = name != "uniform"
+            let file = (0..<50_000).map { "Line \($0) of a caf\u{E9} menu." + (isMixed && $0 % 7 == 0 ? "\r\n" : "\n") }.joined()
+            let decoded = FileCodec.decode(Data(file.utf8))
+            var lines = decoded.text.components(separatedBy: "\n")
+            var metadata = decoded.metadata
+            for round in 0..<(name == "mixed, saved before" ? 2 : 1) {
+                metadata = metadata.withLineEndings(for: lines.joined(separator: "\n"))
+                for line in 0..<10 {
+                    lines[2_000 + line * 4_700 + round] += " edited"
+                }
+            }
+            let text = lines.joined(separator: "\n")
+            let summary = BenchRunner.run(name: "EncodeEdited.50k.\(name)", warmup: 1, trials: 15) {
+                let encoded = try FileCodec.encode(text, metadata: metadata)
+                return BenchTrialOutcome(workItems: 50_000, checksum: UInt64(encoded.count), errorCount: 0)
+            }
+            print(summary.formattedSummary)
+            medians[name] = summary.medianMilliseconds
+        }
+        XCTAssertLessThan(try XCTUnwrap(medians["mixed"]), 25)
+        XCTAssertLessThan(try XCTUnwrap(medians["mixed, saved before"]), 50)
+        XCTAssertLessThan(try XCTUnwrap(medians["uniform"]), 3)
+    }
+
     private static func markdownCorpusDirectory() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

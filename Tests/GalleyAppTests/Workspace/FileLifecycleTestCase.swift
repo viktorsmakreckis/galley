@@ -13,6 +13,8 @@ class FileLifecycleTestCase: XCTestCase {
         let coordinator: GalleyInputCoordinator
         var questions: [UnsavedChangesQuestion] = []
         var suggestions: [SaveLocationSuggestion] = []
+        var linkQuestions: [LinkQuestion] = []
+        var agreesToLinks = true
         var errors: [any Error] = []
         var replies: [Bool] = []
         var ignoredCommands = 0
@@ -30,7 +32,9 @@ class FileLifecycleTestCase: XCTestCase {
             files: [String: String] = [:],
             in folder: URL = FileManager.default.temporaryDirectory,
             warmCapacity: Int = 6,
-            watches: Bool = false
+            watches: Bool = false,
+            recovery: RecoveryStore? = nil,
+            documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO()
         ) throws {
             TestApplication.start()
             base = folder
@@ -44,8 +48,10 @@ class FileLifecycleTestCase: XCTestCase {
             }
             controller = MainWindowController(
                 contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 760),
+                documentIO: documentIO,
                 autoWatchFiles: watches,
                 sessionStore: SessionStore(fileURL: base.appendingPathComponent("session.json")),
+                recoveryStore: recovery,
                 warmCapacity: warmCapacity
             )
             coordinator = GalleyInputCoordinator(builtMainMenu: MainMenuBuilder.build(registry: .default))
@@ -62,6 +68,11 @@ class FileLifecycleTestCase: XCTestCase {
                 guard let self else { return }
                 suggestions.append(suggestion)
                 completion(saveTo)
+            }
+            controller.askAboutLink = { [weak self] _, question, completion in
+                guard let self else { return }
+                linkQuestions.append(question)
+                completion(agreesToLinks)
             }
         }
 
@@ -138,11 +149,35 @@ class FileLifecycleTestCase: XCTestCase {
         _ files: [String: String] = [:],
         in folder: URL = FileManager.default.temporaryDirectory,
         warmCapacity: Int = 6,
-        watches: Bool = false
+        watches: Bool = false,
+        recovery: RecoveryStore? = nil,
+        documentIO: CoordinatedDocumentIO = CoordinatedDocumentIO()
     ) throws -> Desk {
-        let desk = try Desk(files: files, in: folder, warmCapacity: warmCapacity, watches: watches)
+        let desk = try Desk(
+            files: files, in: folder, warmCapacity: warmCapacity, watches: watches, recovery: recovery, documentIO: documentIO
+        )
         addTeardownBlock { @MainActor in desk.close() }
         return desk
+    }
+
+    /// Starts the whole app on `app-session.json`.
+    func launch(_ arguments: [String], on desk: Desk) throws -> GalleyAppDelegate {
+        let keymap = desk.url("keymap.json")
+        try Data("{}".utf8).write(to: keymap)
+        let delegate = GalleyAppDelegate(
+            configuration: .parse(arguments: [
+                "--session-file", desk.url("app-session.json").path, "--keymap-file", keymap.path
+            ] + arguments),
+            launchStart: .now
+        )
+        let menu = NSApplication.shared.mainMenu
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        addTeardownBlock { @MainActor in
+            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            delegate.windowController?.close()
+            NSApplication.shared.mainMenu = menu
+        }
+        return delegate
     }
 
     func makeSlow(_ fileURL: URL) -> SlowDisk {
@@ -196,6 +231,17 @@ class FileLifecycleTestCase: XCTestCase {
 
     func giveWrongFollowUpsTime() async throws {
         try await Task.sleep(for: .milliseconds(100))
+    }
+
+    func letTheWatchersStart(_ desk: Desk) async throws {
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        for session in desk.controller.workspaces {
+            if let fileURL = session.activeFileURL {
+                // Waits for the bookmark, which is made on the same queue.
+                _ = await desk.controller.workspaceCoordinator.documentIO.whereabouts(of: fileURL)
+            }
+        }
+        try await giveWrongFollowUpsTime()
     }
 
     let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]

@@ -265,6 +265,42 @@ public final class DualGrammarEngine {
         try body(blockTree)
     }
 
+    /// The block tree that this text would have with a letter at each of `offsets`, which ascend. Every node is where it
+    /// is in the text without them.
+    func blockTree(withLettersAt offsets: [UTF8ByteOffset]) -> ManagedTSTree? {
+        var text = buffer
+        let edited = blockTree.copy()
+        var edits: [TSInputEdit] = []
+        for offset in offsets.reversed() {
+            guard let point = bridge.point(for: offset)?.tsPoint,
+                  let range = UTF8ByteRange(location: offset, length: 0),
+                  text.replaceBytes(in: range, with: [UInt8(ascii: "x")])
+            else {
+                return nil
+            }
+            let start = UInt32(clamping: offset.rawValue)
+            let edit = TSInputEdit(
+                start_byte: start,
+                old_end_byte: start,
+                new_end_byte: start + 1,
+                start_point: point,
+                old_end_point: point,
+                new_end_point: TSPoint(row: point.row, column: point.column + 1)
+            )
+            edited.edit(edit)
+            edits.append(edit)
+        }
+        guard let tree = blockParser.parse(buffer: text, oldTree: edited) else {
+            return nil
+        }
+        for var edit in edits.reversed() {
+            swap(&edit.old_end_byte, &edit.new_end_byte)
+            swap(&edit.old_end_point, &edit.new_end_point)
+            tree.edit(edit)
+        }
+        return tree
+    }
+
     /// Invokes `body` with the offset-shifted document-absolute root `TSNode` of the inline tree
     /// for `descriptor`, keeping the backing `ManagedTSTree` alive for the scope of `body`.
     public func withInlineRoot<R>(

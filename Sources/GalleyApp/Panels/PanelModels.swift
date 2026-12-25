@@ -340,6 +340,8 @@ public struct QuickSwitcherQuerySnapshot: Sendable, Equatable {
 
 public struct CommandPaletteRowModel: Sendable, Equatable {
     public let descriptor: CommandDescriptor
+    /// The same as in the menu.
+    public let title: String
     public let isEnabled: Bool
     public let disabledReason: String?
     public let subtitle: String
@@ -348,6 +350,7 @@ public struct CommandPaletteRowModel: Sendable, Equatable {
 
     public init(
         descriptor: CommandDescriptor,
+        title: String? = nil,
         isEnabled: Bool,
         disabledReason: String?,
         subtitle: String,
@@ -355,6 +358,7 @@ public struct CommandPaletteRowModel: Sendable, Equatable {
         titleHighlightUTF16Ranges: [NSRange] = []
     ) {
         self.descriptor = descriptor
+        self.title = title ?? descriptor.title
         self.isEnabled = isEnabled
         self.disabledReason = isEnabled ? nil : disabledReason
         self.subtitle = subtitle
@@ -386,6 +390,7 @@ public struct CommandPaletteRowModel: Sendable, Equatable {
     public func withTitleHighlights(_ ranges: [NSRange]) -> CommandPaletteRowModel {
         CommandPaletteRowModel(
             descriptor: descriptor,
+            title: title,
             isEnabled: isEnabled,
             disabledReason: disabledReason,
             subtitle: subtitle,

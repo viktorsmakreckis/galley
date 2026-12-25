@@ -138,7 +138,7 @@ private final class CommandPaletteCellView: NSTableCellView {
         let baseAttrs = rowModel.isEnabled ? Self.enabledTitleAttrs : Self.disabledTitleAttrs
         if rowModel.isEnabled && !rowModel.titleHighlightUTF16Ranges.isEmpty {
             let attr = NSMutableAttributedString(
-                string: rowModel.descriptor.title,
+                string: rowModel.title,
                 attributes: baseAttrs
             )
             let maxLen = attr.length
@@ -148,7 +148,7 @@ private final class CommandPaletteCellView: NSTableCellView {
             titleLabel.attributedStringValue = attr
         } else {
             titleLabel.attributedStringValue = NSAttributedString(
-                string: rowModel.descriptor.title,
+                string: rowModel.title,
                 attributes: baseAttrs
             )
         }
@@ -179,7 +179,7 @@ private final class CommandPaletteCellView: NSTableCellView {
         )
 
         setAccessibilityIdentifier("galley.panel.commandPalette.row.\(rowModel.descriptor.id.rawValue)")
-        setAccessibilityTitle(rowModel.descriptor.title)
+        setAccessibilityTitle(rowModel.title)
         setAccessibilityValue(
             rowModel.isEnabled ? "enabled" : (rowModel.disabledReason ?? "disabled")
         )

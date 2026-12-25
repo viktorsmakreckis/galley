@@ -667,12 +667,9 @@ internal struct WindowLook {
     }
 
     func differingLayerColors(from other: WindowLook) -> [String] {
-        layerColors.difference(from: other.layerColors).map { change in
-            switch change {
-            case .insert(_, let color, _): "has \(color)"
-            case .remove(_, let color, _): "lacks \(color)"
-            }
-        }
+        // Each color once. How many views TextKit keeps for lines near the page depends on how the page got there.
+        let (own, others) = (Set(layerColors), Set(other.layerColors))
+        return own.subtracting(others).sorted().map { "has \($0)" } + others.subtracting(own).sorted().map { "lacks \($0)" }
     }
 
     func differingPixels(from other: WindowLook) -> Int {
