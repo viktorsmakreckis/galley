@@ -327,7 +327,7 @@ final class FindEditorTests: XCTestCase {
         editor.controller.scrollView.contentView.scroll(to: .zero)
         let top = screenY(0)
         editor.find.open()
-        XCTAssertEqual(top - screenY(0), editor.bar.frame.height, accuracy: 0.01, "at the top the text makes room")
+        XCTAssertEqual(screenY(0), top, accuracy: 0.01, "at the top the bar covers the first lines")
         editor.press(.escape)
         XCTAssertEqual(screenY(0), top, accuracy: 0.01)
     }

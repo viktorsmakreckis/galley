@@ -58,14 +58,12 @@ public enum WorkspaceKind: Sendable, Equatable, Hashable {
     }
 }
 
-public struct WorkspaceScrollSelectionState: Sendable, Equatable {
-    public var scrollY: CGFloat
-    public var selectionUTF16Range: NSRange
-
-    public init(scrollY: CGFloat = 0, selectionUTF16Range: NSRange = NSRange(location: 0, length: 0)) {
-        self.scrollY = scrollY
-        self.selectionUTF16Range = selectionUTF16Range
-    }
+/// What an unloaded editor needs to show the same page again.
+struct WorkspaceScrollSelectionState: Equatable {
+    let position: GalleyEditorController.ReadingPosition?
+    let selectionUTF16Range: NSRange
+    /// The session file knows the place only as this number.
+    let verticalScrollOffset: CGFloat
 }
 
 public struct WorkspaceSwitchMetrics: Sendable, Equatable {
@@ -74,22 +72,19 @@ public struct WorkspaceSwitchMetrics: Sendable, Equatable {
     public let evictedWorkspaceId: WorkspaceID?
     public let reusedPooledShell: Bool
     public let durationMilliseconds: Double
-    public let scrollDeltaPoints: CGFloat
 
     public init(
         workspaceId: WorkspaceID,
         wasWarmHit: Bool,
         evictedWorkspaceId: WorkspaceID?,
         reusedPooledShell: Bool,
-        durationMilliseconds: Double,
-        scrollDeltaPoints: CGFloat
+        durationMilliseconds: Double
     ) {
         self.workspaceId = workspaceId
         self.wasWarmHit = wasWarmHit
         self.evictedWorkspaceId = evictedWorkspaceId
         self.reusedPooledShell = reusedPooledShell
         self.durationMilliseconds = durationMilliseconds
-        self.scrollDeltaPoints = scrollDeltaPoints
     }
 }
 
@@ -194,10 +189,11 @@ public struct ProcessResourceSnapshot: Sendable, Equatable {
 
 public struct PendingSessionRestoreState: Sendable, Equatable {
     public let persisted: PersistedWorkspace
-    public let targetScrollY: CGFloat
+    /// `nil` after a relaunch. The session file knows only a scroll offset.
+    let position: GalleyEditorController.ReadingPosition?
 
-    public init(persisted: PersistedWorkspace, targetScrollY: CGFloat) {
+    init(persisted: PersistedWorkspace, position: GalleyEditorController.ReadingPosition? = nil) {
         self.persisted = persisted
-        self.targetScrollY = max(0, targetScrollY.isFinite ? targetScrollY : 0)
+        self.position = position
     }
 }

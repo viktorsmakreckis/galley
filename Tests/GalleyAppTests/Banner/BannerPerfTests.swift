@@ -99,8 +99,8 @@ final class BannerPerfTests: XCTestCase {
         let controller = hosted.controller
         let window = hosted.window
         let canonicalPath = CanonicalFilePath(url: hosted.corpusURL)
-        let expectedScrollY = controller.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(expectedScrollY, 10_000)
+        let expectedPosition = controller.readingPosition
+        XCTAssertGreaterThan(controller.verticalScrollOffset, 10_000)
 
         let variantA = hosted.originalText.replacingOccurrences(
             of: "Paragraph 2498.2",
@@ -140,17 +140,12 @@ final class BannerPerfTests: XCTestCase {
             let snapshot = (stepIndex % 2 == 0) ? snapshotA : snapshotB
             stepIndex += 1
 
-            let scrollYBefore = controller.scrollView.contentView.bounds.origin.y
             controller.applyCleanAutoReload(snapshot)
             window.displayIfNeeded()
             CATransaction.flush()
 
-            let scrollYAfter = controller.scrollView.contentView.bounds.origin.y
             var errors = 0
-            if abs(scrollYAfter - scrollYBefore) > 0.01 {
-                errors += 1
-            }
-            if abs(scrollYAfter - expectedScrollY) > 0.01 {
+            if controller.drift(from: expectedPosition) > 1 {
                 errors += 1
             }
             if controller.textView.galleyTextStorage.length != snapshot.text.utf16.count {
@@ -158,7 +153,6 @@ final class BannerPerfTests: XCTestCase {
             }
 
             var checksum = EditorBenchRunner.fnvOffsetBasis
-            checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(scrollYAfter.rounded()))
             checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(controller.textView.galleyTextStorage.length))
             return EditorBenchTrialOutcome(workItems: 1, checksum: checksum, errorCount: errors)
         }

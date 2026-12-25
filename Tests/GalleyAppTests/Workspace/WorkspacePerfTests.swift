@@ -61,7 +61,7 @@ final class WorkspacePerfTests: XCTestCase {
 
         let targetLines = [10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000, 45_000]
         var workspaceIDs: [WorkspaceID] = []
-        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedPositions: [WorkspaceID: GalleyEditorController.ReadingPosition] = [:]
         var expectedSelections: [WorkspaceID: NSRange] = [:]
         var expectedTokens: [WorkspaceID: String] = [:]
 
@@ -91,12 +91,11 @@ final class WorkspacePerfTests: XCTestCase {
             window.displayIfNeeded()
             CATransaction.flush()
 
-            let scrollY = editor.scrollView.contentView.bounds.origin.y
             let selection = editor.textView.selectedRange()
-            XCTAssertGreaterThan(scrollY, 5_000.0)
+            XCTAssertGreaterThan(editor.verticalScrollOffset, 5_000.0)
 
             workspaceIDs.append(session.id)
-            expectedScrollYs[session.id] = scrollY
+            expectedPositions[session.id] = editor.readingPosition
             expectedSelections[session.id] = selection
             expectedTokens[session.id] = token
         }
@@ -144,7 +143,6 @@ final class WorkspacePerfTests: XCTestCase {
             for step in 0..<switchesPerTrial {
                 try autoreleasepool {
                     let targetId = warmSetIDs[step % warmSetIDs.count]
-                    let expectedY = expectedScrollYs[targetId] ?? 0
                     let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
 
                     let t0 = ContinuousClock.now
@@ -155,8 +153,7 @@ final class WorkspacePerfTests: XCTestCase {
                     let elapsedMs = EditorBenchRunner.milliseconds(from: t0.duration(to: ContinuousClock.now))
 
                     let editor = controller.editorController
-                    let observedY = editor.scrollView.contentView.bounds.origin.y
-                    let scrollDelta = abs(observedY - expectedY)
+                    let scrollDelta = editor.drift(from: expectedPositions[targetId])
                     let observedSel = editor.textView.selectedRange()
                     let tk1 = editor.textView.willSwitchToNSLayoutManagerCount
                     let unsupported = editor.textView.unsupportedAttributeAddedCount
@@ -177,7 +174,6 @@ final class WorkspacePerfTests: XCTestCase {
                         errors += 1
                     }
 
-                    checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(observedY.rounded()))
                     checksum = EditorBenchRunner.combineChecksum(checksum, with: UInt64(observedSel.location))
                 }
             }
@@ -224,7 +220,6 @@ final class WorkspacePerfTests: XCTestCase {
                     ws8Rehydrations += 1
                 }
                 rehydratedDistinctIndices.insert(targetIndex)
-                let expectedY = expectedScrollYs[targetId] ?? 0
                 let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
                 let expectedToken = expectedTokens[targetId] ?? ""
 
@@ -242,8 +237,7 @@ final class WorkspacePerfTests: XCTestCase {
                 scrollPhaseSamples.append(phases.scrollRestoreMs)
 
                 let editor = controller.editorController
-                let observedY = editor.scrollView.contentView.bounds.origin.y
-                let scrollDelta = abs(observedY - expectedY)
+                let scrollDelta = editor.drift(from: expectedPositions[targetId])
                 let observedSel = editor.textView.selectedRange()
                 let tk1 = editor.textView.willSwitchToNSLayoutManagerCount
                 let unsupported = editor.textView.unsupportedAttributeAddedCount
@@ -278,10 +272,6 @@ final class WorkspacePerfTests: XCTestCase {
                     rehydrationErrors += 1
                 }
 
-                rehydrationChecksum = EditorBenchRunner.combineChecksum(
-                    rehydrationChecksum,
-                    with: UInt64(observedY.rounded())
-                )
                 rehydrationChecksum = EditorBenchRunner.combineChecksum(
                     rehydrationChecksum,
                     with: UInt64(observedSel.location)

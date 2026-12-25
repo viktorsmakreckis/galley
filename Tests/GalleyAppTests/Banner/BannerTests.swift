@@ -259,7 +259,7 @@ final class BannerTests: XCTestCase {
         XCTAssertFalse(banner.isRefreshTimerActive)
     }
 
-    func testCleanAutoReloadPreservesExactScrollYAndClampsSelectionSafely() async throws {
+    func testCleanAutoReloadPreservesTopLineAndClampsSelectionSafely() async throws {
         let dir = try FileSystemTestSupport.makeTempDirectory(prefix: "galley-banner-clean-reload")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -282,8 +282,8 @@ final class BannerTests: XCTestCase {
         controller.layoutVisibleViewport()
         hosted.window.displayIfNeeded()
 
-        let expectedScrollY = controller.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(expectedScrollY, 1_000)
+        let expectedPosition = controller.readingPosition
+        XCTAssertGreaterThan(controller.verticalScrollOffset, 1_000)
 
         let expectedSelection = NSRange(location: targetRange.lowerBound.rawValue + 6, length: 4)
         controller.setSelection(expectedSelection)
@@ -302,8 +302,7 @@ final class BannerTests: XCTestCase {
         XCTAssertEqual(controller.bufferSyncState?.isDirty, false)
         XCTAssertFalse(hosted.window.isDocumentEdited)
 
-        let scrollYAfterReload = controller.scrollView.contentView.bounds.origin.y
-        XCTAssertEqual(scrollYAfterReload, expectedScrollY, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(controller.drift(from: expectedPosition), 1)
         XCTAssertEqual(controller.textView.selectedRange(), expectedSelection)
         XCTAssertFalse(controller.textView.undoManager?.canUndo ?? true)
         assertTextKit2Invariants(controller)

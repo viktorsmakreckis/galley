@@ -32,6 +32,8 @@ final class Reader {
         )
         window = controller.window!
         window.orderBack(nil)
+        // AppKit makes a new window fit the screen, and the screen of a CI machine is 1024 pt wide.
+        window.setContentSize(size)
         try controller.openStandaloneFile(at: file, chromeMode: mode)
         window.layoutIfNeeded()
         finishEvent()

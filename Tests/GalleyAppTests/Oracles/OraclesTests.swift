@@ -629,8 +629,8 @@ final class OraclesTests: XCTestCase {
             "Lost focus after scroll: \(String(describing: app.window.firstResponder))"
         )
 
-        let expectedScrollY = editor.scrollView.contentView.bounds.origin.y
-        XCTAssertGreaterThan(expectedScrollY, 1_000.0)
+        let expectedPosition = editor.readingPosition
+        XCTAssertGreaterThan(editor.verticalScrollOffset, 1_000.0)
 
         var cleanUpdatedLines = baseLines
         cleanUpdatedLines[4] = "Line 5: **Externally** updated clean line."
@@ -643,7 +643,7 @@ final class OraclesTests: XCTestCase {
         XCTAssertTrue(cleanReloaded, "Expected silent auto-reload for clean watched file")
         XCTAssertEqual(editor.conflictBannerState, .hidden)
         XCTAssertTrue(editor.conflictBannerView.isHidden)
-        XCTAssertEqual(editor.scrollView.contentView.bounds.origin.y, expectedScrollY, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(editor.drift(from: expectedPosition), 1)
         XCTAssertFalse(controller.isDocumentDirty)
 
         let endOffset = textView.galleyTextStorage.length
@@ -772,7 +772,7 @@ final class OraclesTests: XCTestCase {
         var workspaceIDs: [WorkspaceID] = []
         var originalTexts: [WorkspaceID: String] = [:]
         var expectedTokens: [WorkspaceID: String] = [:]
-        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedPositions: [WorkspaceID: GalleyEditorController.ReadingPosition] = [:]
         var expectedSelections: [WorkspaceID: NSRange] = [:]
         var expectedFilePaths: [WorkspaceID: String] = [:]
 
@@ -828,14 +828,13 @@ final class OraclesTests: XCTestCase {
             editor.textView.breakUndoCoalescing()
             app1.refreshLayout()
 
-            let scrollY = editor.scrollView.contentView.bounds.origin.y
             let selection = editor.textView.selectedRange()
-            XCTAssertGreaterThan(scrollY, 200.0)
+            XCTAssertGreaterThan(editor.verticalScrollOffset, 200.0)
 
             workspaceIDs.append(session.id)
             originalTexts[session.id] = docText
             expectedTokens[session.id] = token
-            expectedScrollYs[session.id] = scrollY
+            expectedPositions[session.id] = editor.readingPosition
             expectedSelections[session.id] = selection
             expectedFilePaths[session.id] = CanonicalFilePath(url: readmeURL).path
         }
@@ -852,11 +851,7 @@ final class OraclesTests: XCTestCase {
             app1.refreshLayout()
             XCTAssertTrue(metrics.wasWarmHit)
             let editor = controller1.editorController
-            XCTAssertEqual(
-                editor.scrollView.contentView.bounds.origin.y,
-                try XCTUnwrap(expectedScrollYs[targetId]),
-                accuracy: 0.5
-            )
+            XCTAssertLessThanOrEqual(editor.drift(from: expectedPositions[targetId]), 1)
             XCTAssertEqual(editor.textView.selectedRange(), expectedSelections[targetId])
             XCTAssertTrue(editor.undoManager(for: editor.textView)?.canUndo ?? false)
         }
@@ -869,8 +864,7 @@ final class OraclesTests: XCTestCase {
             XCTAssertTrue(metrics.reusedPooledShell)
 
             let editor = controller1.editorController
-            let targetScrollY = try XCTUnwrap(expectedScrollYs[targetId])
-            XCTAssertEqual(editor.scrollView.contentView.bounds.origin.y, targetScrollY, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(editor.drift(from: expectedPositions[targetId]), 1)
             XCTAssertEqual(editor.textView.selectedRange(), expectedSelections[targetId])
             XCTAssertTrue(editor.textView.galleyTextStorage.string.contains(try XCTUnwrap(expectedTokens[targetId])))
 
@@ -882,13 +876,6 @@ final class OraclesTests: XCTestCase {
             XCTAssertTrue(editor.textView.galleyTextStorage.string.contains(try XCTUnwrap(expectedTokens[targetId])))
             XCTAssertTrue(controller1.isDocumentDirty)
 
-            _ = WorkspaceScrollRestorer.restore(
-                editorController: editor,
-                window: app1.window,
-                targetScrollY: targetScrollY,
-                selectionUTF16Range: expectedSelections[targetId]
-            )
-            app1.refreshLayout()
         }
 
         XCTAssertGreaterThan(controller1.warmCacheStats.shellRecycles, 0)

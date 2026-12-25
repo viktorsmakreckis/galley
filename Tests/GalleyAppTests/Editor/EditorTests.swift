@@ -1081,7 +1081,7 @@ final class EditorTests: XCTestCase {
         let savedSelection = try nsRange(of: "Paragraph 31", in: textView.galleyTextStorage.string)
         controller.setSelection(savedSelection)
         hosted.refreshLayout()
-        let scrollBeforeModes = controller.scrollView.contentView.bounds.origin.y
+        let positionBeforeModes = controller.readingPosition
 
         for mode in [EditorChromeMode.technicalIDE, .monospaceWriter, .technicalIDE, .monospaceWriter] {
             controller.setChromeMode(mode)
@@ -1089,11 +1089,7 @@ final class EditorTests: XCTestCase {
             XCTAssertEqual(controller.documentState.chromeMode, mode)
             XCTAssertEqual(controller.documentState.engine.buffer.fullString(), textView.galleyTextStorage.string)
             XCTAssertEqual(textView.selectedRange(), savedSelection)
-            XCTAssertEqual(
-                abs(controller.scrollView.contentView.bounds.origin.y - scrollBeforeModes),
-                0.0,
-                "Chrome mode switch to \(mode) drifted scrollY"
-            )
+            XCTAssertLessThanOrEqual(controller.drift(from: positionBeforeModes), 1, "Chrome mode switch to \(mode) moved the text")
             assertZeroTextKit1Fallbacks(controller, context: "chrome switch to \(mode)")
         }
     }

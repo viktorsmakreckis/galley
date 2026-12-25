@@ -41,14 +41,13 @@ public struct DehydratedWorkspaceState {
     public let wordCount: Int
     public let bufferSyncState: BufferSyncState?
     public let conflictBannerState: ConflictBannerState
-    public let scrollY: CGFloat
-    public let selectionUTF16Range: NSRange
+    let place: WorkspaceScrollSelectionState
     public let chromeMode: EditorChromeMode
     public let scratchDirty: Bool
     public let undoController: WorkspaceUndoController
     public var needsExternalReloadEvaluation: Bool
 
-    public init(
+    init(
         detachedEditorController: GalleyEditorController,
         lineNumberGutterView: LineNumberGutterView,
         gapBuffer: UTF8GapBuffer,
@@ -57,8 +56,7 @@ public struct DehydratedWorkspaceState {
         wordCount: Int,
         bufferSyncState: BufferSyncState?,
         conflictBannerState: ConflictBannerState,
-        scrollY: CGFloat,
-        selectionUTF16Range: NSRange,
+        place: WorkspaceScrollSelectionState,
         chromeMode: EditorChromeMode,
         scratchDirty: Bool,
         undoController: WorkspaceUndoController,
@@ -72,8 +70,7 @@ public struct DehydratedWorkspaceState {
         self.wordCount = wordCount
         self.bufferSyncState = bufferSyncState
         self.conflictBannerState = conflictBannerState
-        self.scrollY = scrollY
-        self.selectionUTF16Range = selectionUTF16Range
+        self.place = place
         self.chromeMode = chromeMode
         self.scratchDirty = scratchDirty
         self.undoController = undoController

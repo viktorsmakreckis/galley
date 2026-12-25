@@ -138,7 +138,7 @@ final class EditorHarness {
             return
         }
         let up = event(.leftMouseUp, at: release ?? point, modifiers)
-        guard waitUntilQueueKeepsPlace(of: up) else {
+        guard Self.waitUntilQueueKeepsPlace(of: up) else {
             XCTFail("the mouse up does not come out of the queue where it went in", file: file, line: line)
             return
         }
@@ -153,7 +153,7 @@ final class EditorHarness {
     /// Until the window server has a new window, some milliseconds after `orderBack`, macOS 26 hands an event back from
     /// the queue as if that window were in the top left corner of the screen. The mouse up would then land somewhere
     /// else than the mouse down. Nobody can click a window that early.
-    private func waitUntilQueueKeepsPlace(of event: NSEvent) -> Bool {
+    static func waitUntilQueueKeepsPlace(of event: NSEvent) -> Bool {
         let deadline = Date(timeIntervalSinceNow: 5)
         while Date() < deadline {
             NSApp.postEvent(event, atStart: true)

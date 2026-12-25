@@ -32,7 +32,23 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
         addSubview(bar)
     }
 
+    var keepTextInPlace: ((_ change: () -> Void) -> Void)?
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        guard let keepTextInPlace, documentView != nil, newSize != frame.size else {
+            return super.setFrameSize(newSize)
+        }
+        keepTextInPlace { super.setFrameSize(newSize) }
+    }
+
+    /// AppKit scrolls then for a moment, when a bar is open.
+    private(set) var isTiling = false
+
     public override func tile() {
+        let isInside = isTiling
+        isTiling = true
+        defer { isTiling = isInside }
+        let offset = contentView.bounds.origin
         super.tile()
         var top: CGFloat = 0
         func place(_ view: NSView, height: CGFloat) {
@@ -64,6 +80,13 @@ public final class GalleyEditorScrollView: NSScrollView, NSUserInterfaceValidati
             frame.size.height = max(0, min(frame.maxY, maxY) - max(frame.minY, minY))
             frame.origin.y = max(frame.minY, minY)
             view.frame = frame
+        }
+
+        // AppKit gave the page its full height for a moment, and near the end of the text that scrolls it.
+        let page = contentView.constrainBoundsRect(NSRect(origin: offset, size: contentView.bounds.size))
+        if page.origin != contentView.bounds.origin {
+            contentView.scroll(to: page.origin)
+            reflectScrolledClipView(contentView)
         }
     }
 

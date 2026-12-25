@@ -1460,7 +1460,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         let targetLines = [10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000, 45_000]
         var workspaceIDs: [WorkspaceID] = []
-        var expectedScrollYs: [WorkspaceID: CGFloat] = [:]
+        var expectedPositions: [WorkspaceID: GalleyEditorController.ReadingPosition] = [:]
         var expectedSelections: [WorkspaceID: NSRange] = [:]
         var expectedTokens: [WorkspaceID: String] = [:]
         var originalPrefixSamples: [WorkspaceID: (range: NSRange, original: String)] = [:]
@@ -1499,10 +1499,9 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 window.displayIfNeeded()
                 CATransaction.flush()
 
-                let scrollY = editor.scrollView.contentView.bounds.origin.y
                 let selection = editor.textView.selectedRange()
                 workspaceIDs.append(session.id)
-                expectedScrollYs[session.id] = scrollY
+                expectedPositions[session.id] = editor.readingPosition
                 expectedSelections[session.id] = selection
                 expectedTokens[session.id] = token
                 originalPrefixSamples[session.id] = (
@@ -1584,8 +1583,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
                 let expectedId = workspaceIDs[targetIndex]
                 let editor = controller.editorController
-                let observedY = editor.scrollView.contentView.bounds.origin.y
-                let delta = abs(observedY - (expectedScrollYs[expectedId] ?? 0))
+                let delta = editor.drift(from: expectedPositions[expectedId])
                 maxWarmScrollDelta = max(maxWarmScrollDelta, delta)
                 tk1Switches += editor.textView.willSwitchToNSLayoutManagerCount
                 unsupportedAttrs += editor.textView.unsupportedAttributeAddedCount
@@ -1625,7 +1623,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     ws8Rehydrations += 1
                 }
                 rehydratedDistinctIndices.insert(targetIndex)
-                let expectedY = expectedScrollYs[targetId] ?? 0
+                let expectedPosition = expectedPositions[targetId]
                 let expectedSel = expectedSelections[targetId] ?? NSRange(location: 0, length: 0)
                 let expectedToken = expectedTokens[targetId] ?? ""
 
@@ -1639,8 +1637,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                     rehydrationLatenciesMs.append(elapsedMs)
 
                     let editor = controller.editorController
-                    let observedY = editor.scrollView.contentView.bounds.origin.y
-                    let delta = abs(observedY - expectedY)
+                    let delta = editor.drift(from: expectedPosition)
                     maxRehydrationScrollDelta = max(maxRehydrationScrollDelta, delta)
                     tk1Switches += editor.textView.willSwitchToNSLayoutManagerCount
                     unsupportedAttrs += editor.textView.unsupportedAttributeAddedCount
@@ -1667,12 +1664,8 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                             && postRedoBacking.substring(with: NSRange(location: tokenStart, length: expectedToken.utf16.count)) == expectedToken
                         undoRedoOK = revertedClean && revertedTextOK && restoredDirty && restoredTokenOK
 
-                        _ = WorkspaceScrollRestorer.restore(
-                            editorController: editor,
-                            window: window,
-                            targetScrollY: expectedY,
-                            selectionUTF16Range: expectedSel
-                        )
+                        editor.setSelection(expectedSel)
+                        editor.restore(expectedPosition)
                     }
 
                     if metrics.wasWarmHit
@@ -1889,8 +1882,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
                 CATransaction.flush()
 
                 let editor = controller.editorController
-                let observedY = editor.scrollView.contentView.bounds.origin.y
-                let delta = abs(observedY - CGFloat(entry.expectedScrollY))
+                let observedY = controller.activeWorkspace.map {
+                    controller.workspaceCoordinator.verticalScrollOffset(of: $0, in: editor)
+                }
+                let delta = abs((observedY ?? .infinity) - CGFloat(entry.expectedScrollY))
                 maxScrollDelta = max(maxScrollDelta, delta)
 
                 let observedFilePath = controller.activeFileURL.map { CanonicalFilePath(url: $0).path }
@@ -2039,13 +2034,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             && window.isDocumentEdited
             && !controller.statusStripView.model.formattedDirtyIndicator.isEmpty
 
-        let scrollBefore = editor.scrollView.contentView.bounds.origin.y
+        let scrollBefore = editor.verticalScrollOffset
+        let positionBefore = editor.readingPosition
         let selectionBefore = textView.selectedRange()
 
         controller.toggleViewMode(nil)
         window.layoutIfNeeded()
         window.displayIfNeeded()
-        let scrollAfterFirst = editor.scrollView.contentView.bounds.origin.y
+        let driftAfterFirst = editor.drift(from: positionBefore)
         let selectionAfterFirst = textView.selectedRange()
         let dirtyAfterFirst = controller.isDocumentDirty
             && controller.breadcrumbBar.isDirtyIndicatorVisible
@@ -2054,17 +2050,14 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
         controller.toggleViewMode(nil)
         window.layoutIfNeeded()
         window.displayIfNeeded()
-        let scrollAfterSecond = editor.scrollView.contentView.bounds.origin.y
+        let driftAfterSecond = editor.drift(from: positionBefore)
         let selectionAfterSecond = textView.selectedRange()
         let dirtyAfterSecond = controller.isDocumentDirty
             && controller.breadcrumbBar.isDirtyIndicatorVisible
             && window.isDocumentEdited
 
-        let scrollDelta = max(
-            abs(scrollAfterFirst - scrollBefore),
-            abs(scrollAfterSecond - scrollBefore)
-        )
-        let scrollPreservedOK = scrollDelta <= 0.001
+        let scrollDelta = max(driftAfterFirst, driftAfterSecond)
+        let scrollPreservedOK = scrollDelta <= 1
         let selectionPreservedOK = selectionAfterFirst == selectionBefore
             && selectionAfterSecond == selectionBefore
         let dirtyPreservedOK = dirtyBeforeToggle && dirtyAfterFirst && dirtyAfterSecond
