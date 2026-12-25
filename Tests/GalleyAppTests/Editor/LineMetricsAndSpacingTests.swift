@@ -327,6 +327,65 @@ final class LineMetricsAndSpacingTests: XCTestCase {
         return layoutManager.usageBoundsForTextContainer.height
     }
 
+    func testALongFirstLineOfCodeIsNotCutOffInTheMargin() {
+        for line in ["```swift title=\"Sources/App.swift\"", "```javascript", String(repeating: "~", count: 30)] {
+            let editor = open("Intro\n\n\(line)\ncode\n\nLast\n", .monospaceWriter)
+            let shot = Shot(of: editor.controller.scrollView)
+            let edge: Shot.Box = (0, 3 * shot.scale, 0, shot.height - 1)
+            XCTAssertNil(shot.ink(in: edge, on: shot.color(0, 0), by: 12), line)
+            let margin: Shot.Box = (0, 70 * shot.scale, 0, shot.height - 1)
+            XCTAssertNotNil(shot.ink(in: margin, on: shot.color(0, 0), by: 12), line)
+        }
+    }
+
+    func testWhatYouTypeInALongFirstLineOfCodeShowsInTheMargin() {
+        let line = "```swift title=\"Sources/App.swift\" lines"
+        for place in ["```swift", "Sources", "lines"] {
+            let editor = open("Intro\n\n\(line)\ncode\n```\n\nLast\n", .monospaceWriter)
+            func margin() -> Shot {
+                Shot(of: editor.controller.scrollView, in: NSRect(x: 0, y: 0, width: 70, height: editor.controller.scrollView.bounds.height))
+            }
+            let atRest = margin()
+            moveCaret(behind: place, in: editor)
+            for letter in ["w", "x", "y", "z"] {
+                let before = margin()
+                editor.type(letter)
+                XCTAssertFalse(margin().rows(differingFrom: before).isEmpty, "\(letter) behind \(place)")
+            }
+            let edge: Shot.Box = (0, 3 * 2, 0, margin().height - 1)
+            XCTAssertNil(margin().ink(in: edge, on: margin().color(0, 0), by: 12), place)
+            for _ in 0..<4 {
+                editor.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                editor.finishEvent()
+            }
+            editor.select(NSRange(location: editor.text.utf16.count, length: 0))
+            XCTAssertEqual(margin().rows(differingFrom: atRest), [], "at rest again, behind \(place)")
+        }
+    }
+
+    func testTheMarginFollowsTheCaretInALongFirstLineOfCode() throws {
+        let text = "Intro\n\n```swift title=\"אבגדהוזחטיכלמנ\" lines\ncode\n```\n\nLast\n"
+        let editor = open(text, .monospaceWriter)
+        let whole = NSRange(location: 0, length: text.utf16.count)
+        func margin() throws -> (shot: Shot, ink: Shot.Box) {
+            let shot = Shot(of: [editor.fragment(of: "```swift")], appearance: editor.textView.effectiveAppearance)
+            return (shot, try XCTUnwrap(shot.ink(in: shot.whole, on: shot.color(0, 0), by: 40)))
+        }
+        moveCaret(behind: "```", in: editor)
+        let beginning = try margin()
+        for place in ["ט", "נ", "lines"] {
+            let range = NSRange(location: NSMaxRange(editor.range(place)), length: 0)
+            // This also tells the page to draw the line again.
+            XCTAssertFalse(editor.controller.documentState.updateSelection(UTF16Range(nsRange: range)).isEmpty, place)
+            editor.select(range)
+            let now = try margin()
+            XCTAssertFalse(now.shot.rows(differingFrom: beginning.shot).isEmpty, place)
+            XCTAssertGreaterThan(now.ink.minX, beginning.ink.minX - 20, place)
+        }
+        editor.select(whole)
+        XCTAssertEqual(try margin().shot.rows(differingFrom: beginning.shot), [])
+    }
+
     func testTallLettersAreNotCutOff() throws {
         let words = ["HHH", "日本語", "😀👩‍👩‍👧", "ไทยที่ปี๊", "བོད་ཡིག ཨོཾ", "မြန်မာ", "Ǻ\u{301}Ế", "a\u{30A}\u{301}\u{302}\u{303}\u{304}"]
         for mode in EditorChromeMode.allCases {

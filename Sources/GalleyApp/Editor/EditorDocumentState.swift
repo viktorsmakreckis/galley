@@ -345,6 +345,10 @@ public final class EditorDocumentState {
             {
                 dirtyUTF16Ranges.append(lineRange)
             }
+        } else if let line = newActiveLine, let lineRange = engine.bridge.lineUTF16Range(for: line),
+                  newPlan.hangingMarkers.contains(where: { $0.line == line && $0.followsTheCaret })
+        {
+            dirtyUTF16Ranges.append(lineRange)
         }
 
         if !oldPlan.pipeTables.isEmpty || !newPlan.pipeTables.isEmpty {
@@ -1239,6 +1243,16 @@ public final class EditorDocumentState {
         return UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: highRange.upperBound) ?? lowRange
     }
 
+    /// The caret, or the end of a selection that stays in one line.
+    var caretInActiveLine: Int? {
+        guard let selection = activeSelection,
+              engine.bridge.lineIndex(for: selection.lowerBound) == engine.bridge.lineIndex(for: selection.upperBound)
+        else {
+            return nil
+        }
+        return selection.upperBound.rawValue
+    }
+
     private func hasHangingMarker(on line: DocumentLineIndex, in plan: ConcealmentPlan) -> Bool {
         var low = 0
         var high = plan.hangingMarkers.count
@@ -1704,5 +1718,15 @@ public final class EditorDocumentState {
         let lowIndex = DocumentLineIndex(exact: clampedLow) ?? .zero
         let highIndex = DocumentLineIndex(exact: clampedHigh) ?? lowIndex
         return lowIndex...highIndex
+    }
+}
+
+private extension HangingMarginMarker {
+    /// Only the first line of code can be longer than the margin.
+    var followsTheCaret: Bool {
+        if case .fencedCodeOpening = kind {
+            return true
+        }
+        return false
     }
 }
