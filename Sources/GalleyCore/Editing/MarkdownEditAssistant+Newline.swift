@@ -11,7 +11,7 @@ extension MarkdownEditAssistant {
     ///   below an item or quote is part of it.
     /// - A nested empty item moves out one level, or goes away when that would make the items below its children.
     /// - When an item goes away and the one below would end up inside of the one above, that moves left just far enough.
-    /// - With the caret in or before the marker, the whole line moves down.
+    /// - With the caret in or before the marker, or in the blanks before more text of an item, the whole line moves down.
     /// - Code starts the new line with the indentation of the current one. HTML gets what keeps it in its container.
     ///
     /// Pass the `openStyles` of the last toggle, as for `toggle`.
@@ -28,6 +28,12 @@ extension MarkdownEditAssistant {
         }
 
         let prefix = source.prefix(of: line)
+        if selection.isEmpty, isBeforeTextOfItem(caret, on: line, prefix: prefix) {
+            // The line above ends the paragraph, so this text needs its indentation to stay in the item.
+            let quotes = prefix.continuation()
+            let blankLine = quotes.dropLast(quotes.suffix(while: \.isBlank).count)
+            return plan([.insert(blankLine + newline, at: line.start, pushesSelection: true)], selection: selection)
+        }
         guard let lastContainer = prefix.containers.last else {
             return endingStyles(at: selection, openStyles: openStyles).flatMap {
                 breakLine(replacing: $0.range, with: $0.text + newline)
@@ -43,16 +49,21 @@ extension MarkdownEditAssistant {
             if let item, let plan = leaveEmptyItem(item, prefix: prefix, newline: newline, caret: caret) {
                 return plan
             }
-            let indent = prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound]
+            let indent = Array(prefix.units[..<prefix.containers[innermostGroup].indent.lowerBound])
             let outer = indent.allSatisfy(\.isBlank) ? [] : indent
-            var end = TextSplice(line.start + outer.count..<line.end, [])
-            if endsBlockAbove(line, prefix: prefix) {
-                let blankLineEnd = outer.lastIndex { !$0.isBlank }.map { $0 + 1 } ?? 0
-                end = TextSplice(line.start + blankLineEnd..<line.end, newline + outer)
-            }
-            // An item below could end up in the one above.
+            let blankLine = outer.dropLast(outer.suffix(while: \.isBlank).count)
+            let above = endsBlockAbove(line, prefix: prefix) ? blankLine + newline : []
             let first = item == nil ? nil : MarkdownListItem(line: line, prefix: prefix)
-            return plan(end, followedBy: first.map { splices(of: .end, from: $0) } ?? [])
+            // Right below the text that is typed here, another number than 1 would be more of that text.
+            let next = first == nil ? nil : source.line(after: line).flatMap { listItem(on: $0) }
+            let isAboveNumber = next.map { $0.isTextBelowText && $0.quoteDepth == first?.quoteDepth } ?? false
+            let below = isAboveNumber ? newline + blankLine : []
+            return plan(
+                TextSplice(line.start..<line.end, above + outer + below),
+                // An item below could end up in the one above.
+                followedBy: first.map { splices(of: .end, from: $0) } ?? [],
+                caret: above.count + outer.count
+            )
         }
         guard caret >= prefix.contentStart else {
             return selection.isEmpty
@@ -81,6 +92,18 @@ extension MarkdownEditAssistant {
     }
 
     private static let emptyCheckbox = Array("[ ] ".utf16)
+
+    /// Whether `caret` is in the blanks before text that belongs to an item from a line above.
+    private func isBeforeTextOfItem(_ caret: Int, on line: SourceLine, prefix: MarkdownLinePrefix) -> Bool {
+        guard prefix.containers.allSatisfy(\.marker.isQuote), prefix.containers.last?.isPassed(by: caret) != false,
+              !prefix.isContentBlank, caret <= MarkdownLinePrefix.skipBlanks(in: line.units, from: prefix.contentStart),
+              let container = container(on: line, at: caret)
+        else {
+            return false
+        }
+        // Inside a quote, only an item asks for more blanks.
+        return prefix.containers.isEmpty || container.width > 0
+    }
 
     /// Return in code, HTML or frontmatter.
     private func breakLiteral(
@@ -143,13 +166,15 @@ extension MarkdownEditAssistant {
         if first.markerRange != item.markerRange, itemBelow(inside: first.contentColumn) != nil {
             // In `- - `, the first item stays and keeps the ones below.
             let end = line.start + prefix.containers[prefix.containers.count - 2].end
-            return removeItem(from: first, replacing: end..<line.end)
+            return removeItem(from: first, replacing: end..<line.end, with: [])
         }
         guard let parent = innermostItem(around: line, column: first.column, quoteDepth: item.quoteDepth) else {
             return nil
         }
         if itemBelow(inside: parent.contentColumn) != nil, let above = source.line(before: line) {
-            return removeItem(from: first, replacing: above.end..<line.end)
+            // Right behind a marker, the next letter would make it text.
+            let isBareMarker = MarkdownLinePrefix(above.units).textStart > above.units.count
+            return removeItem(from: first, replacing: above.end..<line.end, with: isBareMarker ? [.space] : [])
         }
         var splices = splices(of: .shift(.outdent), from: first)
         guard !splices.isEmpty else {
@@ -165,8 +190,8 @@ extension MarkdownEditAssistant {
         return plan(splices, selection: caret..<caret)
     }
 
-    private func removeItem(from first: MarkdownListItem, replacing range: Range<Int>) -> MarkdownEditPlan? {
-        plan(.delete(range), followedBy: splices(of: .remove, from: first))
+    private func removeItem(from first: MarkdownListItem, replacing range: Range<Int>, with text: [UInt16]) -> MarkdownEditPlan? {
+        plan(TextSplice(range, text), followedBy: splices(of: .remove, from: first))
     }
 
     private func splices(of change: ListWalk.Change, from item: MarkdownListItem) -> [TextSplice] {

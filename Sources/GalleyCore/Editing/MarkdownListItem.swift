@@ -9,10 +9,9 @@ struct MarkdownListItem {
     /// Where on the line column 0 is.
     let origin: Int
     let column: Int
-    /// Lines indented at least this far are part of this item. After an empty item that is one column past the
-    /// marker, however many spaces the line ends in.
+    /// Lines indented at least this far are part of this item.
     let contentColumn: Int
-    /// Where the text starts on the line.
+    /// Where the text starts on the line, or will start in an empty item.
     let contentStart: Int
 
     /// In `- > - a`, the item in the quote, unless the one that holds the quote is asked for with a `quoteDepth` of 0.
@@ -42,9 +41,7 @@ struct MarkdownListItem {
         let origin = Self.columnWidth(of: line.units[..<indent.lowerBound])
         self.origin = origin
         column = Self.columnWidth(of: line.units[indent], from: origin)
-        contentColumn = contentStart == line.units.count
-            ? Self.columnWidth(of: line.units[indent.lowerBound..<markerRange.upperBound], from: origin) + 1
-            : Self.columnWidth(of: line.units[indent.lowerBound..<contentStart], from: origin)
+        contentColumn = Self.columnWidth(of: line.units[indent.lowerBound..<contentStart], from: origin)
     }
 
     /// This item and those that start further right on its line, as in `- 1. a`. Their `indent` includes the markers
@@ -65,10 +62,7 @@ struct MarkdownListItem {
     /// move by more or less than the marker does.
     func contentColumn(indent newIndent: [UInt16], digits: [UInt16]) -> Int {
         let origin = origin + (needsSpaceAfterQuote && !newIndent.isEmpty ? 1 : 0)
-        let marker = newIndent + digits + Array(line.units[digitsRange.upperBound..<markerRange.upperBound])
-        return contentStart == line.units.count
-            ? Self.columnWidth(of: marker[...], from: origin) + 1
-            : Self.columnWidth(of: (marker + line.units[markerRange.upperBound..<contentStart])[...], from: origin)
+        return Self.columnWidth(of: (newIndent + digits + line.units[digitsRange.upperBound..<contentStart])[...], from: origin)
     }
 
     /// The digits of a numbered marker. Empty at the front of a bullet.

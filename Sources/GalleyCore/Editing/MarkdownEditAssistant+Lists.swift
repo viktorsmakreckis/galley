@@ -109,35 +109,12 @@ extension MarkdownEditAssistant {
         }
         // In `- 1. a`, no line above can hold an item of the same list.
         let isFirst = item.line.units[item.indent].contains { !$0.isBlank }
-        let above = isFirst ? nil : siblingAbove(item, contentColumn: contentColumn)
+        let above = isFirst ? nil : itemsAbove(item).first { $0.column >= contentColumn }
         if let above, lineBelow(extent(of: above))?.start == item.line.start, let step = step(to: above) {
             return step
         }
         let below = lineBelow(extent(of: item)).flatMap { listItem(on: $0, quoteDepth: item.quoteDepth) }
         return step(to: below.flatMap { $0.column >= contentColumn ? $0 : nil })
-    }
-
-    /// The item above `item` with the same parent. It can start further right than `item`, as in `  1. a`, `1. b`.
-    private func siblingAbove(_ item: MarkdownListItem, contentColumn: Int) -> MarkdownListItem? {
-        let searchLimit = 200
-        var sibling: MarkdownListItem?
-        var leftmostColumn = Int.max
-        for (count, candidate) in listItems(from: item, .up).enumerated() {
-            guard count < searchLimit else {
-                return nil
-            }
-            guard candidate.column >= contentColumn else {
-                return sibling
-            }
-            if candidate.contentColumn <= leftmostColumn {
-                sibling = candidate
-            }
-            leftmostColumn = min(leftmostColumn, candidate.column)
-            if leftmostColumn <= item.column {
-                return sibling
-            }
-        }
-        return sibling
     }
 
     /// The `countingStep(around:)` of the list that goes on below the parent of `item`, whose text is at `parentColumn`.
@@ -267,7 +244,7 @@ extension MarkdownEditAssistant {
 /// One walk down a list that changes some items and settles every line below them on the way. A line only
 /// depends on what is above it, so indentation and numbers come out in one go.
 struct ListWalk {
-    enum Change {
+    enum Change: Equatable {
         /// Tab and Shift+Tab, on every selected item.
         case shift(ListShiftDirection)
         /// A new item below the last item on the first line, which takes over the rest of that item. The text down to
@@ -290,6 +267,8 @@ struct ListWalk {
         var column = 0
         var contentColumn = 0
         var number: Int?
+        /// What the next item in the old list counts from when this one goes away.
+        var numberLeft: Int?
         /// Whether the item is in another list than before, so its old neighbors do not tell how that one counts.
         var changedList = false
         /// See `countingStep(around:)`. `nil` while the walk has not worked it out.
@@ -430,7 +409,11 @@ struct ListWalk {
             }
             return true
         }
-        defer { previousLineIsBlank = false }
+        let isBelowBlank = previousLineIsBlank
+        defer {
+            // An item that goes away leaves the line above it.
+            previousLineIsBlank = change == .remove && line.start == firstItem.line.start && isBelowBlank
+        }
         if let item = assistant.listItem(on: line, prefix: prefix, quoteDepth: firstItem.quoteDepth),
            item.quoteDepth == firstItem.quoteDepth
         {
@@ -450,7 +433,7 @@ struct ListWalk {
             return false
         }
         placeText(line, indent)
-        return open.count > 1 || leaveList(at: line)
+        return open.count > 1 || containers[0].lastItemIsOpen || leaveList(at: line)
     }
 
     private mutating func leaveList(at line: SourceLine) -> Bool {
@@ -469,27 +452,38 @@ struct ListWalk {
 
     private mutating func placeText(_ line: SourceLine, _ indent: LineIndent) {
         let oldParent = open[open.count - 1]
-        defer {
-            containers[oldParent].lastItemBefore = nil
-            containers[containers[oldParent].successor ?? oldParent].lastItemIsOpen = false
+        var column = indent.width
+        if containers[oldParent].movesItsText {
+            if let block = assistant.source.literalBlock(on: line) {
+                column += moveLiteral(line, indent, in: block, from: oldParent)
+            } else {
+                column = place(indent.width, from: oldParent)
+                resize(line, indent, by: column - indent.width)
+            }
         }
-        guard containers[oldParent].movesItsText else {
+        containers[oldParent].lastItemBefore = nil
+        endList(in: containers[oldParent].successor ?? oldParent, withTextAt: column)
+    }
+
+    /// Text that keeps its bytes can end up in the item above it. Then the list goes on below.
+    private mutating func endList(in parent: Int, withTextAt column: Int) {
+        guard let last = containers[parent].lastItem, column >= containers[last].contentColumn else {
+            containers[parent].lastItemIsOpen = false
             return
         }
-        if let block = assistant.source.literalBlock(on: line) {
-            moveLiteral(line, indent, in: block, from: oldParent)
-        } else {
-            resize(line, indent, by: place(indent.width, from: oldParent) - indent.width)
+        if containers[parent].lastItemIsOpen {
+            endList(in: last, withTextAt: column)
         }
     }
 
-    /// Moves a line of code or HTML and leaves the text of it alone, also when that is only blanks.
+    /// Moves a line of code or HTML and leaves the text of it alone, also when that is only blanks. Returns how far.
+    @discardableResult
     private mutating func moveLiteral(
         _ line: SourceLine,
         _ indent: LineIndent,
         in sourceBlock: MarkdownSource.LiteralBlock,
         from oldParent: Int
-    ) {
+    ) -> Int {
         if literalBlock?.startByte != sourceBlock.startByte {
             let old = containers[oldParent]
             let new = containers[old.successor ?? oldParent]
@@ -511,6 +505,7 @@ struct ListWalk {
             ? min(indent.width, block.newTextColumn)
             : max(outerWidth + block.newTextColumn - block.textColumn, block.contentColumn)
         resize(line, indent, outerWidth: outerWidth, by: newOuterWidth - outerWidth)
+        return newOuterWidth - outerWidth
     }
 
     /// The new column of something at `width` directly inside `oldParent`, as close as it can be while it stays
@@ -699,7 +694,7 @@ struct ListWalk {
             }
             return canMoveToMargin(item) ? (0, 0) : nil
         }
-        guard parent.lastItemIsOpen, let sibling = parent.lastItem, !containers[sibling].isHeld else {
+        guard parent.lastItemBefore != nil, let sibling = parent.lastItem, !containers[sibling].isHeld else {
             return nil
         }
         let column = childColumn(in: containers[sibling], for: item)
@@ -748,61 +743,61 @@ struct ListWalk {
         return indent.width < item.contentColumn - item.column && assistant.listItem(on: next) == nil
     }
 
+    /// An item counts on from the one above it in its list. Without one, it starts a list: at 1 when that is a new list,
+    /// and at the number of the item that went away when that is what is left of the old one.
     private func renumber(_ placed: inout Container, _ item: MarkdownListItem, from oldParent: Int, isMoved: Bool) {
         placed.number = item.number
-        if case .end = change {
-            return
-        }
-        // Right below text, only a list that starts with 1 is one.
-        let isBelowText = !previousLineIsBlank && !containers[placed.parent].lastItemIsOpen
-        guard let number = item.number, !isBelowText || number != 1 else {
+        guard let number = item.number, change != .end else {
             return
         }
         func sibling(_ index: Int?) -> Container? {
             index.map { containers[$0] }.flatMap { $0.item!.marker.continuesList(of: item.marker) ? $0 : nil }
         }
-        let oldSibling = sibling(containers[oldParent].lastItemBefore)
-        let newParent = containers[placed.parent]
-        let newSibling = sibling(newParent.lastItemIsOpen ? newParent.lastItem : nil)
-        let contentColumn = newParent.oldContentColumn
-        func stepWithoutSibling() -> Int? {
-            let oldColumn = containers[oldParent].oldContentColumn
-            let stepBelow = isMoved && direction == .outdent
-                ? assistant.countingStep(below: item, parentColumn: oldColumn, contentColumn: contentColumn)
-                : nil
-            return stepBelow ?? assistant.countingStep(around: item, contentColumn: oldColumn)
-        }
         // An indented item at the top level can move to the margin and stay in its list.
         let changesList = placed.parent != oldParent
         placed.changedList = changesList
-
+        let old = containers[oldParent]
+        let new = containers[placed.parent]
+        let oldSibling = sibling(old.lastItemBefore)
+        let above = sibling(new.lastItemIsOpen ? new.lastItem : nil)
+        // The item in between is gone. Right below text, only a list that starts with 1 is one.
+        let isBelowText = old.lastItemBefore != nil && !new.lastItemIsOpen && !previousLineIsBlank
         // Return counts on up to the first gap only.
-        let oldNumber = oldSibling?.item?.number
-        if direction == nil, let oldNumber, number != oldNumber + 1 {
+        if direction == nil, !isBelowText, let oldNumber = oldSibling?.item?.number, number != oldNumber + 1 {
             return
         }
-        guard let newSibling, let newNumber = newSibling.number, !(changesList && isBelowText) else {
-            if direction == nil, let oldNumber {
-                placed.number = oldNumber
-            } else if changesList && (isMoved || direction != nil && isBelowText) || oldSibling != nil {
+        // Several items can go away in a row.
+        let numberLeft = oldSibling.flatMap { direction == nil || $0.parent != oldParent ? $0.numberLeft : nil }
+        placed.numberLeft = numberLeft ?? number
+
+        func stepWithoutSibling() -> Int? {
+            let stepBelow = isMoved && direction == .outdent
+                ? assistant.countingStep(below: item, parentColumn: old.oldContentColumn, contentColumn: new.oldContentColumn)
+                : nil
+            return stepBelow ?? assistant.countingStep(around: item, contentColumn: old.oldContentColumn)
+        }
+        guard let above, let numberAbove = above.number else {
+            if isBelowText || changesList && (isMoved || oldSibling != nil) {
                 placed.number = 1
                 placed.countingStep = stepWithoutSibling()
+            } else if !changesList, let numberLeft {
+                placed.number = numberLeft
             }
             return
         }
-        if !changesList, let oldNumber {
+        if !changesList, let oldNumber = oldSibling?.item?.number {
             placed.countingStep = number == oldNumber ? 0 : 1
-            let isSameSibling = containers[oldParent].lastItemBefore == containers[oldParent].lastItem
-            if !isSameSibling || newNumber != oldNumber {
-                placed.number = newNumber + (number >= oldNumber ? number - oldNumber : 1)
+            let isSameSibling = old.lastItemBefore == new.lastItem
+            if !isSameSibling || numberAbove != oldNumber {
+                placed.number = numberAbove + (number >= oldNumber ? number - oldNumber : 1)
             }
             return
         }
-        let siblingStep = newSibling.countingStep ?? (newSibling.changedList
+        let siblingStep = above.countingStep ?? (above.changedList
             ? nil
-            : assistant.countingStep(around: newSibling.item!, contentColumn: contentColumn))
+            : assistant.countingStep(around: above.item!, contentColumn: new.oldContentColumn))
         let step = siblingStep ?? stepWithoutSibling() ?? 1
-        placed.number = newNumber + step
+        placed.number = numberAbove + step
         placed.countingStep = step
     }
 

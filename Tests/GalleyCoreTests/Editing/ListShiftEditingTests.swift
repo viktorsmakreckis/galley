@@ -197,7 +197,7 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("- a\n100. b¦\n\n    code", "- a\n  1. b¦\n\n    code")
         assertTab("- a\n-    b¦\n\n   text", "- a\n  -    b¦\n\n   text")
         assertTab("- z\n\n  99. a\n  100. b¦\n\n      code", "- z\n\n  99. a\n      1. b¦\n\n      code")
-        assertShiftTab("99. a\n    - x¦\n100. b\n\n    code", "99. a\n- x¦\n1. b\n\n    code")
+        assertShiftTab("99. a\n    - x¦\n100. b\n\n    code", "99. a\n- x¦\n100. b\n\n    code")
     }
 
     func testAnItemThatStartsWithCodeIsAnItem() {
@@ -261,7 +261,7 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("8. a\n\n   8. p\n   9. q\n9. b¦\n   - c", "8. a\n\n   8. p\n   9. q\n   10. b¦\n       - c")
         assertShiftTab(
             "8. a\n   - x¦\n   - y\n9. b\n\n       code\n\n   more\nlazy",
-            "8. a\n- x¦\n   - y\n1. b\n\n       code\n\n   more\nlazy"
+            "8. a\n- x¦\n   - y\n9. b\n\n       code\n\n   more\nlazy"
         )
         assertShiftTab("8. a\n   1. x¦\n9. b\n\n       code", "8. a\n9. x¦\n10. b\n\n        code")
     }
@@ -333,6 +333,29 @@ final class ListShiftEditingTests: XCTestCase {
         assertTab("Steps:\n01. a\n02. b¦", "Steps:\n01. a\n    01. b¦")
         // Below an item that has no text yet, it is an item.
         assertTab("1. a\n   1. \n   2. b¦", "1. a\n   1. \n      1. b¦")
+    }
+
+    func testAListThatLosesItsFirstItemsStartsWhereItDid() {
+        assertTab("- x\n98. a¦\n99. b\n100. c", "- x\n  1. a¦\n98. b\n99. c")
+        assertTab("- x\n‹98. a\n99. b›\n100. c", "- x\n  ‹1. a\n  2. b›\n98. c")
+        assertTab("- x\n1. a¦\n2. b", "- x\n  1. a¦\n1. b")
+        // What an item takes over is a new list.
+        assertShiftTab("- a\n\n  5. x¦\n\n  6. y", "- a\n\n1. x¦\n\n   1. y")
+    }
+
+    func testABulletBetweenTwoNumbersLeavesThemAlone() {
+        assertShiftTab("9. a\n   - x¦\n10. b\n11. c", "9. a\n- x¦\n10. b\n11. c")
+        assertShiftTab("- o\n\n  9. a\n     - x¦\n  10. b", "- o\n\n  9. a\n  - x¦\n  10. b")
+    }
+
+    /// Text below a list keeps its bytes, so an item that is now right above it can take it in. Then nothing parts the
+    /// list from the next one.
+    func testAListGoesOnBelowTextThatAnItemTakesIn() {
+        assertTab("98. a\n99. b\n100. c¦\n\n    text\n\n1. d\n2. e", "98. a\n99. b\n    1. c¦\n\n    text\n\n100. d\n101. e")
+        assertTab("1. a\n2. b\n10. c¦\n\n   text\n\n1. d", "1. a\n2. b\n   1. c¦\n\n   text\n\n3. d")
+        assertTab("1. a\n2. b¦\n\n  text\n\n1. c", "1. a\n   1. b¦\n\n  text\n\n1. c")
+        // The next list still has no item above it to move into.
+        assertTab("- a\n‹1. b\n\n  text\n\n1. c›", "- a\n  ‹1. b\n\n  text\n\n1. c›")
     }
 
     func testBulletsLeaveNumbersAlone() {

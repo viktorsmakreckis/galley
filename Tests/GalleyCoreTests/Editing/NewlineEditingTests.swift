@@ -83,10 +83,19 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n1. ¦\n  1.    b\n        - c\n          d", "- a\n\n¦\n 1.    b\n       - c\n         d")
         assertEnter("> - a\n> 1. ¦\n>   1. b", "> - a\n>\n> ¦\n>  1. b")
         assertEnter("- a\n\n1. ¦\n  1. b", "- a\n\n¦\n 1. b")
-        assertEnter("9. a\n10. ¦\n   11. b", "9. a\n\n¦\n  11. b")
+        assertEnter("9. a\n10. ¦\n   11. b", "9. a\n\n¦\n\n  11. b")
         // Nothing holds the item below, so it stays where it is.
         assertEnter("1. ¦\n  1. b", "¦\n  1. b")
-        assertEnter("1. a\n2. ¦\n3. b", "1. a\n\n¦\n3. b")
+        assertEnter("1. a\n2. ¦\n1. b", "1. a\n\n¦\n1. b")
+    }
+
+    /// Right below text, `3. b` would be more of that text.
+    func testTextTypedAboveANumberLeavesTheItemAnItem() {
+        assertEnter("1. a\n2. ¦\n3. b", "1. a\n\n¦\n\n3. b")
+        assertEnter("1. - ¦\n2. b", "¦\n\n2. b")
+        assertEnter("> 1. a\r\n> 2. ¦\r\n> 3. b", "> 1. a\r\n>\r\n> ¦\r\n>\r\n> 3. b")
+        assertEnter("1. a\n2. ¦\n\n3. b", "1. a\n\n¦\n\n3. b")
+        assertEnter("1. a\n2. ¦\n> 3. b", "1. a\n\n¦\n> 3. b")
     }
 
     /// The same for an item that goes away inside another one.
@@ -219,6 +228,23 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> On\n3. May¦", "> On\n3. May\n4. ¦")
     }
 
+    func testAWrappedLineMovesDownWithItsIndentation() {
+        assertEnter("1. We meet on\n   ¦3. May", "1. We meet on\n\n   ¦3. May")
+        assertEnter("- a\n ¦ wrapped", "- a\n\n ¦ wrapped")
+        assertEnter("- a\n\n  ¦more", "- a\n\n\n  ¦more")
+        assertEnter("> 1. a\n>    ¦w\n> 2. b", "> 1. a\n>\n>    ¦w\n> 2. b")
+        assertEnter("> 1. a\n> ¦   w\n> 2. b", "> 1. a\n>\n> ¦   w\n> 2. b")
+        assertEnter("> 1. a\n>¦    w\n> 2. b", "> 1. a\n>\n>¦    w\n> 2. b")
+        assertEnter("> - a\n>\n>   ¦more", "> - a\n>\n>\n>   ¦more")
+        assertEnter("> > - a\r\n> >   ¦w\r\n> > - b", "> > - a\r\n> >\r\n> >   ¦w\r\n> > - b")
+        assertEnter("- > 1. a\n  >    ¦w\n  > 2. b", "- > 1. a\n  >\n  >    ¦w\n  > 2. b")
+        // No item inside the quote.
+        assertEnter("> a\n>  ¦w", "> a\n>  \n> ¦w")
+        assertEnter("- > a\n  > ¦w", "- > a\n  > \n  > ¦w")
+        assertPlainEnter("a\n  ¦wrapped")
+        assertPlainEnter("- a\n  w¦rapped")
+    }
+
     func testLineEndingsArePreserved() {
         assertEnter("- a\r\n- b¦\r\n", "- a\r\n- b\r\n- ¦\r\n")
         assertEnter("- a\r- b¦\r- c", "- a\r- b\r- ¦\r- c")
@@ -326,6 +352,11 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n  1. \n  2. b¦\n  3. ```\n     c\n     ```\n  4. d", "- a\n  1. \n  2. b\n  3. ¦\n  4. ```\n     c\n     ```\n  5. d")
     }
 
+    /// The new item has the four spaces of the others, so `1. x` stays code.
+    func testASecondReturnKeepsCodeBehindAWideMarker() {
+        assertReturnTwiceChangesNothing("-    a¦\n\n         1. x\n\n     -    b")
+    }
+
     private func assertReturnTwiceChangesNothing(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         let start = MarkedText(text)
         var end = start
@@ -388,6 +419,13 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> - a\n>   - [ ] ¦\n>   - c", "> - a¦\n>   - c")
         assertEnter("- a\r\n  - b\r\n  - ¦\r\n  - c", "- a\r\n  - b¦\r\n  - c")
         assertEnter("- a\n  - ¦\n    - c", "- a\n  - \n    - ¦\n    - c")
+        // Right below text, another number than 1 would be more of that text.
+        assertEnter("- a\n  - ¦\n  2. b\n  3. c", "- a¦\n  1. b\n  2. c")
+        assertEnter("- a\n  1. ¦\n  5. b", "- a¦\n  1. b")
+        assertEnter("- a\n\n  - ¦\n  2. b", "- a\n¦\n  2. b")
+        assertEnter("- a\n  - ¦\n  - b\n\n  ```\n  ```\n  5. c", "- a¦\n  - b\n\n  ```\n  ```\n  5. c")
+        // Right behind the marker, the next letter would make it text.
+        assertEnter("- a\n  -\n  - ¦\n  - c", "- a\n  - ¦\n  - c")
     }
 
     func testAnItemThatStartsWithCodeEndsLikeAnyOther() {
