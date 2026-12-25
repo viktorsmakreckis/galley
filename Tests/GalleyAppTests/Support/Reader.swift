@@ -19,6 +19,8 @@ final class Reader {
     var editor: GalleyEditorController { controller.editorController }
     var textView: GalleyTextView { editor.textView }
     var pageHeight: CGFloat { clipView.bounds.height }
+    /// A whole point on the screen of a CI machine, and half of one on a Retina screen.
+    var pixel: CGFloat { 1 / window.backingScaleFactor }
     private var clipView: NSClipView { editor.scrollView.contentView }
 
     init(_ file: URL, mode: EditorChromeMode, size: NSSize = NSSize(width: 1_280, height: 800)) throws {

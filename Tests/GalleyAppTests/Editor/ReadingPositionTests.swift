@@ -165,7 +165,7 @@ final class ReadingPositionTests: XCTestCase {
     private func assertStays(
         _ before: ScreenLine?,
         in reader: Reader,
-        within tolerance: CGFloat = 1,
+        within tolerance: CGFloat? = nil,
         _ moment: String,
         line: UInt = #line
     ) {
@@ -177,7 +177,8 @@ final class ReadingPositionTests: XCTestCase {
             let shown = lines.first.map(\.description) ?? "an empty page"
             return XCTFail("\(moment): \(before) left the screen, which now starts with \(shown)", line: line)
         }
-        XCTAssertEqual(now.top, before.top, accuracy: tolerance, "\(moment): \(before)", line: line)
+        // AppKit rounds the offset to a pixel, and the end of the text to a whole point.
+        XCTAssertEqual(now.top, before.top, accuracy: tolerance ?? 0.5 + reader.pixel, "\(moment): \(before)", line: line)
     }
 
     // MARK: - Width
@@ -221,10 +222,8 @@ final class ReadingPositionTests: XCTestCase {
                     )!
                 }
                 XCTAssertTrue(EditorHarness.waitUntilQueueKeepsPlace(of: mouse(.leftMouseUp, draggedBy: 1)), place)
-                for distance in [CGFloat(30), 60, 90, 120, 80, 40, 1] {
-                    NSApp.postEvent(mouse(.leftMouseDragged, draggedBy: distance), atStart: false)
-                }
-                NSApp.postEvent(mouse(.leftMouseUp, draggedBy: 1), atStart: false)
+                let drags = [CGFloat(30), 60, 90, 120, 80, 40, 1].map { mouse(.leftMouseDragged, draggedBy: $0) }
+                Hand.send(drags + [mouse(.leftMouseUp, draggedBy: 1)], every: 0.03)
                 split.mouseDown(with: mouse(.leftMouseDown, draggedBy: 0))
                 XCTAssertGreaterThanOrEqual(watcher.steps, 6, place)
                 watcher.stop()

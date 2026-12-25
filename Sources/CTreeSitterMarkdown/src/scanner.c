@@ -804,12 +804,16 @@ static bool parse_ordered_list_marker(Scanner *s, TSLexer *lexer,
          valid_symbols[LIST_MARKER_PARENTHESIS_DONT_INTERRUPT] ||
          valid_symbols[LIST_MARKER_DOT_DONT_INTERRUPT])) {
         size_t digits = 1;
+        uint32_t number = lexer->lookahead - '0';
         advance(s, lexer);
         while (is_ascii_digit(lexer->lookahead)) {
             digits++;
+            number = number * 10 + (lexer->lookahead - '0');
             advance(s, lexer);
         }
-        bool dont_interrupt = digits > 1;
+        // Galley: only a list that starts with 1 can interrupt a paragraph.
+        // Upstream lets every number with one digit do so, and `01` not.
+        bool dont_interrupt = number != 1;
         if (digits <= 9) {
             bool dot = false;
             bool parenthesis = false;
@@ -1586,8 +1590,17 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
                 }
             }
             bool all_will_be_matched = s->matched == s->open_blocks.size;
-            if (!lexer->eof(lexer) &&
-                !scan(s, lexer, paragraph_interrupt_symbols)) {
+            bool interrupt_symbols[NUM_TOKEN_TYPES];
+            memcpy(interrupt_symbols, paragraph_interrupt_symbols,
+                   sizeof(interrupt_symbols));
+            if (valid_symbols[PIPE_TABLE_LINE_ENDING]) {
+                // Galley: a table is no paragraph, so every list marker ends it.
+                for (int symbol = LIST_MARKER_MINUS_DONT_INTERRUPT;
+                     symbol <= LIST_MARKER_DOT_DONT_INTERRUPT; symbol++) {
+                    interrupt_symbols[symbol] = true;
+                }
+            }
+            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols)) {
                 s->matched = matched_temp;
                 // If the last line break ended a paragraph and no new block
                 // opened, the last line break should have been a soft line

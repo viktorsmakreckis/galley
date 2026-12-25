@@ -672,7 +672,7 @@ final class ConcealmentTests: XCTestCase {
           * level two
             + level three
         1. first ordered
-           2) nested ordered
+           1) nested ordered
 
         > - quoted item
         >   - nested quoted
@@ -689,7 +689,7 @@ final class ConcealmentTests: XCTestCase {
                 .unordered(.star),
                 .unordered(.plus),
                 .ordered(number: 1, delimiter: .dot),
-                .ordered(number: 2, delimiter: .parenthesis),
+                .ordered(number: 1, delimiter: .parenthesis),
                 .unordered(.minus),
                 .unordered(.minus),
             ]
@@ -697,11 +697,11 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertTrue(plan.listItems.allSatisfy { !$0.hasTaskCheckbox })
         XCTAssertEqual(
             plan.listItems.map { sliceUTF16(markdown, range: $0.markerRange) },
-            ["-", "*", "+", "1.", "2)", "-", "-"]
+            ["-", "*", "+", "1.", "1)", "-", "-"]
         )
         XCTAssertEqual(
             plan.listItems.map { sliceUTF16(markdown, range: $0.prefixRange) },
-            ["- ", "  * ", "    + ", "1. ", "   2) ", "- ", "  - "]
+            ["- ", "  * ", "    + ", "1. ", "   1) ", "- ", "  - "]
         )
 
         let listConcealed = plan.concealedSpans.filter { $0.kind == .listMarker }
@@ -713,7 +713,7 @@ final class ConcealmentTests: XCTestCase {
         )
 
         let orderedSemantic = plan.semanticSpans.filter { $0.kind == .orderedListMarker }
-        XCTAssertEqual(orderedSemantic.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "2)"])
+        XCTAssertEqual(orderedSemantic.map { sliceUTF16(markdown, range: $0.range) }, ["1.", "1)"])
 
         for marker in plan.hangingMarkers {
             for span in plan.concealedSpans {
@@ -744,7 +744,7 @@ final class ConcealmentTests: XCTestCase {
         XCTAssertEqual(proseLines[1], "level two")
         XCTAssertEqual(proseLines[2], "level three")
         XCTAssertEqual(proseLines[3], "1. first ordered")
-        XCTAssertEqual(proseLines[4], "   2) nested ordered")
+        XCTAssertEqual(proseLines[4], "   1) nested ordered")
         XCTAssertEqual(proseLines[6], "> quoted item")
         XCTAssertEqual(proseLines[7], "> nested quoted")
 

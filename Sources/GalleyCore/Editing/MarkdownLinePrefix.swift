@@ -175,32 +175,38 @@ struct MarkdownLinePrefix {
             && (fence == .tilde || !afterFence.contains(.backtick))
     }
 
-    /// Text that keeps a new line inside the first `count` containers. List markers become equally
-    /// wide indentation, except a final one when `startsNewItem` is set.
-    func continuation(through count: Int, startsNewItem: Bool, addsCheckbox: Bool) -> [UInt16] {
+    /// Text that keeps a new line inside the first `count` containers, or all. List markers become equally wide
+    /// indentation.
+    func continuation(through count: Int? = nil) -> [UInt16] {
         var result: [UInt16] = []
-        for (index, container) in containers.prefix(count).enumerated() {
+        for container in containers.prefix(count ?? containers.count) {
             result += units[container.indent]
             if container.marker.isQuote {
                 result += units[container.markerRange]
-            } else if startsNewItem, index == count - 1 {
-                result += nextMarker(after: container)
             } else {
+                if result.last == UInt16(ascii: ">") {
+                    // Markdown takes one space after `>` as part of the mark, and this line would lose a column.
+                    result.append(.space)
+                }
                 result += [UInt16](repeating: .space, count: container.markerRange.count)
             }
             result += units[container.padding]
         }
-        if addsCheckbox {
-            result += "[ ] ".utf16
-        }
         return result
     }
 
-    private func nextMarker(after container: Container) -> [UInt16] {
-        guard case .ordered(let number, let delimiter) = container.marker else {
-            return Array(units[container.markerRange])
+    /// The start of a new item below the last one on this line. `nil` as the number keeps the marker as it is.
+    func newItem(number: Int?) -> [UInt16] {
+        let item = containers[containers.count - 1]
+        var marker = Array(units[item.markerRange])
+        if let number {
+            marker = Self.orderedDigits(number, replacing: marker.dropLast()) + marker.suffix(1)
         }
-        return Self.orderedDigits(number + 1, replacing: units[container.markerRange.dropLast()]) + [delimiter]
+        var line = continuation(through: containers.count - 1)
+        line += units[item.indent]
+        line += marker
+        line += units[item.padding]
+        return line
     }
 
     /// Digits for `number`, zero-padded like `original`. Past the nine digits CommonMark allows, `original` stays.

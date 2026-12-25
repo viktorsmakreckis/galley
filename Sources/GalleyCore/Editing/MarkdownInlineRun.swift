@@ -12,13 +12,13 @@ struct MarkdownInlineRun {
     }
 
     /// The styles around `caret`, outermost first, as the text shows them. A style that ends right before the
-    /// caret counts too.
-    func pairs(around caret: Int) -> [StylePair] {
+    /// caret counts too. Unless `asShown`, so do those that a letter typed at the caret would bring out.
+    func pairs(around caret: Int, asShown: Bool = false) -> [StylePair] {
         func contains(_ span: InlineSpan) -> Bool {
             span.range.lowerBound < caret && caret <= span.range.upperBound
         }
         let shown = spans.filter(contains).compactMap(pair)
-        guard let typed = withLetter(at: caret) else {
+        guard !asShown, let typed = withLetter(at: caret) else {
             return shown
         }
         let around = typed.spans.filter { $0.content.contains(caret) }

@@ -22,8 +22,15 @@ struct SourceLine {
 /// Line-level and block-level reads over a `DualGrammarEngine`, in UTF-16 document offsets.
 ///
 /// Lines end at LF, CRLF or a lone CR, as they do on screen. `UTF8UTF16Bridge` rows end at LF only.
+///
+/// Good for one state of the document. After an edit, make a new one.
 struct MarkdownSource {
     let engine: DualGrammarEngine
+    private let memo = Memo()
+
+    init(engine: DualGrammarEngine) {
+        self.engine = engine
+    }
 
     func line(at offset: Int) -> SourceLine {
         line(containingByte: byteOffset(at: offset))
@@ -74,9 +81,18 @@ struct MarkdownSource {
     }
 
     struct LiteralBlock {
+        enum Kind {
+            case fencedCode, indentedCode, html, frontmatter
+        }
+
+        let kind: Kind
         let quoteDepth: Int
+        /// On the first line of the block, after everything that holds it.
         let startByte: Int
-        let isIndentedCode: Bool
+        /// The grammar adds blank lines, and the indentation and `>` of the line below. See `block(continuedBy:)`.
+        let endByte: Int
+        /// `nil` when the block has no fences, or its last one is missing.
+        let closingFenceByte: Int?
     }
 
     /// The fenced code, indented code, HTML or frontmatter block that `line` belongs to, or `nil` when its text
@@ -94,7 +110,8 @@ struct MarkdownSource {
         forEachBlock(in: probe) { node in
             let isFence = SyntaxNode.isType(node, "fenced_code_block")
             let isFrontmatter = SyntaxNode.isType(node, "minus_metadata") || SyntaxNode.isType(node, "plus_metadata")
-            let isCodeOrHTML = SyntaxNode.isType(node, "indented_code_block") || SyntaxNode.isType(node, "html_block")
+            let isIndentedCode = SyntaxNode.isType(node, "indented_code_block")
+            let isCodeOrHTML = isIndentedCode || SyntaxNode.isType(node, "html_block")
             guard isFence || isFrontmatter || isCodeOrHTML else {
                 return block == nil
             }
@@ -104,9 +121,11 @@ struct MarkdownSource {
                 : !Self.endsAbove(line, node) && !(isCodeOrHTML && isTrailingBlank(line, of: node, quoteDepth: quoteDepth))
             if isInside {
                 block = LiteralBlock(
+                    kind: isFence ? .fencedCode : isFrontmatter ? .frontmatter : isIndentedCode ? .indentedCode : .html,
                     quoteDepth: quoteDepth,
                     startByte: Int(ts_node_start_byte(node)),
-                    isIndentedCode: SyntaxNode.isType(node, "indented_code_block")
+                    endByte: Int(ts_node_end_byte(node)),
+                    closingFenceByte: isFence ? Self.closingFence(of: node).map { Int(ts_node_start_byte($0)) } : nil
                 )
             }
             return false
@@ -117,26 +136,53 @@ struct MarkdownSource {
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
     private static func endsAbove(_ line: SourceLine, _ block: TSNode) -> Bool {
         // Only a fence is worth asking for its children. Other blocks have one for every line in them.
-        if SyntaxNode.isType(block, "fenced_code_block") {
-            let fences = SyntaxNode.namedChildren(of: block).filter { SyntaxNode.isType($0, "fenced_code_block_delimiter") }
-            if fences.count > 1 {
-                return ts_node_end_byte(fences[1]) <= line.byteRange.lowerBound
-            }
+        if SyntaxNode.isType(block, "fenced_code_block"), let fence = closingFence(of: block) {
+            return ts_node_end_byte(fence) <= line.byteRange.lowerBound
         }
-        return ts_node_start_byte(block) < line.byteRange.lowerBound && ts_node_end_byte(block) < line.byteRange.upperBound
+        return startsAbove(line, block) && ts_node_end_byte(block) < line.byteRange.upperBound
+    }
+
+    private static func startsAbove(_ line: SourceLine, _ block: TSNode) -> Bool {
+        ts_node_start_byte(block) < line.byteRange.lowerBound
+    }
+
+    private static func closingFence(of block: TSNode) -> TSNode? {
+        let fences = SyntaxNode.namedChildren(of: block).filter { SyntaxNode.isType($0, "fenced_code_block_delimiter") }
+        return fences.count > 1 ? fences[1] : nil
     }
 
     /// Whether `line` is blank and nothing but blank lines follow in `block`. Those are not code or HTML.
     private func isTrailingBlank(_ line: SourceLine, of block: TSNode, quoteDepth: Int) -> Bool {
         var next: SourceLine? = line
         while let line = next, !Self.endsAbove(line, block), line.byteRange.lowerBound < ts_node_end_byte(block) {
-            let quotes = MarkdownLinePrefix(line.units).containers.prefix(quoteDepth).prefix { $0.marker.isQuote }
-            guard line.units[(quotes.last?.end ?? 0)...].allSatisfy(\.isBlank) else {
+            guard Self.isBlank(line, quoteDepth: quoteDepth) else {
                 return false
             }
             next = self.line(after: line)
         }
         return true
+    }
+
+    private static func isBlank(_ line: SourceLine, quoteDepth: Int) -> Bool {
+        let quotes = MarkdownLinePrefix(line.units).containers.prefix(quoteDepth).prefix { $0.marker.isQuote }
+        return line.units[(quotes.last?.end ?? 0)...].allSatisfy(\.isBlank)
+    }
+
+    /// The paragraph, or the code, HTML or frontmatter, that starts above `line` and goes on with it, up to the end of
+    /// its last line that is not blank, in bytes. Nothing in there starts an item, so a walk over lines can skip it.
+    /// `nil` for a blank line.
+    func block(continuedBy line: SourceLine) -> Range<Int>? {
+        if let paragraph = paragraph(continuedBy: line) {
+            return paragraph
+        }
+        guard !line.isBlank, let block = literalBlock(on: line), block.startByte < line.byteRange.lowerBound else {
+            return nil
+        }
+        var last = self.line(containingByte: block.closingFenceByte ?? endOfLastLine(endingAt: block.endByte) - 1)
+        while last.start > line.start, Self.isBlank(last, quoteDepth: block.quoteDepth), let above = self.line(before: last) {
+            last = above
+        }
+        return block.startByte..<max(last.byteRange.upperBound, line.byteRange.upperBound)
     }
 
     /// The runs of inline Markdown (paragraph text, heading text, table cells) that touch `range`.
@@ -194,17 +240,129 @@ struct MarkdownSource {
         return MarkdownLinePrefix(line.units, readsListMarkers: false)
     }
 
-    /// Whether the text on `line` goes on with a paragraph that starts above it.
+    /// Whether `line` goes on with a paragraph that starts above it. A marker at its start is text then, and no item.
     func continuesParagraph(_ line: SourceLine) -> Bool {
-        var result = false
+        paragraph(continuedBy: line) != nil
+    }
+
+    /// The paragraph that starts above `line` and goes on with it, up to the end of its last line, in bytes.
+    ///
+    /// The tree tells, but for an empty item right below text. It is text as well, and so is `2. b` below it. Here they are
+    /// the items that they become with the next letter.
+    func paragraph(continuedBy line: SourceLine) -> Range<Int>? {
+        guard !line.isBlank else {
+            return nil
+        }
+        let start = line.byteRange.lowerBound
+        if memo.paragraph?.range.contains(start) != true {
+            memo.paragraph = findParagraph(continuedBy: line)
+        }
+        return memo.paragraph?.part(continuedAt: start)
+    }
+
+    /// Saves reading a long paragraph again for each of its lines.
+    private final class Memo {
+        var paragraph: Paragraph?
+    }
+
+    private struct Paragraph {
+        let range: Range<Int>
+        /// Items in the text of the paragraph, the first of them empty.
+        let items: [Item]
+
+        struct Item {
+            let startByte: Int
+            let quoteDepth: Int
+            let contentColumn: Int
+        }
+
+        /// The text above the first item, or one of the items, if it starts above the line at `offset`.
+        func part(continuedAt offset: Int) -> Range<Int>? {
+            // The number of items that start at or above `offset`.
+            var (low, high) = (0, items.count)
+            while low < high {
+                let middle = (low + high) / 2
+                (low, high) = items[middle].startByte <= offset ? (middle + 1, high) : (low, middle)
+            }
+            let start = low > 0 ? items[low - 1].startByte : range.lowerBound
+            let end = low < items.count ? items[low].startByte : range.upperBound
+            return start < offset && offset < end ? start..<end : nil
+        }
+    }
+
+    private func findParagraph(continuedBy line: SourceLine) -> Paragraph? {
+        var paragraph: Paragraph?
         forEachBlock(in: line.byteRange) { node in
             guard SyntaxNode.isType(node, "paragraph") else {
-                return !result
+                return paragraph == nil
             }
-            result = result || ts_node_start_byte(node) < line.byteRange.lowerBound && !Self.endsAbove(line, node)
+            if paragraph == nil, Self.startsAbove(line, node), !Self.endsAbove(line, node) {
+                let range = Int(ts_node_start_byte(node))..<endOfLastLine(endingAt: Int(ts_node_end_byte(node)))
+                paragraph = Paragraph(range: range, items: items(in: range))
+            }
             return false
         }
-        return result
+        return paragraph
+    }
+
+    /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
+    private func endOfLastLine(endingAt end: Int) -> Int {
+        let line = line(containingByte: end)
+        return end < line.byteRange.upperBound ? line.byteRange.lowerBound : end
+    }
+
+    /// Whether a table starts or goes on at `line`.
+    func isInTable(_ line: SourceLine) -> Bool {
+        var isInside = false
+        forEachBlock(in: line.byteRange) { node in
+            let isTable = SyntaxNode.isType(node, "pipe_table")
+            isInside = isInside || isTable && !Self.endsAbove(line, node)
+            return !isTable && !isInside
+        }
+        return isInside
+    }
+
+    /// The items in the text of a paragraph that are text only because the first of them is empty.
+    private func items(in paragraph: Range<Int>) -> [Paragraph.Item] {
+        let bytes = UTF8ByteOffset(exact: paragraph.lowerBound)
+            .flatMap { UTF8ByteRange(location: $0, length: paragraph.count) }
+            .flatMap(engine.buffer.bytes(in:)) ?? []
+        let lines = bytes.split { $0 == 0x0A || $0 == 0x0D }.dropFirst().drop { !Self.isEmptyItem($0) }
+        guard !lines.isEmpty else {
+            return []
+        }
+        let textLine = line(containingByte: paragraph.lowerBound)
+        let textStart = MarkdownLinePrefix.skipBlanks(
+            in: textLine.units,
+            from: MarkdownLinePrefix(textLine.units).containers.last?.end ?? 0
+        )
+        let textColumn = MarkdownListItem.columnWidth(of: textLine.units[..<textStart])
+
+        var items: [Paragraph.Item] = []
+        for line in lines {
+            // Up to the text, all is ASCII.
+            let start = paragraph.lowerBound + line.startIndex
+            let ascii = SourceLine(start: start, units: line.map(UInt16.init), ending: nil, byteRange: start..<start + line.count)
+            guard let item = MarkdownListItem(outermostOn: ascii) else {
+                continue
+            }
+            let isItem = items.last.map { last in
+                item.quoteDepth == last.quoteDepth && (item.column < last.contentColumn
+                    || !item.isTextBelowText && item.column < last.contentColumn + MarkdownEditAssistant.codeIndent)
+            } ?? (!item.isTextBelowText && item.origin + item.column < textColumn + MarkdownEditAssistant.codeIndent)
+            if isItem {
+                items.append(.init(startByte: start, quoteDepth: item.quoteDepth, contentColumn: item.contentColumn))
+            }
+        }
+        return items
+    }
+
+    private static func isEmptyItem(_ line: ArraySlice<UInt8>) -> Bool {
+        let blanks = Array(" \t".utf8)
+        let marker = line.drop { blanks.contains($0) || $0 == UInt8(ascii: ">") }
+        let delimiter = marker.drop { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        let delimiters = delimiter.startIndex == marker.startIndex ? "-*+" : ".)"
+        return delimiter.first.map(delimiters.utf8.contains) == true && delimiter.dropFirst().allSatisfy(blanks.contains)
     }
 
     private func forEachBlock(in bytes: Range<Int>, _ body: (TSNode) -> Bool) {
@@ -230,7 +388,7 @@ struct MarkdownSource {
         return depth
     }
 
-    private func line(containingByte offset: Int) -> SourceLine {
+    func line(containingByte offset: Int) -> SourceLine {
         let count = engine.buffer.byteCount
         var start = offset
         while start > 0, !endsLine(byteAt: start - 1) {

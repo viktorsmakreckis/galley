@@ -225,7 +225,7 @@ final class V11OraclesTests: XCTestCase {
           * nested item
             + deep item
         1. first number
-           2) nested number
+           1) nested number
         - [ ] open task
         - [x] done task
 
@@ -288,7 +288,7 @@ final class V11OraclesTests: XCTestCase {
                 XCTAssertEqual(moveCaret(to: rest), scrollY, "\(mode) \(source): leaving scrolled")
                 XCTAssertLessThanOrEqual(width(start + markers.lowerBound, markers.count), 0.06, "\(mode) \(source) is hidden again")
             }
-            for number in ["1. first number", "2) nested number"] {
+            for number in ["1. first number", "1) nested number"] {
                 XCTAssertGreaterThan(width(offset(of: number), 2), 4, "\(mode) \(number) keeps its number")
             }
 
@@ -337,7 +337,7 @@ final class V11OraclesTests: XCTestCase {
                 nested item
                 deep item
                 1. first number
-                   2) nested number
+                   1) nested number
                 open task
                 done task
 
