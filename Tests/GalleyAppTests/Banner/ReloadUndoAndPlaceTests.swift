@@ -167,7 +167,7 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
             let name = (text as NSString).range(of: "New File` (")
             func x(movedBy added: Int = 0) -> CGFloat {
                 let range = NSRange(location: name.location + added, length: name.length)
-                return reader.textView.firstRect(forCharacterRange: range, actualRange: nil).minX
+                return reader.editor.selectionFrames(for: range).first?.minX ?? 0
             }
             let withoutMarks = x()
             reader.editor.setSelection(NSRange(location: name.location - 3, length: 0))
@@ -569,6 +569,33 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         try data.write(to: desk.url("notes/a.md"))
     }
 
+    /// Writes one version after the other. Gives false when a pause came out so long that the app rightly showed a version
+    /// in between. A busy Mac sleeps longer than asked.
+    private func write(_ versions: [Data], to desk: Desk, pause: Duration) async throws -> Bool {
+        var isInTime = true
+        var previous: ContinuousClock.Instant?
+        for version in versions {
+            if previous != nil {
+                try await Task.sleep(for: pause)
+            }
+            let start = ContinuousClock.now
+            try write(version, to: desk)
+            if let previous, previous.duration(to: .now) >= .seconds(CoordinatedDocumentIO.timeToFinishWriting) {
+                isInTime = false
+            }
+            previous = start
+        }
+        return isInTime
+    }
+
+    private func repeatUntilInTime(_ attempt: () async throws -> Bool) async throws {
+        for _ in 0..<5 {
+            if try await attempt() {
+                return
+            }
+        }
+    }
+
     /// Everything that was on screen until `isDone`.
     private func textsShown(on desk: Desk, until isDone: @escaping () -> Bool, during writing: () async throws -> Void) async throws -> Set<String> {
         var texts: Set<String> = [desk.text]
@@ -585,11 +612,14 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         let finished = Data((long + "The end.\n").utf8)
         let cutInALetter = Data(long.utf8).firstRange(of: Data("ū".utf8))!.lowerBound + 1
         for cut in [0, 4_096, cutInALetter] {
-            let desk = try watch(long)
-            let texts = try await textsShown(on: desk, until: { desk.text.hasSuffix("The end.\n") }) {
-                try write(finished.prefix(cut), to: desk)
-                try await Task.sleep(for: .milliseconds(180))
-                try write(finished, to: desk)
+            var texts: Set<String> = []
+            try await repeatUntilInTime {
+                let desk = try watch(long)
+                var isInTime = false
+                texts = try await textsShown(on: desk, until: { desk.text.hasSuffix("The end.\n") }) {
+                    isInTime = try await write([finished.prefix(cut), finished], to: desk, pause: .milliseconds(180))
+                }
+                return isInTime
             }
             XCTAssertEqual(texts, [long, long + "The end.\n"], "cut at \(cut)")
         }
@@ -615,19 +645,20 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
     }
 
     func testTheBannerWaitsForTheRestOfAFile() async throws {
-        let desk = try watch(long)
-        desk.type("mine ")
+        let finished = Data((long + "The end.\n").utf8)
         var shown: Set<String> = []
-        desk.editor.onSyncStateChange = { _ in shown.formUnion([desk.editor.conflictBannerState.details?.diskText].compactMap { $0 }) }
-        try write(Data(), to: desk)
-        try await Task.sleep(for: .milliseconds(150))
-        try write(Data(long.utf8).prefix(5_000), to: desk)
-        try await Task.sleep(for: .milliseconds(150))
-        try write(Data((long + "The end.\n").utf8), to: desk)
-        try await waitUntil { desk.editor.conflictBannerState.isVisible }
-        try await giveWrongFollowUpsTime()
+        try await repeatUntilInTime {
+            let desk = try watch(long)
+            desk.type("mine ")
+            shown = []
+            desk.editor.onSyncStateChange = { _ in shown.formUnion([desk.editor.conflictBannerState.details?.diskText].compactMap { $0 }) }
+            let isInTime = try await write([Data(), finished.prefix(5_000), finished], to: desk, pause: .milliseconds(150))
+            try await waitUntil { desk.editor.conflictBannerState.isVisible }
+            try await giveWrongFollowUpsTime()
+            XCTAssertEqual(desk.text, "mine " + long)
+            return isInTime
+        }
         XCTAssertEqual(shown, [long + "The end.\n"])
-        XCTAssertEqual(desk.text, "mine " + long)
     }
 
     func testOnlyTheUnfinishedFileWaits() async throws {
@@ -667,9 +698,15 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         let editors = try [desk.editor, { _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md")); return desk.editor }()]
         desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         try write(Data(), to: desk)
-        for _ in 0..<18 {
+        let emptied = ContinuousClock.now
+        while true {
+            let lengths = editors.map(\.textView.galleyTextStorage.length)
+            // Measured after the look, because a busy Mac sleeps longer. A file that stays empty for 200 ms shows.
+            guard emptied.duration(to: .now) < .milliseconds(180) else {
+                break
+            }
+            XCTAssertEqual(lengths, [long.utf16.count, long.utf16.count])
             try await Task.sleep(for: .milliseconds(10))
-            XCTAssertEqual(editors.map(\.textView.galleyTextStorage.length), [long.utf16.count, long.utf16.count])
         }
         try write(Data("done\n".utf8), to: desk)
         try await waitUntil { editors.allSatisfy { $0.textView.galleyTextStorage.string == "done\n" } }
@@ -683,7 +720,7 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         let sheet = try XCTUnwrap(desk.editor.activeDiffSheet)
         let filled = (views(BannerActionButton.self, in: desk.controller.window) + [sheet.closeButton, sheet.keepButton, sheet.reloadButton])
             .compactMap { $0 as? BannerActionButton }
-            .filter { $0.style == .primaryAmber }
+            .filter { $0.style == .primaryAmber && !$0.isHiddenOrHasHiddenAncestor }
         XCTAssertEqual(filled.map(\.title), ["View Diff"])
     }
 }
