@@ -68,6 +68,38 @@ final class ReloadUndoAndPlaceTests: FileLifecycleTestCase {
         return (reader, reader.text)
     }
 
+    // MARK: - A suggestion on the page
+
+    /// A suggestion is no unsaved text, so another version of the file comes on the page without a question.
+    func testAReloadUnderASuggestionKeepsItOutOfTheText() throws {
+        for newVersion in ["The we\n\nappended by a tool\n", "x\n", "# New title\n\nThe weather is fine today\n"] {
+            let (reader, _) = try open(0)
+            let old = reader.text
+            reader.editor.setSelection(NSRange(location: 0, length: 0))
+            reader.textView.predict("ather")
+            reader.finishEvent()
+            XCTAssertNotEqual(reader.text, old)
+            reader.showOnDisk(newVersion)
+            XCTAssertEqual(reader.text, newVersion)
+            XCTAssertFalse(reader.textView.hasMarkedText())
+            let caret = reader.textView.selectedRange().location
+            reader.textView.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+            reader.finishEvent()
+            let typed = (newVersion as NSString).replacingCharacters(in: NSRange(location: caret, length: 0), with: "a")
+            XCTAssertEqual(reader.text, typed)
+            var steps: [String] = []
+            while reader.textView.undoManager!.canUndo {
+                reader.undo()
+                steps.append(reader.text)
+            }
+            XCTAssertEqual(steps, [newVersion, old])
+            while reader.textView.undoManager!.canRedo {
+                reader.redo()
+            }
+            XCTAssertEqual(reader.text, typed)
+        }
+    }
+
     // MARK: - The reader's place
 
     func testLinesAddedAboveLeaveTheTextAlone() throws {

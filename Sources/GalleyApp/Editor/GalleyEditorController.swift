@@ -300,7 +300,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             self?.handleBannerAction(action)
         }
         scroll.fileDeletedBannerView.onSaveAgain = { [weak self] in
-            _ = self?.textView.commitMarkedText()
+            self?.finishComposition()
             self?.saveDocumentAction(nil)
         }
         scroll.fileDeletedBannerView.onClose = { [weak self] in
@@ -405,6 +405,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleUndoGroupOpened()
             }
         }
+        let willUndoTokens = [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange].map { name in
+            center.addObserver(forName: name, object: editorUndoManager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // The steps were made without it, so their places in the text only fit once it is gone.
+                    self?.textView.removePrediction()
+                }
+            }
+        }
         let undoToken = center.addObserver(
             forName: .NSUndoManagerDidUndoChange,
             object: editorUndoManager,
@@ -423,7 +431,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleRedoPerformed()
             }
         }
-        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken] + scrollTokens
+        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken] + willUndoTokens + scrollTokens
     }
 
     deinit {
@@ -602,8 +610,27 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         try await saveDocument(requestSave(), as: newURL, replacing: replaceable, keepingText: nil)
     }
 
+    /// The text without a prediction from macOS that is on the page. This is the text to save, to recover and to compare
+    /// with a file.
+    var textToKeep: UTF8GapBuffer {
+        var buffer = documentState.engine.buffer
+        if let prediction = textView.predictionRange.flatMap(UTF16Range.init(nsRange:)),
+           let bytes = documentState.engine.bridge.utf8Range(for: prediction, in: buffer)
+        {
+            _ = buffer.replaceBytes(in: bytes, with: [])
+        }
+        return buffer
+    }
+
+    /// For a click that needs the whole text.
+    private func finishComposition() {
+        textView.removePrediction()
+        _ = textView.commitMarkedText()
+    }
+
     /// Call this at the moment the user asks. The save itself may have to wait for another one.
     func requestSave() -> SaveRequest {
+        textView.removePrediction()
         textView.breakUndoCoalescing()
         saveCount += 1
         return SaveRequest(
@@ -706,7 +733,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         // for this: an optimized build turns `text as NSString` back into the text storage it came from, which
         // equals itself, and comparing it as a `String` is slow.
         let holdsWhatWasSaved = editRevision == request.editRevision
-            || documentState.engine.buffer == request.buffer
+            || textToKeep == request.buffer
         if holdsWhatWasSaved {
             textView.breakUndoCoalescing()
             let cleanState: BufferSyncState = .clean(
@@ -847,7 +874,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func wouldSave(_ sha256: Data) -> Bool {
-        let text = documentState.engine.buffer.fullString()
+        let text = textToKeep.fullString()
         let bytes = try? FileCodec.encode(text, metadata: documentState.metadata)
         return bytes.map(FileIdentity.sha256(of:)) == sha256
     }
@@ -1081,6 +1108,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func reload(_ snapshot: DocumentSnapshot, isSilent: Bool) {
+        textView.removePrediction()
         let current = currentVersion
         // A file that was empty or cut off for a while is no version to come back to, for Undo or for the place.
         let unfinished = silentReload.flatMap { last in
@@ -1213,7 +1241,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             throw ReloadDuringSaveAs(fileName: fileURL.lastPathComponent, newFile: nextFile.url)
         }
         // Undo has to bring this text back too.
-        _ = textView.commitMarkedText()
+        finishComposition()
         reloadRequest &+= 1
         let capturedRequest = reloadRequest
         let capturedEditRevision = editRevision
@@ -1275,7 +1303,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
         let fileName = details.fileURL.lastPathComponent
-        let memoryText = textView.galleyTextStorage.string
+        let memoryText = textToKeep.fullString()
 
         if let existing = activeDiffSheet {
             existing.update(fileName: fileName, diskText: details.diskText, memoryText: memoryText)
@@ -1329,6 +1357,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         pendingPostEditDirtyRanges.removeAll()
 
         syncPhase = .replacingDocument
+        textView.forgetPrediction()
         documentState.replaceDocument(text: text, metadata: metadata, stabilize: stabilize)
         // Before AppKit lays out the line of the caret, or the line would hide its marks.
         _ = documentState.updateSelection(UTF16Range(nsRange: selection))
@@ -1506,7 +1535,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             diffSheet.update(
                 fileName: fileURL.lastPathComponent,
                 diskText: diskText,
-                memoryText: textView.galleyTextStorage.string
+                memoryText: textToKeep.fullString()
             )
         }
 
@@ -1611,7 +1640,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// `snapshot` is what the disk has. That can be the recovered text itself, when its save got through after all.
     func compareRecoveredText(with snapshot: DocumentSnapshot) {
         let mine = documentState.metadata
-        let isSame = documentState.engine.buffer == UTF8GapBuffer(snapshot.text)
+        let isSame = textToKeep == UTF8GapBuffer(snapshot.text)
             && mine.encoding == snapshot.metadata.encoding
             && mine.hasUTF8BOM == snapshot.metadata.hasUTF8BOM
             && mine.lineEndingProfile == snapshot.metadata.lineEndingProfile
@@ -1641,7 +1670,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         case .discard where currentFileURL != nil:
             handleBannerAction(.reloadFromDisk)
         case .discard:
-            _ = textView.commitMarkedText()
+            finishComposition()
             perform(
                 UndoableEdit(
                     range: NSRange(location: 0, length: textView.galleyTextStorage.length),
@@ -2626,6 +2655,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard editedMask.contains(.editedCharacters) else {
             return
         }
+        let isPrediction = textView.isChangeOfPrediction(in: editedRange, changeInLength: delta)
         textView.endTypingStep()
         guard syncPhase != .replacingDocument,
               syncPhase != .refreshingAttributes
@@ -2640,6 +2670,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         if let fileURL = currentFileURL,
            case .clean = bufferSyncState,
+           !isPrediction,
            !editorUndoManager.isUndoing,
            !editorUndoManager.isRedoing
         {

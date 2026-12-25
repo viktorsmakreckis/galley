@@ -109,6 +109,27 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         XCTAssertEqual(copy.baseSHA256, FileIdentity.sha256(of: Data("# A\n".utf8)))
     }
 
+    func testASuggestionIsNoTextToRecoverOrToAskAbout() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(["notes/a.md": "", "notes/b.md": "b\n"], in: folder, warmCapacity: 1)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.typeKeys("The we")
+        desk.editor.textView.predict("ather")
+        try await waitUntil("not written") { self.texts(in: folder) == ["The we"] }
+        XCTAssertEqual(desk.text, "The weather", "a copy in the background leaves the suggestion alone")
+        let session = try XCTUnwrap(desk.controller.workspaces.first { $0.activeFileURL == desk.url("notes/a.md") })
+        XCTAssertEqual(session.text, "The we")
+
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        XCTAssertNil(session.warmStack)
+        XCTAssertEqual(session.text, "The we")
+        _ = try desk.controller.selectWorkspace(id: session.id)
+        XCTAssertEqual(desk.text, "The we")
+        desk.typeKeys("ek")
+        XCTAssertEqual(desk.text, "The week")
+        try await waitUntil("not written") { self.texts(in: folder) == ["The week"] }
+    }
+
     func testTheDelays() throws {
         let desk = try makeDesk(recovery: RecoveryStore(folderURL: makeFolder()))
         XCTAssertEqual(keeper(of: desk).delays.pause, .seconds(2))
