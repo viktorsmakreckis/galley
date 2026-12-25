@@ -458,12 +458,12 @@ public final class FindController: FindBarViewDelegate {
         }
         let selection = textView.selectedRange()
         let end = offset(NSMaxRange(selection), afterReplacing: matches)
-        let isReplaced = matches.contains { $0.range.nsRange == selection }
-        let start = isReplaced ? end : offset(selection.location, afterReplacing: matches)
+        let selectsMatch = matches.contains { $0.range.nsRange == selection }
+        let start = selectsMatch ? end : offset(selection.location, afterReplacing: matches)
         let newSelection = NSRange(location: start, length: max(0, end - start))
         // The reader may have scrolled away from the caret.
         let firstLine = editor.placeToKeep.map {
-            GalleyEditorController.ReadingPosition(character: offsetAfterReplacingAll($0.character), y: $0.y)
+            GalleyEditorController.ReadingPosition(character: offset($0.character, afterReplacing: matches), y: $0.y)
         }
         var isReplaced = false
         editor.keepingText(at: firstLine) {
