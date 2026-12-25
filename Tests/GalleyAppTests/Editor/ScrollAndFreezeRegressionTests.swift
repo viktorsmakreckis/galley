@@ -506,6 +506,29 @@ final class ScrollAndFreezeRegressionTests: XCTestCase {
         XCTAssertEqual(reader.lines.first?.number, 1)
     }
 
+    /// No line is on the page both before and after such a step, so nothing told where the text belonged.
+    func testAFastScrollShowsNothingAboveTheFirstLine() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-fast-\(UUID().uuidString).md")
+        try Self.unevenDocument(length: 300_000).write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let steps: [(EditorChromeMode, Int)] = [(.technicalIDE, 800), (.technicalIDE, 2_600), (.monospaceWriter, 3_400)]
+        for (mode, points) in steps {
+            let reader = try Reader(file, mode: mode)
+            defer { reader.close() }
+            for way in [points, -points] {
+                var before: [Reader.Line] = []
+                while reader.lines != before {
+                    before = reader.lines
+                    reader.turnWheel(by: way)
+                    if let first = reader.lines.first, first.number == 1 {
+                        XCTAssertLessThanOrEqual(first.top, 25, "\(mode), \(way)")
+                    }
+                }
+            }
+            XCTAssertEqual(reader.lines.first?.number, 1, "\(mode), \(points)")
+        }
+    }
+
     /// TextKit laid out the last lines 100,000 points below the page.
     func testTheEndOfALongDocumentIsNeverBlank() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("galley-words-\(UUID().uuidString).md")

@@ -249,9 +249,10 @@ final class JumpAndOutlineTests: XCTestCase {
     func testAFarJumpComesFromTheRightSideAndMarksOneRow() throws {
         let reader = try open(Self.harbours(20), animated: true)
         for (index, isBelow) in [(15, true), (3, false), (21, true)] {
-            var places: [CGFloat] = []
             var rows: [Int?] = []
             reader.click(index)
+            // Read before the first step, which comes late on a busy Mac.
+            var places = [reader.page.minY]
             while reader.editor.isJumping, places.count < 1_000 {
                 reader.finishEvent()
                 places.append(reader.page.minY)
@@ -260,9 +261,9 @@ final class JumpAndOutlineTests: XCTestCase {
             }
             reader.finishEvent()
             assertHeight(of: reader.symbols[index], in: reader)
-            XCTAssertGreaterThan(places.count, 5)
+            XCTAssertGreaterThan(places.count, 6)
             let distances = places.map { isBelow ? reader.page.minY - $0 : $0 - reader.page.minY }
-            XCTAssertEqual(try XCTUnwrap(distances.first), reader.pageHeight / 3, accuracy: 60)
+            XCTAssertEqual(distances[0], reader.pageHeight / 3, accuracy: 1)
             XCTAssertTrue(zip(distances, distances.dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(distances)")
             XCTAssertEqual(Set(rows), [index])
         }
@@ -292,6 +293,30 @@ final class JumpAndOutlineTests: XCTestCase {
         XCTAssertGreaterThan(stopped, before - 60)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
         XCTAssertEqual(try XCTUnwrap(reader.height(of: reader.symbols[15])), stopped, accuracy: 0.5)
+    }
+
+    func testUndoDuringAJumpShowsTheUndoneChange() throws {
+        for isTyped in [true, false] {
+            let reader = try open(Self.harbours(20), animated: true)
+            let start = NSRange(location: 3, length: 0)
+            reader.editor.setSelection(start)
+            if isTyped {
+                reader.type("abc")
+            } else {
+                let place = try XCTUnwrap(UTF16Range(nsRange: start))
+                reader.editor.applyMarkdownEdit(
+                    MarkdownEditPlan(replacementRange: place, replacementText: "abc", newSelection: place),
+                    actionName: "Test"
+                )
+                reader.finishEvent()
+            }
+            reader.click(15)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+            XCTAssertTrue(reader.editor.isJumping)
+            reader.undo()
+            reader.waitForJump()
+            XCTAssertEqual(reader.lines.first?.number, 1, isTyped ? "typed" : "a step of its own")
+        }
     }
 
     func testTheFindBarDoesNotStopAJump() throws {
@@ -326,11 +351,14 @@ final class JumpAndOutlineTests: XCTestCase {
                 (reader.lines.last?.top ?? .infinity) + reader.editor.scrollView.contentView.frame.minY
             }
             let before = lastLine()
-            for _ in 0..<2 {
-                reader.editor.find.open()
+            for withReplace in [false, true, false] {
+                reader.editor.find.open(showingReplace: withReplace)
                 reader.finishEvent()
-                XCTAssertEqual(reader.lines.last?.number, line.number)
-                XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), open")
+                // The Replace bar can cover a last section of one line.
+                if reader.editor.scrollView.contentView.frame.minY < before + line.bottom - line.top {
+                    XCTAssertEqual(reader.lines.last?.number, line.number)
+                    XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), open")
+                }
                 reader.editor.find.close()
                 reader.finishEvent()
                 XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), closed")
@@ -475,6 +503,71 @@ final class JumpAndOutlineTests: XCTestCase {
                 XCTAssertEqual(last.number, reader.lineCount, "\(mode), \(command)")
                 XCTAssertLessThanOrEqual(last.bottom, reader.pageHeight, "\(mode), \(command)")
             }
+        }
+    }
+
+    /// The room stays there after a visit to the last heading, and AppKit counted it as text.
+    func testCommandDownStopsAtTheEndOfTheTextWithRoomBelowIt() throws {
+        for file in try [Self.repositoryFile("CHANGELOG.md"), manyLines()] {
+            for command in [#selector(NSTextView.moveToEndOfDocument), #selector(NSTextView.moveToEndOfDocumentAndModifySelection)] {
+                let reader = try openAtTheEnd(.technicalIDE, file)
+                reader.textView.doCommand(by: command)
+                reader.finishEvent()
+                assertHeight(of: reader.symbols.last!, in: reader, "\(command), the end was on the page:")
+                reader.textView.moveToBeginningOfDocument(nil)
+                reader.finishEvent()
+                reader.textView.doCommand(by: command)
+                reader.finishEvent()
+                let space = try XCTUnwrap(reader.spaceBelowText, "\(command)")
+                XCTAssertEqual(space, 24, accuracy: 1, "\(file.lastPathComponent), \(command)")
+            }
+        }
+    }
+
+    func testALastHeadingThatTurnsIntoTextLeavesThePageAlone() throws {
+        for text in try [Self.harbours(20), Self.harbours(60), String(contentsOf: manyLines(), encoding: .utf8)] {
+            let reader = try openAtTheEnd(.technicalIDE, write(text, as: "\(UUID().uuidString).md"))
+            let heading = reader.symbols.last!
+            let place = "\(text.utf8.count) bytes"
+            reader.editor.setSelection(NSRange(location: heading.contentUTF16Range.lowerBound.rawValue, length: 0))
+            reader.textView.deleteBackward(nil)
+            reader.finishEvent()
+            reader.finishOutline()
+            XCTAssertNotEqual(reader.symbols.last?.title, heading.title, place)
+            // The line itself is up to 10 pt lower than a heading.
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, "\(place), no heading any more")
+            reader.type("x")
+            reader.finishOutline()
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, "\(place), after a letter")
+
+            // The room goes once the line is off the page.
+            let first = try XCTUnwrap(reader.height(of: heading))
+            reader.turnWheel(by: -100)
+            XCTAssertEqual(try XCTUnwrap(reader.height(of: heading), place), first + 100, accuracy: 1, place)
+            reader.turnWheel(by: 500)
+            XCTAssertEqual(reader.height(of: heading) ?? .infinity, 24, accuracy: 11, place)
+            reader.turnWheel(by: -2_000)
+            reader.turnWheel(by: 4_000)
+            reader.turnWheel(by: 4_000)
+            // The heading before has room of its own when its section is shorter than the page.
+            let end = [reader.height(of: reader.symbols.last!), reader.spaceBelowText].compactMap { $0 }
+            XCTAssertTrue(end.contains { abs($0 - 24) <= 1 }, "\(place), \(end)")
+        }
+    }
+
+    /// Without the last section there is no text where the page stands.
+    func testDeletingTheLastSectionShowsTheEndOfTheText() throws {
+        for (count, above) in [(20, 0), (60, 0), (20, 40), (60, 40)] {
+            let reader = try openAtTheEnd(.technicalIDE, write(Self.harbours(count), as: "\(count)-\(above).md"))
+            let start = reader.symbols.last!.utf16Range.lowerBound.rawValue - above
+            reader.editor.setSelection(NSRange(location: start, length: reader.textView.galleyTextStorage.length - start))
+            reader.textView.deleteBackward(nil)
+            reader.finishEvent()
+            reader.finishOutline()
+            let lines = reader.lines
+            XCTAssertLessThanOrEqual(try XCTUnwrap(lines.first).top, 0, "\(count), the page is empty at its top")
+            XCTAssertGreaterThan(lines.count, 10, "\(count)")
+            XCTAssertGreaterThan(reader.page.maxY, reader.textView.heightWithoutRoom - 1, "\(count), the end is on the page")
         }
     }
 

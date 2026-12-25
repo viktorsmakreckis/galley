@@ -656,7 +656,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     private var symbolsGeneration: UInt64 = 0
     private var appliedSidebarSymbolsGeneration: UInt64 = 0
     private var appliedPopoverSymbolsGeneration: UInt64 = 0
-    private var pendingMetadataWorkItem: DispatchWorkItem?
+    private(set) var pendingMetadataWorkItem: DispatchWorkItem?
     nonisolated(unsafe) private var editorNotificationTokens: [NSObjectProtocol] = []
     nonisolated(unsafe) private var outsideClickMonitor: Any?
 
@@ -2116,7 +2116,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
 
     private func bindActiveEditor(_ editor: GalleyEditorController) {
         editorController = editor
-        editor.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
+        editor.outlineDidChange(lastHeading: symbols.last?.utf16Range.lowerBound.rawValue)
 
         editor.onSyncStateChange = { [weak self, weak editor] _ in
             guard let self, editor === self.editorController else {
@@ -2293,11 +2293,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         if byteCount <= Self.synchronousMetadataByteThreshold {
             refreshMetadataImmediately()
         } else {
+            scheduleDebouncedMetadataRefresh()
             updateCursorAndActiveSymbol(forceOutlineReload: false)
             if layoutState.visibility.showsLineNumberGutter {
                 lineNumberGutterView.needsDisplay = true
             }
-            scheduleDebouncedMetadataRefresh()
         }
     }
 
@@ -2337,7 +2337,10 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         let bridge = editorController.documentState.engine.bridge
         let caret = editorController.textView.selectedRange().location
         let nextCursor = CursorCoordinates.compute(utf16Offset: caret, bridge: bridge)
-        editorController.lastHeading = symbols.last?.utf16Range.lowerBound.rawValue
+        if pendingMetadataWorkItem == nil {
+            // Or the outline is older than the text.
+            editorController.outlineDidChange(lastHeading: symbols.last?.utf16Range.lowerBound.rawValue)
+        }
         let nextActiveIndex = editorController.markedLine.map {
             OutlinePopoverModel.activeIndex(forLine: $0.rawValue, in: symbols)
         } ?? activeSymbolIndex
