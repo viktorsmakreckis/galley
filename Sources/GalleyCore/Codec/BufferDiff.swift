@@ -165,7 +165,7 @@ public struct LineMap: Sendable {
         if !isComplete {
             return placeOfSameText(near: line, column: column, in: change)
         }
-        if let edited = editedLine(for: line, in: change) {
+        if let edited = editedLine(for: line, among: change.new) {
             return (offset, new.offset(of: edited.column(column), in: edited.line))
         }
         if change.old.upperBound < old.lines.count {
@@ -190,11 +190,40 @@ public struct LineMap: Sendable {
         return min(max(0, next - 1), old.lines.count - 1)
     }
 
+    func forEachUnchangedLine(_ body: (_ old: Int, _ new: Int) -> Void) {
+        var next = (old: 0, new: 0)
+        for change in changes {
+            zip(next.old..<change.old.lowerBound, next.new..<change.new.lowerBound).forEach(body)
+            next = (change.old.upperBound, change.new.upperBound)
+        }
+        zip(next.old..<old.lines.count, next.new..<new.lines.count).forEach(body)
+    }
+
+    /// Which old line became which new one: an edited line by its text, the others by their order in between.
+    func replacedLines(in change: Change) -> [(Int, Int)] {
+        guard change.old.count * change.new.count <= Self.maxComparedPairs else {
+            return Array(zip(change.old, change.new))
+        }
+        var pairs: [(Int, Int)] = []
+        var next = (old: change.old.lowerBound, new: change.new.lowerBound)
+        for line in change.old {
+            guard let edited = editedLine(for: line, among: next.new..<change.new.upperBound)?.line else {
+                continue
+            }
+            pairs += zip(next.old..<line, next.new..<edited)
+            pairs.append((line, edited))
+            next = (line + 1, edited + 1)
+        }
+        return pairs + zip(next.old..<change.old.upperBound, next.new..<change.new.upperBound)
+    }
+
+    private static let maxComparedPairs = 4096
+
     /// The line that `line` became, if at least half of it is still the same.
-    private func editedLine(for line: Int, in change: Change) -> (line: Int, column: (Int) -> Int)? {
+    private func editedLine(for line: Int, among candidates: Range<Int>) -> (line: Int, column: (Int) -> Int)? {
         let oldLine = Array(old.lines[line].utf16)
         var best: (line: Int, prefix: Int, suffix: Int, newCount: Int)?
-        for candidate in change.new {
+        for candidate in candidates {
             let newLine = new.lines[candidate].utf16
             let newCount = newLine.count
             let shorter = min(oldLine.count, newCount)

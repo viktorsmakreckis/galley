@@ -21,6 +21,13 @@ public enum FileCodec: Sendable {
     private static let utf16BEBOM: [UInt8] = [0xFE, 0xFF]
 
     public static func decode(_ data: Data, posixPermissions: UInt16? = nil) -> DecodedDocument {
+        let decoded = decodeBytes(data, posixPermissions: posixPermissions)
+        var metadata = decoded.metadata
+        metadata.lineEndingBase = LineEndingBase(text: decoded.text, profile: metadata.lineEndingProfile)
+        return DecodedDocument(text: decoded.text, metadata: metadata)
+    }
+
+    private static func decodeBytes(_ data: Data, posixPermissions: UInt16?) -> DecodedDocument {
         data.withUnsafeBytes { rawBuffer in
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
 
@@ -106,6 +113,7 @@ public enum FileCodec: Sendable {
     }
 
     public static func encode(_ text: String, metadata: DocumentMetadata) throws -> Data {
+        let metadata = metadata.withLineEndings(for: text)
         switch metadata.encoding {
         case .utf8:
             return encodeUTF8(text, metadata: metadata)
@@ -252,6 +260,16 @@ public enum FileCodec: Sendable {
             hasCR: hasCR,
             hasTrailingNewline: hasTrailingNewline
         )
+    }
+
+    static func normalizingLineEndings(_ text: String) -> String {
+        var text = text
+        return text.withUTF8 { utf8 in
+            guard let base = utf8.baseAddress, memchr(base, 0x0D, utf8.count) != nil else {
+                return nil
+            }
+            return normalizeUTF8LineEndings(utf8)
+        } ?? text
     }
 
     private static func normalizeUTF8LineEndings(_ bytes: UnsafeBufferPointer<UInt8>) -> String {
