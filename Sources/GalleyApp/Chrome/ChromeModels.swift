@@ -108,8 +108,11 @@ public enum StartupTarget: Sendable, Equatable {
         initialFiles(in: snapshot).first { _ in true }
     }
 
-    /// The best one first. A file can come more than once.
-    static func initialFiles(in snapshot: WorktreeSnapshot) -> some Sequence<URL> {
+    /// The best one first. Finding a name takes time in a huge folder, so `goesOn` is asked before each.
+    static func initialFiles(
+        in snapshot: WorktreeSnapshot,
+        while goesOn: @escaping () -> Bool = { true }
+    ) -> some Sequence<URL> {
         let rootURL = URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
         let kinds: [(String) -> Bool] = [
             { !$0.contains("/") && $0.lowercased() == "readme.md" },
@@ -117,8 +120,12 @@ public enum StartupTarget: Sendable, Equatable {
             { WorktreeSidebarFilter.isDisplayableFile(name: ($0 as NSString).lastPathComponent) },
             { _ in true }
         ]
-        return kinds.lazy
-            .flatMap { isKind in snapshot.relativePaths.lazy.filter(isKind) }
+        return kinds.indices.lazy
+            .flatMap { kind in
+                snapshot.relativePaths.lazy
+                    .prefix { _ in goesOn() }
+                    .filter { path in kinds.firstIndex { $0(path) } == kind }
+            }
             .map { rootURL.appendingPathComponent($0) }
     }
 

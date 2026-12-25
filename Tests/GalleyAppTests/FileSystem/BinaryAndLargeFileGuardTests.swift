@@ -280,6 +280,18 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         XCTAssertEqual(questions, [])
     }
 
+    func testAFolderStartsWithTheOnlyFileThatCanBeShown() throws {
+        let desk = try makeDesk(["notes/z.txt": "text\n"])
+        for number in 0..<60 {
+            try program.write(to: desk.url("notes/\(number).md"))
+            try program.write(to: desk.url("notes/\(number).txt"))
+        }
+        try desk.controller.openWorkspace(at: desk.root)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        XCTAssertEqual(desk.openFiles, ["z.txt"])
+        XCTAssertEqual(desk.errors.count, 0)
+    }
+
     func testARelaunchShowsAPageAndAsksNothing() async throws {
         let desk = try makeDesk(["notes/a.log": "small\n", "b.log": "small\n"])
         answerQuestions(of: desk)
