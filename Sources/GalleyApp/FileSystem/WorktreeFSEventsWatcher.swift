@@ -215,6 +215,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
         let pathsToWatch = [rootPath.path] as CFArray
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents
+                // Nothing else tells when a folder above is renamed.
+                | kFSEventStreamCreateFlagWatchRoot
         )
 
         guard let streamRef = FSEventStreamCreate(
@@ -366,6 +368,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
                     generation: generation
                 )
             }
+        } catch WorktreeError.rootNotFound {
+            // The documents in it are reported missing below.
         } catch {
             emit(.watcherError("Worktree update failed: \(error)"), generation: generation)
         }
@@ -376,6 +380,30 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 return
             }
             reportChange(of: buffer, generation: generation)
+        }
+        reportMissingLinks(in: batch, generation: generation)
+    }
+
+    /// A buffer is known by its real file. Nothing happens there when a link to it is moved or deleted.
+    private func reportMissingLinks(in batch: CoalescedFSEventBatch, generation: UInt64) {
+        let links = documentIO.trackedBuffers().compactMap { buffer -> (path: String, url: URL)? in
+            let folder = CanonicalFilePath(url: buffer.url.deletingLastPathComponent())
+            let path = folder.path + "/" + buffer.url.lastPathComponent
+            let isLink = path != buffer.canonicalPath.path && folder.isEqualOrDescendant(of: rootPath)
+            return isLink ? (path, buffer.url) : nil
+        }
+        guard !links.isEmpty else {
+            return
+        }
+        let changedPaths = normalizeWorkspacePaths(batch.paths)
+        let directorySubtreePaths = normalizeWorkspacePaths(batch.directorySubtreePaths)
+        for link in links {
+            let isAffected = batch.requiresFullRescan || isBufferPathAffected(
+                link.path, changedPaths: changedPaths, directorySubtreePaths: directorySubtreePaths
+            )
+            if isAffected, access(link.url.path, F_OK) != 0 {
+                emit(.documentMissing(url: link.url), generation: generation)
+            }
         }
     }
 
@@ -390,6 +418,9 @@ public final class WorktreeFSEventsWatcher: Sendable {
                 break
             case .settled(let url, let outcome, let state):
                 emit(.documentReloaded(url: url, outcome: outcome, state: state), generation: generation)
+                if documentIO.isRespelled(buffer.canonicalPath) {
+                    emit(.documentMissing(url: url), generation: generation)
+                }
             case .unfinished(let sha256):
                 // Other files and other changes don't wait for this one.
                 workerQueue.asyncAfter(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting) { [weak self] in

@@ -60,8 +60,14 @@ public struct CanonicalFilePath: Sendable, Equatable, Hashable, CustomStringConv
             return path
         }
         let folder = path[...slash]
-        let ignoresCase = Darwin.pathconf(String(folder), _PC_CASE_SENSITIVE) == 0
-        return ignoresCase ? folder + path[slash...].lowercased() : path
+        var existing = String(folder)
+        var isCaseSensitive = Darwin.pathconf(existing, _PC_CASE_SENSITIVE)
+        // A path stays the same one while its folder is missing.
+        while isCaseSensitive < 0, errno == ENOENT, existing.count > 1 {
+            existing = (existing as NSString).deletingLastPathComponent
+            isCaseSensitive = Darwin.pathconf(existing, _PC_CASE_SENSITIVE)
+        }
+        return isCaseSensitive == 0 ? folder + path[slash...].lowercased() : path
     }
 
     private static func normalize(path rawPath: String) -> String {

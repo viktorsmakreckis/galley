@@ -760,4 +760,44 @@ final class FileSystemTests: XCTestCase {
         XCTAssertEqual(watcher.currentSnapshot, try WorktreeWalker.walk(rootURL: dir))
         XCTAssertEqual(io.mainThreadIOBlockCount, 0)
     }
+
+    func testAPathStaysTheSameWhileItsFolderIsMissing() throws {
+        let dir = try makeTempDir("galley-missing-folder")
+        let folder = dir.appendingPathComponent("Folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fileURL = folder.appendingPathComponent("Note.md")
+        try Data("x".utf8).write(to: fileURL)
+        let before = CanonicalFilePath(url: fileURL)
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertEqual(CanonicalFilePath(url: fileURL), before)
+    }
+
+    func testARenameOfAFolderAboveTheWatchedOneIsReported() async throws {
+        let dir = try makeTempDir("galley-parent-rename")
+        let root = dir.appendingPathComponent("up/notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fileURL = root.appendingPathComponent("a.md")
+        try Data("# A\n".utf8).write(to: fileURL)
+        let io = CoordinatedDocumentIO()
+        _ = try await io.load(url: fileURL)
+        let recorder = WatcherEventRecorder()
+        let watcher = try WorktreeFSEventsWatcher(rootURL: root, documentIO: io, latency: 0.05) { recorder.append($0) }
+        try watcher.start()
+        defer { watcher.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let up = dir.appendingPathComponent("up")
+        let away = dir.appendingPathComponent("away")
+        try FileManager.default.moveItem(at: up, to: away)
+        XCTAssertTrue(recorder.waitUntil(timeout: 5) { $0.contains(.documentMissing(url: fileURL)) })
+        try FileManager.default.moveItem(at: away, to: up)
+        let isBack = recorder.waitUntil(timeout: 5) { events in
+            events.contains { event in
+                if case .documentReloaded = event { return true }
+                return false
+            }
+        }
+        XCTAssertTrue(isBack)
+        XCTAssertEqual(recorder.events().count, 2, "\(recorder.events())")
+    }
 }
