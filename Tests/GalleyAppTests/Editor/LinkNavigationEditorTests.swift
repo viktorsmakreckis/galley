@@ -55,9 +55,11 @@ final class LinkNavigationEditorTests: XCTestCase {
             try controller.openFile(at: root.appendingPathComponent(path))
         }
 
-        func follow(_ source: String) {
+        func follow(_ source: String, line: UInt = #line) {
             let range = (text as NSString).range(of: source)
-            precondition(range.location != NSNotFound, "'\(source)' is not in the text")
+            guard range.location != NSNotFound else {
+                return XCTFail("'\(source)' is not in the text", line: line)
+            }
             editor.setSelection(NSRange(location: range.location + 1, length: 0))
             editor.textView.followLink(nil)
         }
@@ -338,7 +340,7 @@ final class LinkNavigationEditorTests: XCTestCase {
             }
             answered.fulfill()
         }
-        wait(for: [answered], timeout: 5)
+        wait(for: [answered], timeout: 1)
     }
 
     func testTheDefaultOpenerHandsAURLToTheAppThatTakesIt() throws {
