@@ -719,6 +719,10 @@ final class FindEditorTests: XCTestCase {
         editor.find.open()
         editor.waitForSearch()
         XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a closed bar keeps nothing in memory")
+        editor.find.documentWillUnload()
+        editor.find.documentWasReplaced()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.find.classifier?.parsedCount, 50, "a text that goes away keeps nothing either")
     }
 
     func testReplaceAllAsksBeforeItChangesHiddenMatches() {

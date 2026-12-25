@@ -178,6 +178,7 @@ public final class FindController: FindBarViewDelegate {
     /// `documentWasReplaced` says that it is back.
     func documentWillUnload() {
         invalidateResults()
+        earlierClassifier = nil
     }
 
     func documentWasReplaced() {

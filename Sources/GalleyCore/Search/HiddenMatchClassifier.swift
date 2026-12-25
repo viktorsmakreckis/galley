@@ -135,16 +135,13 @@ public struct HiddenMatchClassifier: Sendable {
         return candidates
     }
 
+    /// `nil` when the text takes too long to parse. The page then shows it as plain text, with nothing hidden.
     private static func addresses(
         in descriptor: InlineNodeDescriptor, of buffer: UTF8GapBuffer, _ parser: ManagedTSParser
     ) -> Addresses? {
-        guard let text = buffer.bytes(in: descriptor.byteRange) else {
-            return nil
-        }
         let tree = parser.parseSlice(buffer: buffer, range: descriptor.byteRange, includedRanges: descriptor.includedRanges)
-        guard let tree else {
-            // It takes too long to parse. The page shows it as plain text, so nothing in it is hidden.
-            return Addresses(text: text, ranges: [])
+        guard let tree, let text = buffer.bytes(in: descriptor.byteRange) else {
+            return nil
         }
         return withExtendedLifetime(tree) {
             Addresses(text: text, ranges: hiddenRanges(in: tree.rootNode()))
