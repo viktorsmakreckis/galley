@@ -181,7 +181,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 **What happens today.** Unsaved text exists once, in memory. After a crash, a freeze or a power cut, everything typed since the last `Cmd+S` is gone. A new note that was never saved is gone completely.
 
 - **A private copy.** `RecoveryStore` in `GalleyCore` keeps one file per document with unsaved text in `~/Library/Application Support/Galley/Recovery/`, readable only by the user. It holds the text, the path, the SHA-256 of the version it is based on, the encoding and the line endings.
-- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. A copy that is there already is also brought up to date when a save begins, so that it is never older than the file. Off the main thread, through a temporary file and a rename.
+- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. A copy that is there already is also brought up to date when a save begins, so that it is not left older than the file. The save does not wait for it. Off the main thread, through a temporary file and a rename.
 - **When it is removed.** After a save, after **Don't Save**, after **Reload from Disk**, and when Undo returns to the saved text. Undo of a reload writes it again. A normal quit leaves the folder empty, except after **Quit Anyway** (below).
 - **At the next start** the text opens as unsaved, with a bar that says "Galley closed unexpectedly. This text was not saved." and the buttons **Keep** and **Discard**. If the file changed since, the normal conflict bar shows.
 	- It opens in its own Workspace, on its own file. A Workspace that is no longer in the list is added again. A new note opens as a new note.
@@ -233,7 +233,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 - **None of this may stop a save.** Some network shares and USB disks know no access rules, creation dates or `F_FULLFSYNC`. An error from one of these never fails the save, because the text is already written.
 - **Ctrl+Return** inserts a normal line break. Today it writes the invisible character U+2028 into the file.
 
-**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. If Galley ends in the middle of a save, the first save in that folder a day or more later removes the temporary file, when the folder is open as a Workspace. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
+**Must not change.** A file that is only opened and saved stays byte-identical. A failed normal save leaves the old file whole and no temporary file behind. If Galley ends in the middle of a save, a later start removes the temporary file with its first save in that folder, once the file is a day old and when the folder is open as a Workspace. When a write in place fails, the new text is in the Recovery folder, and Galley says so.
 
 **Done when.** Tests cover each item above. A test can't cut the power, so it checks that the sync is called after the rename and before the save is reported as done. One word changed in a file with mixed endings and in a linked file gives a diff of one line. On a disk image without access rules, every save works.
 
