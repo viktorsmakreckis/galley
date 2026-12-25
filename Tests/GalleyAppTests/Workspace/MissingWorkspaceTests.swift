@@ -169,6 +169,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
 
     func testAMissingOpenFileComesBackWithTryAgain() async throws {
         let desk = try makeRestoredDesk { try self.hide("notes/a.md", on: $0) }
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         try putBack("notes/a.md", on: desk)
         page(desk).tryAgainButton.performClick(nil)
         try await waitUntil { self.page(desk).isHidden }
