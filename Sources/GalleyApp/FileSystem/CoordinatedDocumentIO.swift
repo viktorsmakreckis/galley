@@ -260,30 +260,17 @@ public final class CoordinatedDocumentIO: Sendable {
         registerBuffer(url: newURL, state: bufferState, contents: isSameVersion ? record?.contents : nil)
     }
 
-    /// A link that was changed leads to another file. From now on, the buffer is known by that one.
-    func followLink(
-        of buffer: (canonicalPath: CanonicalFilePath, url: URL)
-    ) -> (canonicalPath: CanonicalFilePath, url: URL) {
-        let newPath = CanonicalFilePath(url: buffer.url)
-        if newPath != buffer.canonicalPath {
-            stateLock.withLock { state in
-                let record = state.buffers.removeValue(forKey: buffer.canonicalPath)
-                state.buffers[newPath] = state.buffers[newPath] ?? record
-            }
-        }
-        return (newPath, buffer.url)
-    }
-
     /// Looks for the file of a tracked buffer, after the work on it that was asked for earlier.
     func whereabouts(of url: URL) async -> FileWhereabouts {
         let path = trackedPath(of: url)
         return await withCheckedContinuation { continuation in
             ioQueue(for: path).async {
-                let trace = self.stateLock.withLock { $0.buffers[path]?.trace }
+                let record = self.stateLock.withLock { $0.buffers[path] }
+                let trace = record?.trace
                 if FileManager.default.fileExists(atPath: url.path) {
                     continuation.resume(returning: trace?.respelled(url).map(FileWhereabouts.moved) ?? .inPlace)
                 } else {
-                    let newURL = trace?.find().flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
+                    let newURL = trace?.find(from: url, knownAs: record?.state.knownDiskSHA256 ?? Data()).flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
                     continuation.resume(returning: newURL.map(FileWhereabouts.moved) ?? .gone)
                 }
             }
@@ -297,7 +284,7 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     /// A buffer that was opened through a link is known by the path of the real file, also when the link is gone.
-    private func trackedPath(of url: URL) -> CanonicalFilePath {
+    func trackedPath(of url: URL) -> CanonicalFilePath {
         let path = CanonicalFilePath(url: url)
         let buffers = trackedBuffers()
         guard !buffers.contains(where: { $0.canonicalPath == path }) else {
@@ -320,7 +307,10 @@ public final class CoordinatedDocumentIO: Sendable {
     }
 
     public func unregisterBuffer(url: URL) {
-        let canonicalPath = CanonicalFilePath(url: url)
+        unregisterBuffer(at: CanonicalFilePath(url: url))
+    }
+
+    func unregisterBuffer(at canonicalPath: CanonicalFilePath) {
         stateLock.withLock { state in
             _ = state.buffers.removeValue(forKey: canonicalPath)
         }
@@ -757,10 +747,12 @@ public final class CoordinatedDocumentIO: Sendable {
             if bytesRead > 0 {
                 bytes.append(contentsOf: chunk[0..<bytesRead])
                 // Another app can still be writing, so the answer from above may be out of date by now.
+                var now = stat()
+                let size = Darwin.fstat(fd, &now) == 0 ? Int(now.st_size) : 0
                 try TextFileCheck.check(
                     head: bytes.prefix(TextFileCheck.headLength),
                     path: readPath,
-                    byteCount: Int64(bytes.count),
+                    byteCount: Int64(max(size, bytes.count)),
                     allowsLargeFile: allowsLargeFile
                 )
             } else if bytesRead == 0 {

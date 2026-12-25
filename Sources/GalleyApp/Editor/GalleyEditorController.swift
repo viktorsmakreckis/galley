@@ -29,6 +29,15 @@ struct ReloadDuringSaveAs: LocalizedError, Equatable {
     }
 }
 
+/// What the user asked to save, as it was at that moment.
+struct SaveRequest {
+    /// Goes up with each request.
+    let number: Int
+    let text: String
+    let buffer: UTF8GapBuffer
+    let editRevision: UInt64
+}
+
 extension BufferSyncState {
     var knownDiskSHA256: Data {
         switch self {
@@ -211,12 +220,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     private var isUpdatingSelectionProgrammatically = false
     private var isKeepingTextInPlace = false
+    /// The page can stand anywhere for a moment.
+    private var isLookingForTarget = false
     /// The place that was last given back, and where its line came to stand, which can be lower near the end.
     /// Gone for good once the reader scrolls or edits.
     private var restored: (position: ReadingPosition, y: CGFloat)?
 
     /// Where the last heading starts. The room below the text depends on it.
-    var lastHeading: Int? {
+    private(set) var lastHeading: Int? {
         didSet {
             guard lastHeading != oldValue else {
                 return
@@ -225,6 +236,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             textView.needsLayout = true
         }
     }
+    /// An edit can turn the last heading into text. Its line then keeps the room until it is off the page, or the page
+    /// would move.
+    private var formerHeading: Int?
     /// Called after the page has moved.
     var onDidScroll: (() -> Void)?
     private enum Movable {
@@ -291,7 +305,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             self?.handleBannerAction(action)
         }
         scroll.fileDeletedBannerView.onSaveAgain = { [weak self] in
-            _ = self?.textView.commitMarkedText()
+            self?.finishComposition()
             self?.saveDocumentAction(nil)
         }
         scroll.fileDeletedBannerView.onClose = { [weak self] in
@@ -342,22 +356,23 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         editorView.keepTextInPlace = keepTextInPlace
         scroll.keepTextInPlace = keepTextInPlace
-        editorView.roomForLastHeading = { [weak self] heightOfText in
-            guard let self, isNearEnd(ofHeight: heightOfText) else {
-                return nil
-            }
-            return roomForLastHeading(below: heightOfText)
+        editorView.roomForText = { [weak self] heightOfText in
+            self?.room(below: heightOfText)
         }
         editorView.onDidLayOut = { [weak self] in
             self?.handleDidLayOut()
         }
         editorView.onScrollToEnd = { [weak self] in
-            self?.scrollToEnd()
+            if let self {
+                scrollToEnd(withRoom: isAtEndOfText)
+            }
         }
-        editorView.onMoveToEnd = { [weak self] in
-            // AppKit went by a guess of the height, and can be some lines short.
-            if let self, scrollView.contentView.bounds.maxY < heightOfText - 1 {
-                scrollToEnd()
+        editorView.moveToEnd = { [weak self] move in
+            let wasAtEnd = self?.isAtEndOfText == true
+            move()
+            // AppKit goes by a guess of the height, and takes the room below the text for text.
+            if let self, !wasAtEnd || !isAtEndOfText {
+                scrollToEnd(withRoom: false)
             }
         }
         editorView.onScrollByKey = { [weak self] in
@@ -396,6 +411,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleUndoGroupOpened()
             }
         }
+        let willUndoTokens = [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange].map { name in
+            center.addObserver(forName: name, object: editorUndoManager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // The steps were made without it, so their places in the text only fit once it is gone.
+                    self?.textView.removePrediction()
+                }
+            }
+        }
         let undoToken = center.addObserver(
             forName: .NSUndoManagerDidUndoChange,
             object: editorUndoManager,
@@ -414,7 +437,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 self?.handleRedoPerformed()
             }
         }
-        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken] + scrollTokens
+        notificationTokens = [boundsToken, openGroupToken, undoToken, redoToken] + willUndoTokens + scrollTokens
     }
 
     deinit {
@@ -590,18 +613,43 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         as newURL: URL? = nil,
         replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
-        try await saveDocument(as: newURL, number: nextSaveNumber(), replacing: replaceable, keepingText: nil)
+        try await saveDocument(requestSave(), as: newURL, replacing: replaceable, keepingText: nil)
     }
 
-    /// The order in which the user asked for saves. A save that waits for another one takes its number first.
-    func nextSaveNumber() -> Int {
+    /// The text without a prediction from macOS that is on the page. This is the text to save, to recover and to compare
+    /// with a file.
+    var textToKeep: UTF8GapBuffer {
+        var buffer = documentState.engine.buffer
+        if let prediction = textView.predictionRange.flatMap(UTF16Range.init(nsRange:)),
+           let bytes = documentState.engine.bridge.utf8Range(for: prediction, in: buffer)
+        {
+            _ = buffer.replaceBytes(in: bytes, with: [])
+        }
+        return buffer
+    }
+
+    /// For a click that needs the whole text.
+    private func finishComposition() {
+        textView.removePrediction()
+        _ = textView.commitMarkedText()
+    }
+
+    /// Call this at the moment the user asks. The save itself may have to wait for another one.
+    func requestSave() -> SaveRequest {
+        textView.removePrediction()
+        textView.breakUndoCoalescing()
         saveCount += 1
-        return saveCount
+        return SaveRequest(
+            number: saveCount,
+            text: textView.galleyTextStorage.string,
+            buffer: documentState.engine.buffer,
+            editRevision: editRevision
+        )
     }
 
     func saveDocument(
+        _ request: SaveRequest,
         as newURL: URL?,
-        number: Int,
         replacing replaceable: ReplaceableFile?,
         convertingTo encoding: TextEncoding? = nil,
         keepingText keepText: CoordinatedDocumentIO.KeepText?
@@ -612,17 +660,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let isOwnFile = isCurrentFile(fileURL)
         if newURL != nil, isOwnFile {
             // The user chose to stay, so an earlier Save As that is still running takes the document nowhere.
-            lastSaveAs = number
+            lastSaveAs = request.number
         }
         try checkThatVersionIsChosen(for: fileURL)
-        textView.breakUndoCoalescing()
 
-        let textToSave = textView.galleyTextStorage.string
-        let bufferToSave = documentState.engine.buffer
         let metadataBefore = documentState.metadata
         // The document only gets another encoding together with its file. After a failed save it is what it was.
         let metadataToSave = metadataBefore.converted(to: encoding)
-        let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
         filesBeingSaved.append(fileURL)
@@ -641,7 +685,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         let savedMetadata: DocumentMetadata
         do {
             (result, savedMetadata) = try await documentIO.saveDocument(
-                text: textToSave,
+                text: request.text,
                 metadata: metadataToSave,
                 to: fileURL,
                 replacing: replaceable ?? replaceableFile(at: fileURL),
@@ -670,12 +714,12 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let isLatest = newURL == nil
             ? isStillOpen()
-            : documentLoadGeneration == capturedLoadGeneration && number >= lastSaveAs
+            : documentLoadGeneration == capturedLoadGeneration && request.number >= lastSaveAs
         guard isLatest else {
             return result
         }
         if newURL != nil {
-            lastSaveAs = number
+            lastSaveAs = request.number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
         if documentState.metadata == metadataBefore {
@@ -691,11 +735,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         dismissConflictDiffSheet()
         hideBanners()
 
-        // Typing and undoing it during the save changes nothing in the end. `textToSave` is no good for
-        // this: an optimized build turns `textToSave as NSString` back into the text storage it came
-        // from, which equals itself, and comparing it as a `String` is slow.
-        let holdsWhatWasSaved = editRevision == capturedEditRevision
-            || documentState.engine.buffer == bufferToSave
+        // Typing and undoing it during the save changes nothing in the end. The text of the request is no good
+        // for this: an optimized build turns `text as NSString` back into the text storage it came from, which
+        // equals itself, and comparing it as a `String` is slow.
+        let holdsWhatWasSaved = editRevision == request.editRevision
+            || textToKeep == request.buffer
         if holdsWhatWasSaved {
             textView.breakUndoCoalescing()
             let cleanState: BufferSyncState = .clean(
@@ -836,7 +880,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func wouldSave(_ sha256: Data) -> Bool {
-        let text = documentState.engine.buffer.fullString()
+        let text = textToKeep.fullString()
         let bytes = try? FileCodec.encode(text, metadata: documentState.metadata)
         return bytes.map(FileIdentity.sha256(of:)) == sha256
     }
@@ -961,7 +1005,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         switch event {
         case .worktreeUpdated, .treeUnreadable:
             return
-        case .documentMissing:
+        case .documentMissing, .linkChanged:
             // `WorkspaceCoordinator` looks for the file. It knows which places belong to the workspace.
             return
         case .watcherError(let message):
@@ -1070,6 +1114,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     private func reload(_ snapshot: DocumentSnapshot, isSilent: Bool) {
+        textView.removePrediction()
         let current = currentVersion
         // A file that was empty or cut off for a while is no version to come back to, for Undo or for the place.
         let unfinished = silentReload.flatMap { last in
@@ -1202,7 +1247,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             throw ReloadDuringSaveAs(fileName: fileURL.lastPathComponent, newFile: nextFile.url)
         }
         // Undo has to bring this text back too.
-        _ = textView.commitMarkedText()
+        finishComposition()
         reloadRequest &+= 1
         let capturedRequest = reloadRequest
         let capturedEditRevision = editRevision
@@ -1264,7 +1309,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             return
         }
         let fileName = details.fileURL.lastPathComponent
-        let memoryText = textView.galleyTextStorage.string
+        let memoryText = textToKeep.fullString()
 
         if let existing = activeDiffSheet {
             existing.update(fileName: fileName, diskText: details.diskText, memoryText: memoryText)
@@ -1318,6 +1363,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         pendingPostEditDirtyRanges.removeAll()
 
         syncPhase = .replacingDocument
+        textView.forgetPrediction()
+        formerHeading = nil
         documentState.replaceDocument(text: text, metadata: metadata, stabilize: stabilize)
         // Before AppKit lays out the line of the caret, or the line would hide its marks.
         _ = documentState.updateSelection(UTF16Range(nsRange: selection))
@@ -1330,6 +1377,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         textView.applyTheme(GalleyEditorTheme.theme(for: documentState.chromeMode))
         textView.clearSelectionAnchor()
+        textView.linkTip.pointerLeft()
 
         isUpdatingSelectionProgrammatically = true
         textView.setSelectedRange(selection)
@@ -1341,6 +1389,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         metadata: DocumentMetadata,
         stabilize: Bool
     ) {
+        find.documentWillUnload()
         exchangeText(text, metadata: metadata, stabilize: stabilize, selection: NSRange(location: 0, length: 0))
         let storage = textView.galleyTextStorage
         editorUndoManager.removeAllActions()
@@ -1493,7 +1542,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             diffSheet.update(
                 fileName: fileURL.lastPathComponent,
                 diskText: diskText,
-                memoryText: textView.galleyTextStorage.string
+                memoryText: textToKeep.fullString()
             )
         }
 
@@ -1598,7 +1647,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// `snapshot` is what the disk has. That can be the recovered text itself, when its save got through after all.
     func compareRecoveredText(with snapshot: DocumentSnapshot) {
         let mine = documentState.metadata
-        let isSame = documentState.engine.buffer == UTF8GapBuffer(snapshot.text)
+        let isSame = textToKeep == UTF8GapBuffer(snapshot.text)
             && mine.encoding == snapshot.metadata.encoding
             && mine.hasUTF8BOM == snapshot.metadata.hasUTF8BOM
             && mine.lineEndingProfile == snapshot.metadata.lineEndingProfile
@@ -1628,7 +1677,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         case .discard where currentFileURL != nil:
             handleBannerAction(.reloadFromDisk)
         case .discard:
-            _ = textView.commitMarkedText()
+            finishComposition()
             perform(
                 UndoableEdit(
                     range: NSRange(location: 0, length: textView.galleyTextStorage.length),
@@ -1959,6 +2008,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         textView.didChangeText()
         textView.clearSelectionAnchor()
         setSelection(selection)
+        if editorUndoManager.isUndoing || editorUndoManager.isRedoing {
+            // Or the page would go on to the heading, away from what comes back.
+            stopJump()
+        }
         scrollIntoView(edit.selection?.after ?? edit.editedRange)
         restoredTyping = nil
     }
@@ -2062,6 +2115,8 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         func reachable() -> CGFloat? {
             target().map(nearestReachable)
         }
+        isLookingForTarget = true
+        defer { isLookingForTarget = false }
         guard var next = reachable() else {
             return
         }
@@ -2099,6 +2154,30 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     // MARK: - Room below the text
 
+    func outlineDidChange(lastHeading heading: Int?) {
+        if let heading, let formerHeading, heading >= formerHeading {
+            self.formerHeading = nil
+        }
+        lastHeading = heading
+    }
+
+    private func forgetFormerHeadingOffPage() {
+        let text = textView.galleyTextStorage.string as NSString
+        guard let formerHeading, formerHeading <= text.length, !isKeepingTextInPlace, !isLookingForTarget,
+              let line = makeTextRange(for: NSRange(location: formerHeading, length: 0))?.location
+        else {
+            return
+        }
+        let rest = NSRange(location: formerHeading, length: text.length - formerHeading)
+        let hasText = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: rest).length > 0
+        // A bar can cover the line. In a long document it has no layout then.
+        let isBelowPage = laidOutY(ofLineAt: line, formerHeading).map { $0 >= scrollView.contentView.frame.maxY }
+            ?? (textView.galleyTextLayoutManager.textViewportLayoutController.viewportRange?.location.compare(line) == .orderedAscending)
+        if !hasText || isBelowPage {
+            self.formerHeading = nil
+        }
+    }
+
     /// Further away the room stays as it is. Nobody can see it, and to measure it would lay out text for nothing.
     private func isNearEnd(ofHeight height: CGFloat) -> Bool {
         scrollView.contentView.bounds.maxY + scrollView.bounds.height >= height
@@ -2106,16 +2185,32 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Also takes room away. In the middle of a jump, the place of the last heading can be a guess that is far too low.
     private func updateRoomBelowText() {
-        let height = textView.heightWithoutRoom
-        if isNearEnd(ofHeight: height) {
-            textView.setRoomBelowText(roomForLastHeading(below: height))
+        forgetFormerHeadingOffPage()
+        let top = scrollView.contentView.bounds.minY
+        textView.setRoomBelowText(room(below: textView.heightWithoutRoom))
+        if scrollView.contentView.bounds.minY != top {
+            // The page went up with the end of the room, and the lines there are not on it yet.
+            textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+                textView.layOutPage()
+            }
+            syncViewportLineRangeFromLayout()
         }
+    }
+
+    private func room(below heightOfText: CGFloat) -> CGFloat {
+        guard isNearEnd(ofHeight: heightOfText) else {
+            // More than a page of it only stood in for height that AppKit had not counted yet.
+            return min(textView.roomBelowText, scrollView.bounds.height)
+        }
+        return roomForLastHeading(below: heightOfText)
     }
 
     /// Lets the last heading reach the top of the page. None when the text fits the page. A bar covers a part of the page
     /// and changes nothing here, so that the text can stay where it is when the bar comes and goes.
     private func roomForLastHeading(below heightOfText: CGFloat) -> CGFloat {
-        guard let lastHeading, let heading = makeTextRange(for: NSRange(location: lastHeading, length: 0)) else {
+        guard let line = [lastHeading, formerHeading].compactMap { $0 }.max(),
+              let heading = makeTextRange(for: NSRange(location: line, length: 0))
+        else {
             return 0
         }
         let page = scrollView.bounds.height
@@ -2150,12 +2245,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return bottom + 2 * textView.textContainerOrigin.y
     }
 
-    /// Stops where the text ends, and goes on into the room below it the next time.
-    private func scrollToEnd() {
+    private var isAtEndOfText: Bool {
+        scrollView.contentView.bounds.maxY > heightOfText - 1
+    }
+
+    /// The End key stops where the text ends, and goes on into the room below it the next time.
+    private func scrollToEnd(withRoom: Bool) {
         stopJump()
-        let page = scrollView.contentView.bounds
-        let isAtEnd = page.maxY > heightOfText - 1
-        scroll { isAtEnd ? .infinity : heightOfText - page.height }
+        scroll { withRoom ? .infinity : heightOfText - scrollView.contentView.bounds.height }
         reportScroll()
     }
 
@@ -2584,6 +2681,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     ) {
         MainActor.assumeIsolated {
             textView.galleyTextLayoutManager.hasChanged = true
+            if editedMask.contains(.editedCharacters) {
+                textView.galleyTextLayoutManager.lastEdit = editedRange.location
+            }
             handleDidProcessEditing(
                 editedMask: editedMask,
                 editedRange: editedRange
@@ -2613,6 +2713,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard editedMask.contains(.editedCharacters) else {
             return
         }
+        let isPrediction = textView.isChangeOfPrediction(in: editedRange, changeInLength: delta)
         textView.endTypingStep()
         guard syncPhase != .replacingDocument,
               syncPhase != .refreshingAttributes
@@ -2627,6 +2728,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         if let fileURL = currentFileURL,
            case .clean = bufferSyncState,
+           !isPrediction,
            !editorUndoManager.isUndoing,
            !editorUndoManager.isRedoing
         {
@@ -2650,9 +2752,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         find.textDidChange(in: oldNSRange, delta: delta)
         shiftPendingDirtyRanges(past: oldNSRange, delta: delta, newTotalLength: textStorage.length)
-        if let lastHeading, lastHeading >= NSMaxRange(oldNSRange) {
-            self.lastHeading = lastHeading + delta
+        func shifted(_ heading: Int?) -> Int? {
+            heading.map { $0 >= NSMaxRange(oldNSRange) ? $0 + delta : min($0, oldNSRange.location) }
         }
+        formerHeading = shifted(formerHeading ?? lastHeading)
+        lastHeading = shifted(lastHeading)
 
         let backing = textStorage.string as NSString
         let safeLoc = min(max(0, editedRange.location), backing.length)
@@ -2926,8 +3030,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         guard !dirtyRanges.isEmpty else {
             return
         }
+        // Select All changes every line. In a long document only the text near the page is laid out again.
+        let nearby = documentState.currentPlan.viewportUTF16Range.nsRange
+        let rangesToLayOut = dirtyRanges.compactMap { dirty in
+            let near = textView.staysLaidOut || dirty.length <= nearby.length ? dirty : NSIntersectionRange(dirty, nearby)
+            return near.length > 0 ? near : nil
+        }
 
-        let preWrapCounts: [Int?] = dirtyRanges.map { dirty in
+        let preWrapCounts: [Int?] = rangesToLayOut.map { dirty in
             totalLineFragmentCountIfLaidOut(in: dirty)
         }
 
@@ -2947,7 +3057,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             syncPhase = previousPhase
 
             var wrapCountUnchanged = true
-            for (index, dirty) in dirtyRanges.enumerated() {
+            for (index, dirty) in rangesToLayOut.enumerated() {
                 if let textRange = makeTextRange(for: dirty) {
                     textView.galleyTextLayoutManager.ensureLayout(for: textRange)
                 }

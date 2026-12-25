@@ -61,6 +61,27 @@ public enum AtomicFileWriter: Sendable {
         name.hasPrefix(temporaryPrefix) && name.hasSuffix(temporarySuffix)
     }
 
+    /// Removes the files that saves left behind because their process ended before the rename.
+    public static func removeLeftovers(in folderURL: URL) {
+        let folderPath = folderURL.path(percentEncoded: false)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folderPath)) ?? []
+        for name in names where isTemporaryFile(named: name) {
+            let path = (folderPath as NSString).appendingPathComponent(name)
+            var info = stat()
+            if Darwin.lstat(path, &info) == 0, isLeftover(name, info) {
+                _ = Darwin.unlink(path)
+            }
+        }
+    }
+
+    /// A file that is younger than a day can still be in use, on a shared disk also by another Mac.
+    static func isLeftover(_ name: String, _ info: stat, now: time_t = time(nil)) -> Bool {
+        let id = name.dropFirst(temporaryPrefix.count).dropLast(temporarySuffix.count)
+        return isTemporaryFile(named: name) && UUID(uuidString: String(id)) != nil
+            && info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid()
+            && now - info.st_mtimespec.tv_sec > 24 * 60 * 60
+    }
+
     /// The file a save to `destinationURL` has to write: the one at the end of every link, also when it
     /// doesn't exist yet. `write` replaces what is at its path, so a link there would become a file.
     public static func followingLinks(_ destinationURL: URL) throws -> URL {
@@ -397,6 +418,9 @@ public enum AtomicFileWriter: Sendable {
             throw AtomicFileWriterError.readOnly(path: path, reason: isLocked ? .locked : .permissions)
         case ENOENT:
             throw AtomicFileWriterError.targetMissing(path: path)
+        case ELOOP:
+            // `path` is where all links have ended, so this one is new.
+            throw AtomicFileWriterError.linkChanged(path: path)
         case let code:
             throw AtomicFileWriterError.posixError(operation: "open", code: code, path: path)
         }

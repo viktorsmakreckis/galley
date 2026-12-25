@@ -9,8 +9,16 @@ final class RecoveryKeeper {
         let id: UUID
         /// What was written last. `nil` after a failure, so that the next change tries again.
         var version: Version?
-        /// The document that was written in place once this copy was safe.
-        weak var document: WarmWorkspaceStack?
+        /// The write that began once this copy was safe.
+        var write: WriteInPlace?
+    }
+
+    /// Until this has ended, the file may hold no whole text. Then its copy is all there is, whatever the document does.
+    private struct WriteInPlace {
+        let id: UUID
+        let document: WarmWorkspaceStack
+        /// Of the document when the write began.
+        let fileURL: URL?
     }
 
     private struct Version: Equatable {
@@ -40,6 +48,8 @@ final class RecoveryKeeper {
     let writer: RecoveryWriter
     private weak var coordinator: WorkspaceCoordinator?
     private var copies: [WorkspaceID: Copy] = [:]
+    /// Copies for files that their document doesn't have, or no longer has. Each goes away when the write has ended.
+    private var copiesOfWrites: [Copy] = []
     private var unwritten: (since: ContinuousClock.Instant, lastChange: ContinuousClock.Instant)?
     private var isUpdateScheduled = false
     private var hasEnded = false
@@ -95,19 +105,35 @@ final class RecoveryKeeper {
             return
         }
         unwritten = nil
+        setAsideCopiesOfWrites()
         let unsaved = coordinator.workspaces.filter(\.isDirty)
         for session in unsaved {
             write(session)
         }
         let ids = Set(unsaved.map(\.id))
         // After the writes, because a document can have moved to another Workspace.
-        for (id, copy) in copies where !ids.contains(id) {
-            // Undo can bring back the text of the document's file, and Save As can give it another file. The one that is
-            // written in place still has nothing but this copy.
-            if let document = copy.document, !document.filesWrittenInPlace.isEmpty {
+        // Undo can bring back the text of the file, but one that is being written in place has nothing but its copy.
+        for (id, copy) in copies where !ids.contains(id) && copy.write == nil {
+            writer.remove(copy.id)
+            copies[id] = nil
+        }
+        for copy in copiesOfWrites where copy.write == nil {
+            writer.remove(copy.id)
+        }
+        copiesOfWrites.removeAll { $0.write == nil }
+    }
+
+    /// A document can go on in another file or Workspace while its old file is still being written. Then the copy stays as
+    /// it is, and the Workspace gets a new one for its next text.
+    private func setAsideCopiesOfWrites() {
+        for (id, copy) in copies {
+            guard let write = copy.write,
+                  coordinator?.workspace(for: id)?.warmStack !== write.document
+                      || write.document.editorController.currentFileURL != write.fileURL
+            else {
                 continue
             }
-            writer.remove(copy.id)
+            copiesOfWrites.append(copy)
             copies[id] = nil
         }
     }
@@ -131,20 +157,65 @@ final class RecoveryKeeper {
         }
     }
 
-    /// Returns when the text of `session` is on the disk for sure. Its file is about to be written in place.
-    func keepText(of document: WarmWorkspaceStack) async throws {
+    /// Once the file has the text, an older copy would look like unsaved text if Galley ended before the copy is removed.
+    func saveBegins(in session: WorkspaceSession) {
+        guard !hasEnded else {
+            return
+        }
+        setAsideCopiesOfWrites()
+        if session.isDirty, copies[session.id] != nil {
+            write(session)
+        }
+    }
+
+    /// Returns when `text` is on the disk for sure. The write `writeID` is about to put it into `fileURL` in place. Call
+    /// `endWrite` afterwards, however that went.
+    func keepText(
+        _ text: String,
+        metadata: DocumentMetadata,
+        of document: WarmWorkspaceStack,
+        for writeID: UUID,
+        to fileURL: URL
+    ) async throws {
         guard let session = coordinator?.workspace(holding: document) else {
             throw CancellationError()
         }
+        setAsideCopiesOfWrites()
         let editor = document.editorController
-        let id = copies[session.id]?.id ?? UUID()
-        copies[session.id] = Copy(id: id, version: Version(editor, in: session), document: document)
-        do {
-            try await writer.writeDurably(id, makeCopy: makeCopy(id, of: editor, in: session))
-        } catch {
-            copies[session.id]?.version = nil
-            throw error
+        let write = WriteInPlace(id: writeID, document: document, fileURL: editor.currentFileURL)
+        guard !editor.isCurrentFile(fileURL) else {
+            let id = copies[session.id]?.id ?? UUID()
+            copies[session.id] = Copy(id: id, version: Version(editor, in: session), write: write)
+            do {
+                try await writer.writeDurably(id, makeCopy: makeCopy(id, of: editor, in: session))
+            } catch {
+                copies[session.id]?.version = nil
+                throw error
+            }
+            return
         }
+        // The document has another file, and the copy must not come back as text of that one.
+        let path = fileURL.path(percentEncoded: false)
+        let copy = RecoveryCopy(
+            id: UUID(),
+            text: text,
+            filePath: path,
+            baseSHA256: nil,
+            metadata: metadata,
+            workspace: RecoveryCopy.Workspace(id: WorkspaceID(), rootPath: path)
+        )
+        copiesOfWrites.append(Copy(id: copy.id, write: write))
+        try await writer.writeDurably(copy.id) { copy }
+    }
+
+    func endWrite(_ writeID: UUID) {
+        for (id, copy) in copies where copy.write?.id == writeID {
+            copies[id]?.write = nil
+        }
+        for index in copiesOfWrites.indices where copiesOfWrites[index].write?.id == writeID {
+            copiesOfWrites[index].write = nil
+        }
+        updateSoon()
     }
 
     /// Taking the buffer copies nothing. The text is put together on the queue of the writer.
@@ -152,7 +223,7 @@ final class RecoveryKeeper {
         // A conflict knows the version on the disk only, and the text isn't based on that.
         let state = editor.bufferSyncState
         let baseSHA256 = state?.hasConflict == true ? nil : state?.knownDiskSHA256
-        let buffer = editor.documentState.engine.buffer
+        let buffer = editor.textToKeep
         let metadata = editor.documentState.metadata
         let filePath = session.activeFileURL?.path(percentEncoded: false)
         let workspace = session.kind.rootPath.map { RecoveryCopy.Workspace(id: session.id, rootPath: $0) }
@@ -211,16 +282,18 @@ final class RecoveryKeeper {
 
     /// For a quit that doesn't wait for a save. Returns when all unsaved text is on the disk, except that of `discarded`.
     func leaveForNextStart(without discarded: Set<WorkspaceID>) throws {
+        setAsideCopiesOfWrites()
         var left: [RecoveryCopy] = []
         for session in coordinator?.workspaces ?? [] where session.hasUnfinishedWork && !discarded.contains(session.id) {
             guard let editor = session.editorInMemory else {
                 continue
             }
             let id = copies[session.id]?.id ?? UUID()
-            copies[session.id] = Copy(id: id)
+            copies[session.id] = Copy(id: id, write: copies[session.id]?.write)
             left.append(makeCopy(id, of: editor, in: session)())
         }
-        try writer.leaveForNextStart(left)
+        let ofWrites = (copiesOfWrites + copies.values).filter { $0.write != nil }.map(\.id)
+        try writer.leaveForNextStart(left, and: ofWrites)
         copies = copies.filter { _, copy in !left.contains { $0.id == copy.id } }
         end()
     }
@@ -229,8 +302,11 @@ final class RecoveryKeeper {
     func end() {
         hasEnded = true
         goodStart?.cancel()
-        copies.values.forEach { writer.remove($0.id) }
+        for copy in copiesOfWrites + copies.values where copy.write == nil {
+            writer.remove(copy.id)
+        }
         copies = [:]
+        copiesOfWrites = []
         writer.perform { $0.noteGoodStart() }
         writer.waitUntilDone()
     }

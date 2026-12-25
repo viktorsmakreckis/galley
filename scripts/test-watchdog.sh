@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Checks run-with-watchdog.sh against commands that hang, fail, talk slowly and print a lot.
+# Checks run-with-watchdog.sh against commands that hang, fail, talk slowly and print a lot, and check-test-log.sh
+# against the logs of test runs that end early.
 set -uo pipefail
 
-WATCHDOG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run-with-watchdog.sh"
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WATCHDOG="$SCRIPTS/run-with-watchdog.sh"
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/galley-watchdog-test.XXXXXX")"
 HANG="$OUT/hang"
 trap 'pkill -KILL -f "$HANG"; rm -rf "$OUT"' EXIT
@@ -83,4 +85,26 @@ check "a process left behind does not hold it up" exits leftover 0
 check "a wrong limit is refused" exits bad-limit 2
 check "a missing command is refused" exits no-command 2
 check "long output arrives whole" cmp -s "$OUT/long.log" <(seq 1 300000)
+
+LINES=(
+    "Test Suite 'Selected tests' started at 2026-01-01 00:00:00.000."
+    "Test Case '-[Some.Tests testOne]' started."
+    "Test Case '-[Some.Tests testOne]' passed (0.001 seconds)."
+    "Test Case '-[Some.Tests testTwo]' started."
+    "Test Case '-[Some.Tests testTwo]' passed (0.001 seconds)."
+    "Test Suite 'Selected tests' passed at 2026-01-01 00:00:01.000."
+)
+accepts() {
+    printf '%s\n' "$@" > "$OUT/tests.log"
+    "$SCRIPTS/check-test-log.sh" "$OUT/tests.log" 2> /dev/null
+}
+refuses() {
+    ! accepts "$@"
+}
+
+check "a whole test run is accepted" accepts "${LINES[@]}"
+check "a run that ends in a test is refused" refuses "${LINES[@]:0:4}"
+check "a run that ends between two tests is refused" refuses "${LINES[@]:0:3}"
+check "a test that never ends is refused" refuses "${LINES[@]:0:4}" "${LINES[5]}"
+check "a run without tests is refused" refuses "${LINES[0]}" "${LINES[5]}"
 exit "$FAILED"

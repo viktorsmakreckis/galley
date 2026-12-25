@@ -93,6 +93,43 @@ final class LinkOpenPolicyTests: XCTestCase {
         try assertAsks("[пример.рф](\(evil))", evil, not: "xn--e1afmkfd.xn--p1ai")
     }
 
+    func testBlankAndLookalikeCharactersDoNotHideAnAddress() throws {
+        for text in [
+            "\u{2800}apple.com", "apple\u{2800}.com", "ht\u{2800}tps://apple.com", "apple\u{200A}.com", "\u{3164}apple.com",
+            "ap\u{34F}ple.com", "apple.com\u{FE0F}", "apple\u{2006}.com", "apple\u{205F}.com",
+            "apple\u{FF0E}com", "apple\u{2024}com", "apple\u{FF61}com", "apple\u{A4F8}com",
+            "apple.com\u{FF0F}login", "apple.com\u{2215}login", "apple.com\u{2044}login", "apple.com\u{29F8}login",
+            "https:\u{2215}\u{2215}apple.com", "https\u{A789}//apple.com", "Visit https\u{FF1A}\u{FF0F}\u{FF0F}apple.com",
+            "\u{FF48}\u{FF54}\u{FF54}\u{FF50}\u{FF53}://apple.com"
+        ] {
+            try assertAsks("[\(text)](https://evil.example/x)", "https://evil.example/x", not: "apple.com")
+        }
+        try assertAsks("[https:\u{2215}\u{2215} sign in](https://evil.example/x)", "https://evil.example/x")
+        for text in [
+            "example\u{FF0E}com", "\u{2800}docs", "1\u{2044}2", "docs\u{202F}: a\u{2215}b",
+            "１．はじめに", "第１章．概要", "第２章．ITの基礎"
+        ] {
+            try assertOpens("[\(text)](https://example.com/x)")
+        }
+        // Without the blank, the text would name the host that the link goes to. With it, a reader sees apple.com.
+        guard case .ask = try decision("[https://apple.com\u{2800}.evil.example](https://apple.com.evil.example/)") else {
+            return XCTFail("opens")
+        }
+    }
+
+    func testAStatusIsNoHost() throws {
+        for text in ["HTTP:404", "http:500"] {
+            try assertOpens("[\(text)](https://example.com/x)")
+        }
+        for (text, host) in [("HTTP:404/apple.com", "404"), ("http://404", "404"), ("https:404.apple.com", "404.apple.com")] {
+            guard case .ask(let question) = try decision("[\(text)](https://example.com/x)") else {
+                XCTFail(text)
+                continue
+            }
+            XCTAssertTrue(["0.0.1.148", host].contains(question.falseHost), "\(text): \(question.falseHost ?? "-")")
+        }
+    }
+
     func testTextThatOnlyHasDotsInItIsNoHost() throws {
         for text in [
             "node.js", "README.md", "setup.py", "main.rs", "install.sh", "main.tf", "e.g.", "i.e.", "U.S.", "v1.2", "1.2.3.4",

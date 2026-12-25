@@ -52,7 +52,8 @@ struct MarkdownSource {
         var items: [Paragraph.Item] = []
         var last = line
         forEachBlock(in: line.byteRange) { node in
-            guard SyntaxNode.isType(node, "paragraph") else {
+            // Until it has text, a dash right below text makes a heading of that.
+            guard SyntaxNode.isType(node, "paragraph") || SyntaxNode.isType(node, "setext_heading") else {
                 return true
             }
             if !Self.endsAbove(line, node) {
@@ -157,39 +158,59 @@ struct MarkdownSource {
     /// The fenced code, indented code, HTML or frontmatter block that `line` belongs to, or `nil` when its text
     /// is ordinary Markdown.
     func literalBlock(on line: SourceLine) -> LiteralBlock? {
-        let isAtDocumentEnd = line.byteRange.isEmpty
-        guard !isAtDocumentEnd || line.byteRange.lowerBound > 0 else {
-            return nil
-        }
-        let probe = isAtDocumentEnd
-            ? line.byteRange.lowerBound - 1..<line.byteRange.lowerBound
-            : line.byteRange
-
-        var block: LiteralBlock?
-        forEachBlock(in: probe) { node in
-            let isFence = SyntaxNode.isType(node, "fenced_code_block")
-            let isFrontmatter = SyntaxNode.isType(node, "minus_metadata") || SyntaxNode.isType(node, "plus_metadata")
-            let isIndentedCode = SyntaxNode.isType(node, "indented_code_block")
-            let isCodeOrHTML = isIndentedCode || SyntaxNode.isType(node, "html_block")
-            guard isFence || isFrontmatter || isCodeOrHTML else {
-                return block == nil
+        for (node, kind) in textBlocks(on: line) {
+            guard let kind, !Self.endsAbove(line, node) else {
+                continue
             }
             let quoteDepth = Self.quoteDepth(of: node)
-            let isInside = isAtDocumentEnd
-                ? isFence && !Self.endsAbove(line, node)
-                : !Self.endsAbove(line, node) && !(isCodeOrHTML && isTrailingBlank(line, of: node, quoteDepth: quoteDepth))
+            let isAtDocumentEnd = line.byteRange.isEmpty
+            let isInside = switch kind {
+            case .fencedCode: true
+            case .frontmatter: !isAtDocumentEnd
+            case .indentedCode, .html: !isAtDocumentEnd && !isTrailingBlank(line, of: node, quoteDepth: quoteDepth)
+            }
             if isInside {
-                block = LiteralBlock(
-                    kind: isFence ? .fencedCode : isFrontmatter ? .frontmatter : isIndentedCode ? .indentedCode : .html,
+                return LiteralBlock(
+                    kind: kind,
                     quoteDepth: quoteDepth,
                     startByte: Int(ts_node_start_byte(node)),
                     endByte: Int(ts_node_end_byte(node)),
-                    closingFenceByte: isFence ? Self.closingFence(of: node).map { Int(ts_node_start_byte($0)) } : nil
+                    closingFenceByte: kind == .fencedCode ? Self.closingFence(of: node).map { Int(ts_node_start_byte($0)) } : nil
                 )
             }
-            return false
         }
-        return block
+        return nil
+    }
+
+    /// A paragraph, or a literal block of some kind.
+    private typealias TextBlock = (node: TSNode, literal: LiteralBlock.Kind?)
+
+    private static let textBlockTypes: [(name: StaticString, literal: LiteralBlock.Kind?)] = [
+        ("paragraph", nil), ("fenced_code_block", .fencedCode), ("indented_code_block", .indentedCode), ("html_block", .html),
+        ("minus_metadata", .frontmatter), ("plus_metadata", .frontmatter)
+    ]
+
+    /// The paragraphs and literal blocks that touch `line`, or the end of the text above when that is all there is.
+    private func textBlocks(on line: SourceLine) -> [TextBlock] {
+        let end = line.byteRange.upperBound
+        let start = line.byteRange.isEmpty ? max(0, end - 1) : line.byteRange.lowerBound
+        if memo.textBlocks.range.lowerBound > start || memo.textBlocks.range.upperBound < end {
+            // The way down the tree takes longer than anything else in a walk over lines, so one is for all lines nearby.
+            let size = 256
+            let first = start / size * size
+            let nearby = first..<max(first + size, end)
+            memo.textBlocks = (nearby, [])
+            forEachBlock(in: nearby) { node in
+                guard let type = Self.textBlockTypes.first(where: { SyntaxNode.isType(node, $0.name) }) else {
+                    return true
+                }
+                memo.textBlocks.blocks.append((node, type.literal))
+                return false
+            }
+        }
+        return memo.textBlocks.blocks.filter {
+            ts_node_end_byte($0.node) > start && ts_node_start_byte($0.node) < end
+        }
     }
 
     /// Blocks are made of whole lines, but the grammar adds the indentation and `>` of the line below.
@@ -319,9 +340,11 @@ struct MarkdownSource {
         return memo.paragraph?.part(continuedAt: start)
     }
 
-    /// Saves reading a long paragraph again for each of its lines.
     private final class Memo {
+        /// Saves reading a long paragraph again for each of its lines.
         var paragraph: Paragraph?
+        /// Those near the last line.
+        var textBlocks: (range: Range<Int>, blocks: [TextBlock]) = (0..<0, [])
     }
 
     private struct Paragraph {
@@ -333,7 +356,7 @@ struct MarkdownSource {
             let startByte: Int
             let quoteDepth: Int
             let contentColumn: Int
-            /// Where the text of an empty item will start, in bytes.
+            /// Where the text of an empty item will start, in bytes. `nil` when it has some.
             let firstLetter: Int?
 
             /// Up to the text, all is ASCII.
@@ -342,7 +365,7 @@ struct MarkdownSource {
                 startByte = line.byteRange.lowerBound
                 quoteDepth = item.quoteDepth
                 contentColumn = item.contentColumn
-                firstLetter = item.contentStart == line.units.count ? startByte + item.markerRange.upperBound + 1 : nil
+                firstLetter = line.units[item.contentStart...].allSatisfy(\.isBlank) ? startByte + item.contentStart : nil
             }
         }
 
@@ -361,18 +384,13 @@ struct MarkdownSource {
     }
 
     private func findParagraph(continuedBy line: SourceLine) -> Paragraph? {
-        var paragraph: Paragraph?
-        forEachBlock(in: line.byteRange) { node in
-            guard SyntaxNode.isType(node, "paragraph") else {
-                return paragraph == nil
-            }
-            if paragraph == nil, Self.startsAbove(line, node), !Self.endsAbove(line, node) {
-                let range = lines(of: node)
-                paragraph = Paragraph(range: range, items: items(in: range))
-            }
-            return false
+        let block = textBlocks(on: line).first {
+            $0.literal == nil && Self.startsAbove(line, $0.node) && !Self.endsAbove(line, $0.node)
         }
-        return paragraph
+        return block.map { block in
+            let range = lines(of: block.node)
+            return Paragraph(range: range, items: items(in: range))
+        }
     }
 
     private func lines(of paragraph: TSNode) -> Range<Int> {

@@ -107,9 +107,11 @@ final class SaveTargetTests: FileLifecycleTestCase {
         disk.letGo()
         try await waitForSaves(desk)
         XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
-        for path in ["new.md", "notes/a.md", "notes/b.md"] {
-            XCTAssertEqual(try desk.contents(path), "two one # A\n", path)
-        }
+        // Each save has the text of its moment, and the last one went to the last place.
+        XCTAssertEqual(try desk.contents("new.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/a.md"), "one # A\n")
+        XCTAssertEqual(try desk.contents("notes/b.md"), "two one # A\n")
+        XCTAssertEqual(desk.openFiles, ["b.md"])
         XCTAssertFalse(desk.controller.isDocumentDirty)
     }
 
@@ -135,6 +137,28 @@ final class SaveTargetTests: FileLifecycleTestCase {
             try await waitForSaves(desk)
             XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
             XCTAssertTrue(desk.editor.conflictBannerState.isVisible)
+        }
+    }
+
+    func testASaveInAnOpenFolderRemovesWhatACrashLeftThere() async throws {
+        for isInFolder in [true, false] {
+            let leftover = "notes/.galley-tmp-\(UUID().uuidString).tmp"
+            let desk = try makeDesk(["notes/a.md": "# A\n", leftover: "half"])
+            let twoDaysAgo = Date(timeIntervalSinceNow: -48 * 60 * 60)
+            try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: desk.url(leftover).path)
+            _ = isInFolder
+                ? try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+                : try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("edit ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            if isInFolder {
+                try await waitUntil { !FileManager.default.fileExists(atPath: desk.url(leftover).path) }
+            } else {
+                try await giveWrongFollowUpsTime()
+                XCTAssertTrue(FileManager.default.fileExists(atPath: desk.url(leftover).path), "macOS could ask about the folder")
+            }
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
         }
     }
 
@@ -243,22 +267,6 @@ final class SaveTargetTests: FileLifecycleTestCase {
         }
     }
 
-    /// Mounts an empty disk image without showing it in the Finder.
-    private func makeVolume(_ format: String) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-volume-\(UUID().uuidString)")
-        let volume = folder.appendingPathComponent("volume", isDirectory: true)
-        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        let image = folder.appendingPathComponent("volume.dmg").path
-        try XCTSkipUnless(
-            hdiutil("create", "-size", "20m", "-fs", format, "-volname", "Galley", image)
-                && hdiutil("attach", "-nobrowse", "-mountpoint", volume.path, image),
-            "no \(format) volume here"
-        )
-        addTeardownBlock { _ = hdiutil("detach", "-force", volume.path) }
-        return volume
-    }
-
     func testTextTypedAfterDontSaveIsAskedAboutAgain() async throws {
         for typesMore in [true, false] {
             let desk = try makeDesk(notes.merging(["c.md": "# C\n"]) { $1 }, warmCapacity: 1)
@@ -285,15 +293,4 @@ final class SaveTargetTests: FileLifecycleTestCase {
             XCTAssertTrue(desk.controller.workspaces.contains { $0.text == shown })
         }
     }
-}
-
-private func hdiutil(_ arguments: String...) -> Bool {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-    process.arguments = arguments + ["-quiet"]
-    guard (try? process.run()) != nil else {
-        return false
-    }
-    process.waitUntilExit()
-    return process.terminationStatus == 0
 }

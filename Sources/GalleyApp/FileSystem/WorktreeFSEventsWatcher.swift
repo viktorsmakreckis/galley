@@ -94,9 +94,13 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private static let streamQueueKey = DispatchSpecificKey<UInt8>()
     private static let workerQueueKey = DispatchSpecificKey<UInt8>()
 
+    /// The folder, or the real path of the one file.
     public let rootPath: CanonicalFilePath
 
-    private let readsTree: Bool
+    /// The one file as it was opened, when no folder is read.
+    private let fileURL: URL?
+    /// The links on the way from `fileURL` to `rootPath`.
+    private let linkPaths: [String]
     private let documentIO: CoordinatedDocumentIO
     private let latency: CFTimeInterval
     private let signposts: GalleySignposts
@@ -106,14 +110,19 @@ public final class WorktreeFSEventsWatcher: Sendable {
     private let streamQueue: DispatchQueue
     private let workerQueue: DispatchQueue
     private let coalescer = FSEventBatchCoalescer()
+    /// Reading a large folder takes long, and the open documents don't wait for that.
+    private let documentQueue: DispatchQueue
+    private let documentCoalescer = FSEventBatchCoalescer()
 
     private let streamControlLock = NSLock()
     private let lifecycleLock = OSAllocatedUnfairLock(initialState: LifecycleState.stopped)
     private let generationLock = OSAllocatedUnfairLock(initialState: GenerationState())
     private let snapshotLock = OSAllocatedUnfairLock<WorktreeSnapshot?>(initialState: nil)
 
-    /// Without `readsTree`, only the open documents at or below `rootURL` are watched, and no folder is read. Then it
-    /// can be a document itself, which doesn't have to exist yet.
+    /// Reads the folder at `rootURL`, and watches it and the open documents in it.
+    ///
+    /// Without `readsTree`, `rootURL` is an open document, which doesn't have to exist yet. Only that one is watched, with
+    /// the links on the way to it, and no folder is read.
     public init(
         rootURL: URL,
         readsTree: Bool = true,
@@ -127,7 +136,8 @@ public final class WorktreeFSEventsWatcher: Sendable {
             throw WorktreeWatcherError.invalidRootURL(rootURL)
         }
 
-        self.readsTree = readsTree
+        self.fileURL = readsTree ? nil : rootURL
+        self.linkPaths = readsTree ? [] : Self.links(on: rootURL)
         self.rootPath = CanonicalFilePath(url: rootURL)
         self.documentIO = documentIO
         self.latency = latency
@@ -137,10 +147,13 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
         let streamQueue = DispatchQueue(label: "com.galley.filesystem.fsevents", qos: .userInitiated)
         let workerQueue = DispatchQueue(label: "com.galley.filesystem.worktree", qos: .userInitiated)
+        let documentQueue = DispatchQueue(label: "com.galley.filesystem.documents", qos: .userInitiated)
         streamQueue.setSpecific(key: Self.streamQueueKey, value: 1)
         workerQueue.setSpecific(key: Self.workerQueueKey, value: 1)
+        documentQueue.setSpecific(key: Self.workerQueueKey, value: 1)
         self.streamQueue = streamQueue
         self.workerQueue = workerQueue
+        self.documentQueue = documentQueue
     }
 
     deinit {
@@ -154,6 +167,48 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     public var isRunning: Bool {
         generationLock.withLock { $0.activeGeneration != nil }
+    }
+
+    /// Not when macOS has refused that, and only the tree was read.
+    var watchesChanges: Bool {
+        lifecycleLock.withLock { state in
+            if case .running(.some, _) = state {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Every link that is followed on the way to the file at `url`, where the link itself is.
+    static func links(on url: URL) -> [String] {
+        var links: [String] = []
+        var folder = ""
+        var names: [String] = url.standardizedFileURL.pathComponents.dropFirst().reversed()
+        var target = [UInt8](repeating: 0, count: Int(PATH_MAX))
+        while let name = names.popLast(), links.count < MAXSYMLINKS {
+            if name == ".." {
+                folder = (folder as NSString).deletingLastPathComponent
+                continue
+            }
+            let path = (folder == "/" ? "" : folder) + "/" + name
+            let length = target.withUnsafeMutableBytes { readlink(path, $0.baseAddress, $0.count) }
+            guard length > 0 else {
+                folder = path
+                continue
+            }
+            // Those at the top, such as /tmp, belong to macOS. Watching their folder would be watching the whole disk.
+            if (path as NSString).deletingLastPathComponent != "/" {
+                links.append(path)
+            }
+            let targetPath = String(decoding: target.prefix(length), as: UTF8.self)
+            if targetPath.hasPrefix("/") {
+                folder = ""
+            }
+            for name in targetPath.split(separator: "/").reversed() where name != "." {
+                names.append(String(name))
+            }
+        }
+        return links
     }
 
     /// Reads the tree in the background, and watches the root for changes. A second call does nothing.
@@ -214,7 +269,12 @@ public final class WorktreeFSEventsWatcher: Sendable {
             copyDescription: nil
         )
 
-        let pathsToWatch = [rootPath.path] as CFArray
+        // A stream follows a link only once, when it starts. Its folder tells when the link itself changes.
+        var foldersAndFile: Set<String> = [rootPath.path]
+        for link in linkPaths {
+            foldersAndFile.insert((link as NSString).deletingLastPathComponent)
+        }
+        let pathsToWatch = Array(foldersAndFile) as CFArray
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents
                 // Nothing else tells when a folder above is renamed.
@@ -247,6 +307,12 @@ public final class WorktreeFSEventsWatcher: Sendable {
             let hasStarted = FSEventStreamStart(streamRef)
             if hasStarted {
                 readWholeTree(generation: generation)
+                if fileURL != nil {
+                    // It can have changed since it was opened, or since another watcher was stopped.
+                    documentQueue.async { [weak self] in
+                        self?.reportFile(generation: generation)
+                    }
+                }
             }
             return hasStarted
         }
@@ -276,7 +342,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
     private func readWholeTree(generation: UInt64) {
         let isNew = generationLock.withLock { state -> Bool in
-            guard readsTree, state.readingGeneration != generation else {
+            guard fileURL == nil, state.readingGeneration != generation else {
                 return false
             }
             state.readingGeneration = generation
@@ -317,6 +383,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
         generationLock.withLock { $0.activeGeneration = nil }
         callbackBox.invalidate()
         coalescer.reset()
+        documentCoalescer.reset()
 
         if let stream {
             FSEventStreamStop(stream.ref)
@@ -345,6 +412,7 @@ public final class WorktreeFSEventsWatcher: Sendable {
 
         if DispatchQueue.getSpecific(key: Self.workerQueueKey) == nil {
             workerQueue.sync {}
+            documentQueue.sync {}
         }
     }
 
@@ -361,49 +429,73 @@ public final class WorktreeFSEventsWatcher: Sendable {
         guard isActive(generation: generation) else {
             return
         }
-        guard let initialBatch = coalescer.enqueue(
-            paths: paths,
-            directorySubtreePaths: directorySubtreePaths,
-            requiresFullRescan: requiresFullRescan
-        ) else {
+        func process(
+            on queue: DispatchQueue,
+            _ coalescer: FSEventBatchCoalescer,
+            _ work: @escaping @Sendable (WorktreeFSEventsWatcher, CoalescedFSEventBatch) -> Void
+        ) {
+            guard let initialBatch = coalescer.enqueue(
+                paths: paths,
+                directorySubtreePaths: directorySubtreePaths,
+                requiresFullRescan: requiresFullRescan
+            ) else {
+                return
+            }
+            queue.async { [weak self] in
+                var nextBatch: CoalescedFSEventBatch? = initialBatch
+                while let batch = nextBatch, let self, self.isActive(generation: generation) {
+                    work(self, batch)
+                    guard self.isActive(generation: generation) else {
+                        return
+                    }
+                    nextBatch = coalescer.finishDrain()
+                }
+            }
+        }
+
+        if fileURL == nil {
+            process(on: workerQueue, coalescer) { watcher, batch in
+                let signpostState = watcher.signposts.beginInterval(.worktreeReload)
+                defer { watcher.signposts.endInterval(.worktreeReload, signpostState) }
+                watcher.updateTree(changedPaths: batch.requiresFullRescan ? nil : batch.paths, generation: generation)
+            }
+        }
+        process(on: documentQueue, documentCoalescer) { watcher, batch in
+            watcher.reportDocuments(in: batch, generation: generation)
+        }
+    }
+
+    private func reportDocuments(in batch: CoalescedFSEventBatch, generation: UInt64) {
+        guard fileURL == nil else {
+            let changed = Set<String>(batch.paths)
+            let isAffected = { (place: String) -> Bool in
+                changed.contains(place)
+                    || batch.directorySubtreePaths.contains { (folder: String) -> Bool in place.hasPrefix(folder + "/") }
+            }
+            if batch.requiresFullRescan || isAffected(rootPath.path) || linkPaths.contains(where: isAffected) {
+                reportFile(generation: generation)
+            }
             return
         }
-
-        workerQueue.async { [weak self] in
-            self?.drainLoop(initialBatch: initialBatch, generation: generation)
-        }
-    }
-
-    private func drainLoop(initialBatch: CoalescedFSEventBatch, generation: UInt64) {
-        var nextBatch: CoalescedFSEventBatch? = initialBatch
-        while let batch = nextBatch {
-            guard isActive(generation: generation) else {
-                return
-            }
-            processBatch(batch, generation: generation)
-            guard isActive(generation: generation) else {
-                return
-            }
-            nextBatch = coalescer.finishDrain()
-        }
-    }
-
-    private func processBatch(_ batch: CoalescedFSEventBatch, generation: UInt64) {
-        let signpostState = signposts.beginInterval(.worktreeReload)
-        defer { signposts.endInterval(.worktreeReload, signpostState) }
-
-        if readsTree {
-            updateTree(changedPaths: batch.requiresFullRescan ? nil : batch.paths, generation: generation)
-        }
-
-        let affectedBuffers = resolveAffectedBuffers(for: batch)
-        for buffer in affectedBuffers {
+        for buffer in resolveAffectedBuffers(for: batch) {
             guard isActive(generation: generation) else {
                 return
             }
             reportChange(of: buffer, generation: generation)
         }
-        reportLinks(in: batch, generation: generation)
+    }
+
+    private func reportFile(generation: UInt64) {
+        guard let fileURL else {
+            return
+        }
+        if access(fileURL.path, F_OK) != 0 {
+            emit(.documentMissing(url: fileURL), generation: generation)
+        } else if CanonicalFilePath(url: fileURL) != rootPath {
+            emit(.linkChanged(url: fileURL), generation: generation)
+        } else {
+            reportChange(of: (rootPath, fileURL), generation: generation)
+        }
     }
 
     /// Reads everything when `changedPaths` is `nil`. Someone waits for the answer when it `isRequested`.
@@ -442,29 +534,6 @@ public final class WorktreeFSEventsWatcher: Sendable {
         }
     }
 
-    /// A buffer is known by its real file. Nothing happens there when a link to it goes away, comes back or changes.
-    private func reportLinks(in batch: CoalescedFSEventBatch, generation: UInt64) {
-        let links = documentIO.trackedBuffers().compactMap { buffer in
-            WorkspaceCoordinator.writtenPath(for: buffer.url, under: rootPath.url)
-                .map { (path: rootPath.path + "/" + $0, buffer: buffer) }
-        }.filter { $0.path != $0.buffer.canonicalPath.path }
-        guard !links.isEmpty else {
-            return
-        }
-        // A folder on the way can be a link too, and that is not reported as a folder.
-        let changedPaths = normalizeWorkspacePaths(batch.paths + batch.directorySubtreePaths)
-        for (path, buffer) in links
-            where batch.requiresFullRescan
-            || isBufferPathAffected(path, changedPaths: changedPaths, directorySubtreePaths: changedPaths)
-        {
-            if access(buffer.url.path, F_OK) == 0 {
-                reportChange(of: documentIO.followLink(of: buffer), generation: generation)
-            } else {
-                emit(.documentMissing(url: buffer.url), generation: generation)
-            }
-        }
-    }
-
     private func reportChange(
         of buffer: (canonicalPath: CanonicalFilePath, url: URL),
         accepting unfinished: Data? = nil,
@@ -480,13 +549,17 @@ public final class WorktreeFSEventsWatcher: Sendable {
                     emit(.documentMissing(url: url), generation: generation)
                 }
             case .unfinished(let sha256):
-                // Other files and other changes don't wait for this one.
-                workerQueue.asyncAfter(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting) { [weak self] in
+                // Other files and other changes don't wait for this one. `asyncAfter` can come a tenth later than asked.
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: documentQueue)
+                timer.schedule(deadline: .now() + CoordinatedDocumentIO.timeToFinishWriting, leeway: .nanoseconds(0))
+                timer.setEventHandler { [weak self] in
+                    timer.cancel()
                     guard let self, isActive(generation: generation) else {
                         return
                     }
                     reportChange(of: buffer, accepting: sha256, generation: generation)
                 }
+                timer.resume()
             }
         } catch CoordinatedDocumentIOError.fileNotFound {
             emit(.documentMissing(url: buffer.url), generation: generation)

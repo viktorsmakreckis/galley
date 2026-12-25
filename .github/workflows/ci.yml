@@ -13,16 +13,23 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# GitHub runs five macOS jobs at a time, and there are five here.
+# GitHub runs five macOS jobs at a time. The four long ones and tsan-gate start at once, and the two short ones follow
+# tsan-gate one after the other, so that no long one has to wait for a machine.
 jobs:
+  # The suite in two halves: the tests that the oracles name, and all others. On macos-15 the oracle gate runs the
+  # first half. On macos-26 two slow classes move to the first half, so that both take the same time. The halves of a
+  # system use the same pattern, so no test can fall between them.
   build-and-test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        include:
+          - { os: macos-26, tests: others }
+          - { os: macos-26, tests: oracles }
+          - { os: macos-15, tests: others }
     runs-on: ${{ matrix.os }}
-    # Stops a run that hangs. The same tests take 21 to 30 minutes, depending on the runner.
-    timeout-minutes: 45
+    # Stops a run that hangs.
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@v4
@@ -47,25 +54,23 @@ jobs:
           test -s .build/test-corpus/nav_benchmark/queries_labeled.json
 
       - name: Check the watchdog
+        if: matrix.tests == 'others'
         run: ./scripts/test-watchdog.sh
 
       - name: Check the packaging scripts
+        if: matrix.tests == 'others'
         run: ./scripts/test-packaging.sh
-
-      # On macos-15 the oracle gate does this, and checks that GalleyCore does without AppKit. The app is built
-      # without testability, so it shares nothing with the tests and costs a build of its own.
-      - name: Build and launch Galley.app
-        if: matrix.os != 'macos-15'
-        run: |
-          ./scripts/build-app.sh release
-          codesign --verify --strict .build/release/Galley.app
-          ./.build/release/Galley.app/Contents/MacOS/GalleyApp --smoke-exit --print-launch-ms
 
       # Not in debug: only -O turns an older copy of the text back into the live text, and a save once compared the two.
       - name: Run unit tests in release, OraclesTests with zero skips
+        env:
+          HALF: ${{ matrix.tests == 'oracles' && '--filter' || '--skip' }}
+          ALSO: ${{ matrix.os == 'macos-26' && '|ReadingPositionTests|CrashRecoveryAndStuckSaveTests' || '' }}
         run: |
-          set -o pipefail
-          ./scripts/run-with-watchdog.sh -- swift test -c release 2>&1 | tee .build/unit-tests.log
+          set -eo pipefail
+          ORACLE_TESTS="$(./scripts/verify-oracles.sh --print-tests)"
+          ./scripts/run-with-watchdog.sh -- swift test -c release "$HALF" "$ORACLE_TESTS$ALSO" 2>&1 | tee .build/unit-tests.log
+          ./scripts/check-test-log.sh .build/unit-tests.log
           if grep -E "Test Case '.*OraclesTests .*' skipped" .build/unit-tests.log; then
             echo "OraclesTests must not skip any tests" >&2
             exit 1
@@ -78,6 +83,31 @@ jobs:
             exit 1
           fi
 
+  oracle-gate:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run acceptance oracles (headless CI)
+        run: ./scripts/verify-oracles.sh --headless-ci
+
+      - name: Check that the tests left no preference files
+        run: |
+          if ls ~/Library/Preferences/com.galley.tests.*; then
+            echo "Tests must delete their preference files" >&2
+            exit 1
+          fi
+
+      - name: Upload oracle report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-report
+          path: .build/oracle-report.json
+          if-no-files-found: error
+
   tsan-gate:
     runs-on: macos-15
     timeout-minutes: 20
@@ -89,6 +119,8 @@ jobs:
         run: ./scripts/verify-oracles.sh --sanitizer thread
 
   asan-gate:
+    needs: tsan-gate
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 20
 
@@ -98,20 +130,19 @@ jobs:
       - name: Run Address Sanitizer gate
         run: ./scripts/verify-oracles.sh --sanitizer address
 
-  oracle-gate:
-    runs-on: macos-15
-    timeout-minutes: 30
+  # On macos-15 the oracle gate does this, and checks that GalleyCore does without AppKit. The app is built without
+  # testability, so it shares nothing with the tests and costs a build of its own.
+  build-and-launch:
+    needs: [tsan-gate, asan-gate]
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run six-oracle acceptance suite (headless CI)
-        run: ./scripts/verify-oracles.sh --headless-ci
-
-      - name: Upload oracle report artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: oracle-report
-          path: .build/oracle-report.json
-          if-no-files-found: error
+      - name: Build and launch Galley.app
+        run: |
+          ./scripts/build-app.sh release
+          codesign --verify --strict .build/release/Galley.app
+          ./.build/release/Galley.app/Contents/MacOS/GalleyApp --smoke-exit --print-launch-ms

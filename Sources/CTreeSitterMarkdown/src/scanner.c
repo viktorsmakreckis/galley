@@ -1281,6 +1281,8 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
         } else {
             if (lexer->lookahead != ' ' && lexer->lookahead != '\t') {
                 ending_pipe = false;
+                // Galley: upstream never sets this, and so refuses `| A`.
+                empty = false;
             }
             if (lexer->lookahead == '\\') {
                 advance(s, lexer);
@@ -1332,12 +1334,22 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
 
     // check if delimiter row has the same number of cells and at least one pipe
     size_t delimiter_cell_count = 0;
+    // Galley: the grammar wants a pipe behind a cell, and `---` below `| A` is
+    // the line of a heading.
+    bool delimiter_pipe = false;
+    // Galley: `- |` is a list item, unless it is indented like code.
+    bool may_be_item = true;
+    size_t spaces = s->indentation;
     if (lexer->lookahead == '|') {
+        may_be_item = false;
         advance(s, lexer);
     }
     for (;;) {
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-            advance(s, lexer);
+            spaces += advance(s, lexer);
+        }
+        if (spaces >= 4 || lexer->lookahead != '-') {
+            may_be_item = false;
         }
         // Every cell of a delimiter row has at least one '-'. Without this check
         // an empty row such as `|  |  |` turns the row above it into a header.
@@ -1354,6 +1366,11 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
         while (lexer->lookahead == '-') {
             had_one_minus = true;
             advance(s, lexer);
+            if (may_be_item &&
+                (lexer->lookahead == ' ' || lexer->lookahead == '\t')) {
+                return false;
+            }
+            may_be_item = false;
         }
         if (had_one_minus) {
             delimiter_cell_count++;
@@ -1371,6 +1388,7 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
             if (!had_one_minus) {
                 return false;
             }
+            delimiter_pipe = true;
             advance(s, lexer);
             continue;
         }
@@ -1381,7 +1399,7 @@ static bool parse_pipe_table(Scanner *s, TSLexer *lexer,
         }
     }
     // if the cell counts are not equal then this is not a table
-    if (cell_count != delimiter_cell_count) {
+    if (cell_count != delimiter_cell_count || !delimiter_pipe) {
         return false;
     }
 
@@ -1437,6 +1455,12 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
             } else {
                 break;
             }
+        }
+        // Galley: blanks at the end of the text end a table row, as in `| `.
+        if (valid_symbols[PIPE_TABLE_LINE_ENDING] && valid_symbols[TOKEN_EOF] &&
+            lexer->eof(lexer)) {
+            lexer->result_symbol = TOKEN_EOF;
+            return true;
         }
         // We are not matching. This is where the parsing logic for most
         // "normal" token is. Most importantly parsing logic for the start of
@@ -1599,6 +1623,8 @@ static bool scan(Scanner *s, TSLexer *lexer, const bool *valid_symbols) {
                      symbol <= LIST_MARKER_DOT_DONT_INTERRUPT; symbol++) {
                     interrupt_symbols[symbol] = true;
                 }
+                // Nor does a row of dashes in it start another table.
+                interrupt_symbols[PIPE_TABLE_START] = false;
             }
             if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols)) {
                 s->matched = matched_temp;

@@ -266,9 +266,11 @@ public final class EditorDocumentState {
         openTableRow = newOpenRow
         dropWhatWasDerived()
 
-        // Each step of a long selection only changes what is at its ends, and the plan only has to cover the screen.
-        let staysLong = isLongSelection && clampedSelection.map(isLong) ?? false
-        if staysLong, let linesOnScreen {
+        // The plan only has to cover the screen. Text far away gets its look when it is laid out.
+        let willBeLong = clampedSelection.map(isLong) ?? false
+        // Each step of a long selection only changes what is at its ends.
+        let staysLong = isLongSelection && willBeLong
+        if willBeLong, let linesOnScreen {
             viewportLineRange = Self.clampedLineRange(
                 lower: linesOnScreen.lowerBound.rawValue - Self.scrollOverscanLines,
                 upper: linesOnScreen.upperBound.rawValue + Self.scrollOverscanLines,
@@ -299,6 +301,8 @@ public final class EditorDocumentState {
             }
         } else if isLongSelection, let oldSelection {
             dirtyUTF16Ranges.append(oldSelection)
+        } else if willBeLong, linesOnScreen != nil, let clampedSelection {
+            dirtyUTF16Ranges.append(clampedSelection)
         }
 
         // A row that stays finished looks the same with and without a selection in it.
@@ -345,6 +349,10 @@ public final class EditorDocumentState {
             {
                 dirtyUTF16Ranges.append(lineRange)
             }
+        } else if let line = newActiveLine, let lineRange = engine.bridge.lineUTF16Range(for: line),
+                  newPlan.hangingMarkers.contains(where: { $0.line == line && $0.followsTheCaret })
+        {
+            dirtyUTF16Ranges.append(lineRange)
         }
 
         if !oldPlan.pipeTables.isEmpty || !newPlan.pipeTables.isEmpty {
@@ -475,6 +483,12 @@ public final class EditorDocumentState {
         rebuildCurrentPlan()
         let newPlan = currentPlan
 
+        func changes(to newPlan: ConcealmentPlan) -> [UTF16Range] {
+            changedLooks(
+                from: oldPlan, to: newPlan, past: safeOldRange, delta: deltaUTF16, columnsBefore: columnsBefore,
+                hasOtherLineCount: oldLineCount != newLineCount
+            )
+        }
         var extraDirtyRanges = changedLinks + leftByCaret.compactMap(UTF16Range.init(nsRange:)).compactMap {
             remapRange($0, past: safeOldRange, delta: deltaUTF16)
         }
@@ -490,6 +504,34 @@ public final class EditorDocumentState {
             }
         }
 
+        extraDirtyRanges += changes(to: newPlan)
+        if safeLower < newPlan.viewportUTF16Range.lowerBound, let line = engine.bridge.lineIndex(for: safeLower)?.rawValue {
+            // An undo can bring back more lines than a plan has, and the caret is then behind the last one.
+            let start = ConcealmentPlan.build(
+                engine: engine,
+                references: linkReferences,
+                lineRange: Self.clampedLineRange(
+                    lower: line - Self.recenterOverscanLines, upper: line + Self.recenterOverscanLines, lineCount: newLineCount
+                ),
+                selection: activeSelection,
+                openTableRow: openTableRow,
+                chromeMode: chromeMode
+            )
+            extraDirtyRanges += changes(to: start)
+        }
+        return coalescedParagraphNSRanges(for: extraDirtyRanges)
+    }
+
+    /// What `newPlan` shows in another way than `oldPlan` did before the edit.
+    private func changedLooks(
+        from oldPlan: ConcealmentPlan,
+        to newPlan: ConcealmentPlan,
+        past safeOldRange: UTF16Range,
+        delta deltaUTF16: Int,
+        columnsBefore: [UTF16Range: MeasuredTableColumns],
+        hasOtherLineCount: Bool
+    ) -> [UTF16Range] {
+        var extraDirtyRanges: [UTF16Range] = []
         let shiftedOldConcealed = Set(
             oldPlan.concealedSpans.compactMap { shift($0.range, past: safeOldRange, delta: deltaUTF16) }
         )
@@ -577,7 +619,7 @@ public final class EditorDocumentState {
                 let oldColumns = oldTable.flatMap(rangeOfMeasuredRows).flatMap { columnsBefore[$0] }
                 let newColumns = columns(of: newTable, in: newPlan, theme: .theme(for: chromeMode))
                 // Another width or alignment changes every row, and so does a new row, because it moves the stripes.
-                if oldLineCount != newLineCount
+                if hasOtherLineCount
                     || oldTable?.columnAlignments != newTable.columnAlignments
                     || oldColumns?.isSame(as: newColumns) != true
                 {
@@ -750,7 +792,7 @@ public final class EditorDocumentState {
             }
         }
 
-        return coalescedParagraphNSRanges(for: extraDirtyRanges)
+        return extraDirtyRanges
     }
 
     /// The text that looks different now that `labels` have a definition, or have none any more. Brackets show or hide
@@ -1203,6 +1245,16 @@ public final class EditorDocumentState {
             return .zero
         }
         return UTF8ByteRange(lowerBound: lowRange.lowerBound, upperBound: highRange.upperBound) ?? lowRange
+    }
+
+    /// The caret, or the end of a selection that stays in one line.
+    var caretInActiveLine: Int? {
+        guard let selection = activeSelection,
+              engine.bridge.lineIndex(for: selection.lowerBound) == engine.bridge.lineIndex(for: selection.upperBound)
+        else {
+            return nil
+        }
+        return selection.upperBound.rawValue
     }
 
     private func hasHangingMarker(on line: DocumentLineIndex, in plan: ConcealmentPlan) -> Bool {
@@ -1670,5 +1722,15 @@ public final class EditorDocumentState {
         let lowIndex = DocumentLineIndex(exact: clampedLow) ?? .zero
         let highIndex = DocumentLineIndex(exact: clampedHigh) ?? lowIndex
         return lowIndex...highIndex
+    }
+}
+
+private extension HangingMarginMarker {
+    /// Only the first line of code can be longer than the margin.
+    var followsTheCaret: Bool {
+        if case .fencedCodeOpening = kind {
+            return true
+        }
+        return false
     }
 }

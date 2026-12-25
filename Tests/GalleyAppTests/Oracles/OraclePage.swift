@@ -114,11 +114,7 @@ struct OraclePage {
 extension Shot {
     func commonColor(in box: Box) -> Color {
         var counts: [Color: Int] = [:]
-        for y in box.minY...max(box.minY, box.maxY) {
-            for x in box.minX...max(box.minX, box.maxX) {
-                counts[color(x, y), default: 0] += 1
-            }
-        }
+        forEachRun(in: box) { counts[$0, default: 0] += $1 }
         return counts.max { $0.value < $1.value }!.key
     }
 
@@ -126,12 +122,9 @@ extension Shot {
     func inkedPixels(in box: Box) -> Int {
         let ground = commonColor(in: box)
         var count = 0
-        for y in box.minY...max(box.minY, box.maxY) {
-            for x in box.minX...max(box.minX, box.maxX) {
-                let color = color(x, y)
-                if Self.differ(color, ground, by: 40), Self.contrast(color, ground) > 2 {
-                    count += 1
-                }
+        forEachRun(in: box) { color, length in
+            if Self.differ(color, ground, by: 40), Self.contrast(color, ground) > 2 {
+                count += length
             }
         }
         return count

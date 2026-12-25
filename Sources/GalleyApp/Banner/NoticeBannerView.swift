@@ -5,7 +5,8 @@ enum BannerNotice: Equatable {
     case unsavedText
     /// Galley opened nothing, because it had crashed twice right after its start.
     case safeStart
-    /// Another app wrote a version of the file that Galley doesn't show by itself: a very large one, or no text.
+    /// The file has a version that Galley doesn't show by itself: a very large one, or no text. Another app wrote it, or
+    /// another workspace did.
     case newerVersionNotShown
 
     var text: String {
@@ -15,7 +16,7 @@ enum BannerNotice: Equatable {
         case .safeStart:
             return "Galley did not start properly. Your documents and unsaved text are kept."
         case .newerVersionNotShown:
-            return "Another app changed this file, and the page shows the version from before."
+            return "This file has changed, and the page shows the version from before."
         }
     }
 

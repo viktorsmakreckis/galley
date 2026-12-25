@@ -112,6 +112,26 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertText(desk, "# C\n")
     }
 
+    /// The page of a folder that only misses its open file comes before the one of a missing Workspace.
+    func testClosingPrefersATextToThePageOfAFolder() throws {
+        let desk = try makeDesk(files.merging(["other/x.md": "# X\n"]) { $1 })
+        try desk.controller.openStandaloneFile(at: desk.url("c.md"))
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        try desk.controller.openStandaloneFile(at: desk.url("d.md"))
+        try desk.controller.openWorkspace(at: desk.url("other"), initialFileURL: desk.url("other/x.md"))
+        try desk.controller.saveSession()
+        try hide("notes/a.md", on: desk)
+        try FileManager.default.removeItem(at: desk.url("d.md"))
+        try desk.controller.restoreSession()
+
+        desk.press("w")
+        XCTAssertEqual(activeName(desk), "c.md")
+        assertText(desk, "# C\n")
+        desk.press("w")
+        XCTAssertEqual(activeName(desk), "notes")
+        assertPage(desk, about: "a.md")
+    }
+
     func testEveryWorkspaceCanBeReachedAndClosed() throws {
         let desk = try makeRestoredDesk { try FileManager.default.removeItem(at: $0.url("d.md")) }
         for (key, names) in [("}", ["c.md", "d.md", "notes"]), ("{", ["d.md", "c.md", "notes"])] {

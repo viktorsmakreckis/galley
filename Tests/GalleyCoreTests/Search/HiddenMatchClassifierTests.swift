@@ -79,6 +79,17 @@ final class HiddenMatchClassifierTests: XCTestCase {
         }
     }
 
+    /// The spaces of the second line belong to the list, and in the other paragraph to its text. No two paragraphs are
+    /// known where that changes the addresses, so this only shows that neither takes the answer of the other.
+    func testTheSameCharactersInAnotherContainerAreParsedOnTheirOwn() throws {
+        let paragraph = "[a](b\n  'cat')\n"
+        func parsedCount(_ text: String) throws -> Int {
+            try XCTUnwrap(HiddenMatchClassifier(.init(DualGrammarEngine(text)))).parsedCount
+        }
+        XCTAssertEqual(try parsedCount("- " + paragraph + "\n<!-- -->\n\n" + paragraph), 2)
+        XCTAssertEqual(try parsedCount(paragraph + "\n" + paragraph), 1)
+    }
+
     func testReusingAnswersLikeStartingAnew() throws {
         let pieces = [
             "[cat](cat)", "![cat](cat \"cat\")", "](", "](cat)", "[", "`", "\n", "\n\n", "\n> ", "\n- ", "\n    ", "\n```\n", "<", "\\",

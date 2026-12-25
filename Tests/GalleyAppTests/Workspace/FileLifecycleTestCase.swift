@@ -113,9 +113,13 @@ class FileLifecycleTestCase: XCTestCase {
                         )!
                     )
                 }
-                // Between two real events, AppKit ends the undo group.
-                RunLoop.current.run(until: Date())
+                finishEvent()
             }
+        }
+
+        /// Between two real events, AppKit ends the undo group.
+        func finishEvent() {
+            RunLoop.current.run(until: Date())
         }
 
         func compose(_ text: String) {
@@ -189,6 +193,22 @@ class FileLifecycleTestCase: XCTestCase {
         return delegate
     }
 
+    /// Mounts an empty disk image without showing it in the Finder.
+    func makeVolume(_ format: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-volume-\(UUID().uuidString)")
+        let volume = folder.appendingPathComponent("volume", isDirectory: true)
+        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let image = folder.appendingPathComponent("volume.dmg").path
+        try XCTSkipUnless(
+            hdiutil("create", "-size", "20m", "-fs", format, "-volname", "Galley", image)
+                && hdiutil("attach", "-nobrowse", "-mountpoint", volume.path, image),
+            "no \(format) volume here"
+        )
+        addTeardownBlock { _ = hdiutil("detach", "-force", volume.path) }
+        return volume
+    }
+
     func makeSlow(_ fileURL: URL) -> SlowDisk {
         let disk = SlowDisk(fileURL)
         addTeardownBlock { disk.remove() }
@@ -224,7 +244,11 @@ class FileLifecycleTestCase: XCTestCase {
         line: UInt = #line,
         _ condition: @escaping () -> Bool
     ) async throws {
-        for _ in 0..<500 where !condition() {
+        for _ in 0..<500 {
+            // `where` in the loop would skip rounds, but not end it.
+            if condition() {
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), what, line: line)
@@ -321,4 +345,15 @@ final class SlowDisk: NSObject, NSFilePresenter, @unchecked Sendable {
         gate.wait()
         gate.signal()
     }
+}
+
+func hdiutil(_ arguments: String...) -> Bool {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+    process.arguments = arguments + ["-quiet"]
+    guard (try? process.run()) != nil else {
+        return false
+    }
+    process.waitUntilExit()
+    return process.terminationStatus == 0
 }

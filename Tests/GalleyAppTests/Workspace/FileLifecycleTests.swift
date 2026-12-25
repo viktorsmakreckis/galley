@@ -326,8 +326,14 @@ final class FileLifecycleTests: FileLifecycleTestCase {
             XCTAssertEqual(desk.text, stays ? "edit # A\n" : "# Other\n", "\(answer)")
             XCTAssertEqual(try desk.contents("notes/a.md"), saved, "\(answer)")
             if stays {
+                XCTAssertTrue(desk.controller.isDocumentDirty)
+                XCTAssertFalse(desk.controller.workspaces.contains(where: \.isBeingSaved))
                 desk.editor.textView.undoManager?.undo()
                 XCTAssertEqual(desk.text, "# A\n")
+                // It was open for work, not on its way out.
+                desk.press("w")
+                try await waitUntil("closing it again") { desk.openFiles == ["other.md"] }
+                XCTAssertEqual(desk.questions.count, 1, "nothing is unsaved any more")
             }
         }
     }

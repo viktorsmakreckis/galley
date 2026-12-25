@@ -295,12 +295,18 @@ final class TypingUndoEditorTests: XCTestCase {
         }
     }
 
+    private func openSavedFile(_ text: String) throws -> EditorHarness {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("galley-undo-\(UUID().uuidString).md")
+        try Data(text.utf8).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let editor = openEditor("")
+        try editor.controller.loadFile(at: url)
+        editor.controller.stopWatching()
+        return editor
+    }
+
     private func predict(_ text: String, in editor: EditorHarness) {
-        editor.textView.setMarkedText(
-            NSAttributedString(string: text, attributes: [NSAttributedString.Key("NSTextCompletion"): true]),
-            selectedRange: NSRange(location: 0, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
-        )
+        editor.textView.predict(text)
         editor.finishEvent()
     }
 
@@ -316,7 +322,258 @@ final class TypingUndoEditorTests: XCTestCase {
         assertSteps(["The weather¦", "The we¦", "¦"], in: editor)
     }
 
+    func testUndoAndRedoNeverBringAPredictionBack() {
+        let editor = openEditor("")
+        type("The we", in: editor)
+        predict("ather", in: editor)
+        editor.undo()
+        XCTAssertEqual(editor.marked, "¦")
+        predict("ather", in: editor)
+        editor.redo()
+        XCTAssertEqual(editor.marked, "The we¦")
+        assertSteps(["The we¦", "¦"], in: editor)
+    }
+
+    /// Tab, for example, takes a prediction by ending the marked text. AppKit can also send it as typed text.
+    func testATakenPredictionIsTypedText() {
+        for takesIt: (EditorHarness) -> Void in [
+            { $0.textView.unmarkText() },
+            { $0.textView.insertText("ather", replacementRange: $0.textView.markedRange()) }
+        ] {
+            let editor = openEditor(" today")
+            type("The we", in: editor)
+            predict("ather", in: editor)
+            takesIt(editor)
+            editor.finishEvent()
+            type(" is", in: editor)
+            assertSteps(["The weather is¦ today", "¦ today"], in: editor)
+        }
+    }
+
+    func testMovingTheCaretAwayFromAPredictionKeepsUndoInPlace() {
+        let editor = openEditor(" today")
+        type("The we", in: editor)
+        predict("ather", in: editor)
+        editor.select(NSRange(location: 0, length: 0))
+        XCTAssertFalse(editor.textView.hasMarkedText())
+        let left = editor.text
+        editor.compose("´")
+        editor.finishEvent()
+        type("é", in: editor)
+        XCTAssertEqual(editor.text, "é" + left)
+        editor.undo()
+        XCTAssertEqual(editor.text, left)
+        editor.undo()
+        XCTAssertEqual(editor.text, " today")
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+        editor.redo()
+        XCTAssertEqual(editor.text, left)
+    }
+
+    func testAPredictionThatNobodyTookLeavesNoStepAndNoUnsavedText() throws {
+        let editor = try openSavedFile("text\n")
+        predict("ather", in: editor)
+        predict("", in: editor)
+        XCTAssertEqual(editor.text, "text\n")
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+        predict("here", in: editor)
+        type("a", in: editor)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true)
+        editor.undo()
+        XCTAssertEqual(editor.text, "text\n")
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+    }
+
+    /// Whatever happens to the marked text, only the letters of the prediction may ever be left out.
+    func testOtherLettersInThePlaceOfAPredictionAreText() throws {
+        let editor = try openSavedFile("text\n")
+        predict("ather", in: editor)
+        editor.textView.galleyTextStorage.replaceCharacters(in: editor.textView.markedRange(), with: "other")
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true)
+        XCTAssertEqual(editor.controller.textToKeep.fullString(), "othertext\n")
+        XCTAssertEqual(editor.controller.requestSave().text, "othertext\n")
+        editor.window.makeFirstResponder(nil)
+        XCTAssertEqual(editor.text, "othertext\n")
+    }
+
+    func testAPredictionGoesAwayWithTheFocus() throws {
+        let editor = try openSavedFile("text\n")
+        predict("ather", in: editor)
+        editor.window.makeFirstResponder(nil)
+        XCTAssertEqual(editor.text, "text\n")
+        XCTAssertFalse(editor.textView.hasMarkedText())
+        XCTAssertFalse(editor.textView.undoManager!.canUndo)
+        XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false)
+    }
+
+    /// An empty undo step is fine. Typed text that counts as saved is not.
+    func testAnEditAfterACompositionThatChangedNothingIsUnsaved() throws {
+        let nowhere = NSRange(location: NSNotFound, length: 0)
+        let ways: [(name: String, compose: (EditorHarness) -> Void)] = [
+            ("the same text in one event", {
+                $0.textView.setMarkedText("公園", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 2))
+                $0.textView.insertText("公園", replacementRange: nowhere)
+            }),
+            ("given up in one event", {
+                $0.compose("n")
+                $0.compose("")
+            }),
+            ("given up", {
+                $0.compose("n")
+                $0.finishEvent()
+                $0.compose("")
+            })
+        ]
+        for (name, compose) in ways {
+            let editor = try openSavedFile("公園 end\n")
+            editor.select(NSRange(location: 6, length: 0))
+            type("x", in: editor)
+            editor.select(NSRange(location: 2, length: 0))
+            wait(2_000, in: editor)
+            compose(editor)
+            editor.finishEvent()
+            XCTAssertEqual(editor.text, "公園 endx\n", name)
+            XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, true, name)
+            XCTAssertEqual(editor.textView.undoManager?.isUndoRegistrationEnabled, true, name)
+            type("abc", in: editor)
+            while editor.textView.undoManager!.canUndo {
+                editor.undo()
+            }
+            XCTAssertEqual(editor.text, "公園 end\n", name)
+            while editor.textView.undoManager!.canRedo {
+                editor.redo()
+            }
+            XCTAssertEqual(editor.text, "公園abc endx\n", name)
+        }
+    }
+
+    /// The composition replaced text, or it gave some. Then Undo has something to bring back.
+    func testACompositionThatChangedTheTextIsAStep() {
+        let editor = openEditor("one two")
+        editor.select(NSRange(location: 4, length: 3))
+        editor.compose("に")
+        editor.finishEvent()
+        editor.compose("")
+        editor.finishEvent()
+        XCTAssertEqual(editor.text, "one ")
+        editor.undo()
+        XCTAssertEqual(editor.text, "one two")
+        editor.select(NSRange(location: 0, length: 3))
+        editor.compose("123")
+        editor.finishEvent()
+        type("456", in: editor)
+        XCTAssertEqual(editor.text, "456 two")
+        editor.undo()
+        XCTAssertEqual(editor.text, "one two")
+    }
+
+    private enum Commit: CaseIterable {
+        case insertText, unmarkText, enter
+    }
+
+    /// An input method can take text again that is already there.
+    func testACompositionOverTextIsAStep() throws {
+        let cases: [(old: String, new: String)] = [
+            ("公園", "講演"), ("公園", "公"), ("公園", "公演会"), ("e", "é"), ("\u{212B}", "\u{C5}"), ("公園", "公園")
+        ]
+        for (old, new) in cases {
+            for commit in Commit.allCases {
+                for isSelected in [false, true] {
+                    let name = "\(old) to \(new), \(commit), selected \(isSelected)"
+                    let before = "x \(old) end\n"
+                    let after = "x \(new) end\n"
+                    let editor = try openSavedFile(before)
+                    let range = NSRange(location: 2, length: old.utf16.count)
+                    let nowhere = NSRange(location: NSNotFound, length: 0)
+                    editor.select(isSelected ? range : NSRange(location: NSMaxRange(range), length: 0))
+                    for (index, text) in ["ん", new].enumerated() {
+                        editor.textView.setMarkedText(
+                            text,
+                            selectedRange: NSRange(location: text.utf16.count, length: 0),
+                            replacementRange: isSelected || index > 0 ? nowhere : range
+                        )
+                        editor.finishEvent()
+                    }
+                    switch commit {
+                    case .insertText: editor.type(new)
+                    case .unmarkText: editor.textView.unmarkText()
+                    case .enter: editor.press(.enter)
+                    }
+                    editor.finishEvent()
+                    func assertText(_ expected: String, _ place: String) {
+                        // Swift takes the two ways to write `Å` for the same.
+                        XCTAssertEqual(Array(editor.text.utf16), Array(expected.utf16), "\(name), \(place)")
+                    }
+                    let isEdit = Array(old.utf16) != Array(new.utf16)
+                    assertText(after, "committed")
+                    XCTAssertTrue(editor.controller.bufferSyncState?.isDirty == true || !isEdit, name)
+                    XCTAssertTrue(editor.textView.undoManager!.canUndo || !isEdit, name)
+                    guard isEdit else {
+                        continue
+                    }
+                    editor.undo()
+                    assertText(before, "undo")
+                    XCTAssertEqual(editor.controller.bufferSyncState?.isDirty, false, name)
+                    editor.redo()
+                    assertText(after, "redo")
+                }
+            }
+        }
+    }
+
+    func testAYankIsAStepOfItsOwn() {
+        let editor = openEditor("")
+        type("ab", in: editor)
+        command(#selector(NSResponder.deleteToBeginningOfLine(_:)), in: editor)
+        type("cd ", in: editor)
+        command(#selector(NSResponder.yank(_:)), in: editor)
+        type("e", in: editor)
+        assertSteps(["cd abe¦", "cd ab¦", "cd ¦", "¦", "ab¦", "¦"], in: editor)
+    }
+
     // MARK: - Undo and Redo
+
+    func testUndoOfReturnBringsTheSelectionBack() {
+        for text in ["---\ntitle: one two\n---\n", "one two three\n", "- one two\n", "```\none two\n```\n"] {
+            let editor = openEditor(text)
+            editor.select(editor.range("two"))
+            let before = editor.marked
+            editor.press(.enter)
+            let after = editor.marked
+            XCTAssertNotEqual(after, before)
+            editor.undo()
+            XCTAssertEqual(editor.marked, before)
+            editor.redo()
+            XCTAssertEqual(editor.marked, after)
+        }
+    }
+
+    /// The text comes back with the caret far below, and its beginning lies outside the lines around that.
+    func testUndoOfALongDeletionBringsTheLookBackAboveIt() {
+        let lines = (0..<150).map { "Line \($0) of the log.\n\n" }.joined()
+        for (block, start) in [
+            ("| Name | Kind |\n| --- | --- |\n| a much longer name | two |\n| c | d |\n", "two |"),
+            ("Some **bold words** here\n", "words"),
+            ("```swift\nlet a = 1\nlet b = 2\n```\n", "let b")
+        ] {
+            let editor = openEditor("Top\n\n" + block + "\n" + lines)
+            func look() -> Shot {
+                editor.select(NSRange(location: 0, length: 0))
+                editor.textView.scrollToBeginningOfDocument(nil)
+                editor.layout()
+                let fragments = block.split(separator: "\n").map { editor.fragment(of: String($0)) }
+                return Shot(of: fragments, appearance: editor.textView.effectiveAppearance)
+            }
+            let before = look()
+            let from = editor.range(start).location
+            editor.select(NSRange(location: from, length: editor.range("Line 140").location - from))
+            command(#selector(NSResponder.deleteBackward(_:)), in: editor)
+            editor.undo()
+            XCTAssertEqual(look().rows(differingFrom: before), [], block)
+        }
+    }
 
     func testTypingAfterUndoOrRedoIsAStepOfItsOwn() {
         let editor = openEditor("")

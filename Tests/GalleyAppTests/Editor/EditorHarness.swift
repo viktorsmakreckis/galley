@@ -31,6 +31,17 @@ extension XCTestCase {
     }
 }
 
+extension GalleyTextView {
+    /// Shows a suggestion the way macOS does while somebody types.
+    func predict(_ text: String) {
+        setMarkedText(
+            NSAttributedString(string: text, attributes: [NSAttributedString.Key("NSTextCompletion"): true]),
+            selectedRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+    }
+}
+
 /// An editor in a window that counts as key, driven the way AppKit drives it.
 @MainActor
 final class EditorHarness {

@@ -340,6 +340,76 @@ final class ReadingPositionTests: XCTestCase {
         reader.finishEvent()
     }
 
+    /// An edit turned the last heading into text while it was at the top. The room below it goes when the reader scrolls
+    /// away, and with nothing else.
+    func testAFormerHeadingKeepsItsPlace() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        let lines = (1...3_000).map { $0 % 100 == 0 ? "## Part \($0 / 100)" : "Line \($0)" }.joined(separator: "\n") + "\n"
+        // Another width moves the end of the first one by more than a page.
+        let prose = Self.proseDocument(paragraphs: 100) + "\n## The end\n\nThe kettle is cold.\n"
+        let texts = [prose, Self.wrappedDocument(length: 260_000), lines]
+        for (index, text) in texts.enumerated() {
+            for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+                let file = try write(text, as: "\(index)-\(mode).md")
+                let reader = try Reader(file, mode: mode)
+                defer { reader.close() }
+                reader.editor.reducesMotion = { true }
+                let heading = try XCTUnwrap(reader.controller.symbols.last)
+                reader.controller.jumpToSymbol(heading)
+                reader.finishEvent()
+                reader.editor.setSelection(NSRange(location: heading.contentUTF16Range.lowerBound.rawValue, length: 0))
+                reader.textView.deleteBackward(nil)
+                reader.finishEvent()
+                reader.finishOutline()
+                XCTAssertNotEqual(reader.controller.symbols.last?.title, heading.title)
+
+                let top = reader.topLine
+                let uncovered = reader.screenLines.first { $0.top > 120 }
+                let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+                func setHeight(_ height: CGFloat) {
+                    reader.window.setContentSize(NSSize(width: 1_280, height: height))
+                }
+                func showOthers(_ count: Int) throws {
+                    for other in others.prefix(count) {
+                        try reader.controller.openStandaloneFile(at: other)
+                    }
+                    XCTAssertEqual(workspace.isDehydrated, count == 6)
+                    _ = try reader.controller.selectWorkspace(id: workspace.id)
+                }
+                let changes: [(String, () throws -> Void, () throws -> Void)] = [
+                    ("Find", { reader.editor.find.open() }, { reader.editor.find.close() }),
+                    ("Replace", { reader.editor.find.open(showingReplace: true) }, { reader.editor.find.close() }),
+                    ("banner", { self.showConflict(in: reader, file: file) }, { reader.editor.keepMyEdits() }),
+                    ("taller", { setHeight(900) }, { setHeight(800) }),
+                    ("lower", { setHeight(620) }, { setHeight(800) }),
+                    ("narrower", { reader.setWidth(1_000) }, { reader.setWidth(1_280) }),
+                    ("view mode", { reader.controller.toggleViewMode(nil) }, { reader.controller.toggleViewMode(nil) }),
+                    ("loaded", { try showOthers(1) }, {}),
+                    ("unloaded", { try showOthers(6) }, {})
+                ]
+                for (name, change, back) in changes {
+                    let place = "\(file.lastPathComponent), \(name)"
+                    try change()
+                    reader.finishEvent()
+                    if !["Find", "Replace", "banner"].contains(name) {
+                        assertStays(top, in: reader, place)
+                    } else if let uncovered {
+                        assertStays(uncovered, in: reader, place)
+                    }
+                    try back()
+                    reader.finishEvent()
+                    assertStays(top, in: reader, "\(place), and back")
+                }
+
+                for step in [-1_500, 1_500, 1_500, 1_500] {
+                    reader.turnWheel(by: step)
+                }
+                XCTAssertTrue(reader.isAtTheEnd, file.lastPathComponent)
+                XCTAssertLessThan(try XCTUnwrap(reader.topLine?.start), heading.utf16Range.lowerBound.rawValue, file.lastPathComponent)
+            }
+        }
+    }
+
     // MARK: - A place the reader has left
 
     /// A long paragraph on a wide page. The text then ends on another line than on a narrow page.
@@ -493,6 +563,44 @@ final class ReadingPositionTests: XCTestCase {
             _ = try reader.controller.selectWorkspace(id: workspace.id)
             reader.finishEvent()
             assertStays(before, in: reader, "\(place), after it was unloaded")
+        }
+    }
+
+    /// The room for the last heading stood in for height that AppKit had not counted yet, and the text ended halfway down.
+    func testTheEndOfAnUnloadedWorkspaceIsNotBlank() throws {
+        let others = try (1...6).map { try write("# Other \($0)\n", as: "other-\($0).md") }
+        let files = try [60_000, 90_000, 260_000].map { try write(Self.wrappedDocument(length: $0), as: "\($0).md") }
+        try forEachPlace(of: files, shares: [0.8]) { reader, place in
+            let workspace = try XCTUnwrap(reader.controller.activeWorkspace)
+            let lineCount = reader.lineCount
+            @MainActor func assertFull(_ moment: String) {
+                guard let first = reader.lines.first, let last = reader.lines.last else {
+                    return XCTFail("\(place), \(moment): the page is blank")
+                }
+                XCTAssertTrue(first.number == 1 || first.top <= 1, "\(place), \(moment): nothing above \(first)")
+                XCTAssertTrue(last.number == lineCount || last.bottom >= reader.pageHeight - 1, "\(place), \(moment): nothing below \(last)")
+            }
+            for withScroller in [false, true] {
+                reader.scroll(to: 0.8)
+                for other in others {
+                    try reader.controller.openStandaloneFile(at: other)
+                }
+                XCTAssertTrue(workspace.isDehydrated)
+                _ = try reader.controller.selectWorkspace(id: workspace.id)
+                reader.finishEvent()
+                assertFull("back")
+                if withScroller {
+                    reader.jump(to: 1)
+                    assertFull("scroller at the bottom")
+                }
+                for step in 1...20 {
+                    reader.turnWheel(by: 4_000)
+                    assertFull("step \(step)")
+                }
+                XCTAssertTrue(reader.isAtTheEnd, place)
+                // Before this, every height is a guess of TextKit.
+                XCTAssertEqual(reader.lines.last?.number, lineCount, "\(place): more than a page of room below the text")
+            }
         }
     }
 

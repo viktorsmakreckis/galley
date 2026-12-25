@@ -6,6 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 MODE="full"
 SANITIZER=""
+PRINT_TESTS=0
 TRIALS=5
 REPORT_PATH="$REPO_ROOT/.build/oracle-report.json"
 SCREENSHOTS_DIR="$REPO_ROOT/.build/oracle-screenshots"
@@ -23,6 +24,8 @@ Options:
   --headless-ci            Headless CI mode for runners lacking TCC Accessibility/GUI or bare-metal perf isolation.
                            Leaves out the TSan and ASan gates, which CI runs at the same time with --sanitizer
   --sanitizer <name>       Run only the TSan (thread) or ASan (address) gate
+  --print-tests            Print which tests of the suite this script runs, as a pattern for swift test, and do
+                           nothing else. CI leaves these out of its other job on the same system
   --trials <N>             Trial sweeps for xctrace-audit.sh in full mode (default: 5)
   --output <path>          Report JSON output path (default: .build/oracle-report.json)
   --screenshots-dir <dir>  Directory for PNG screenshots (default: .build/oracle-screenshots)
@@ -39,6 +42,10 @@ while [[ $# -gt 0 ]]; do
         --sanitizer)
             SANITIZER="${2:?Missing value for --sanitizer}"
             shift 2
+            ;;
+        --print-tests)
+            PRINT_TESTS=1
+            shift
             ;;
         --trials)
             TRIALS="${2:?Missing value for --trials}"
@@ -75,7 +82,7 @@ fi
 
 cd "$REPO_ROOT"
 
-SANITIZER_FILTER="FileSystemTests|MovedAndDeletedFileTests|WorktreeTests|WorktreeLinkTests|BackgroundWalkAndSymlinkTreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|SymlinkSaveTests|FindAndFilesTests|DocumentSearchTests"
+SANITIZER_FILTER="FileSystemTests|MovedAndDeletedFileTests|WorktreeTests|WorktreeLinkTests|BackgroundWalkAndSymlinkTreeTests|FileLifecycleTests|SaveTargetTests|SlowSaveTests|SymlinkSaveTests|FindAndFilesTests|DocumentSearchTests|CrashRecoveryAndStuckSaveTests|RecoveryStoreTests"
 # Lays out a single paragraph of 50,000 lines, which takes half an hour under TSan on a CI runner.
 SANITIZER_SKIP="SlowSaveTests/testASaveWritesTheTextItBeganWith"
 TSAN_GATE=(swift test --scratch-path .build/tsan --sanitize=thread --filter "$SANITIZER_FILTER" --skip "$SANITIZER_SKIP")
@@ -90,7 +97,7 @@ if [[ -n "$SANITIZER" ]]; then
     python3 "$SCRIPT_DIR/generate-corpus.py"
     SANITIZER_LOG="$REPO_ROOT/.build/sanitizer-$SANITIZER.log"
     "$SCRIPT_DIR/run-with-watchdog.sh" -- "${GATE[@]}" 2>&1 | tee "$SANITIZER_LOG"
-    if ! grep -q "Test Case '.*' passed" "$SANITIZER_LOG" || grep "Test Case '.*' skipped" "$SANITIZER_LOG"; then
+    if ! "$SCRIPT_DIR/check-test-log.sh" "$SANITIZER_LOG" || grep "Test Case '.*' skipped" "$SANITIZER_LOG"; then
         echo "The $SANITIZER sanitizer gate must run its tests and skip none" >&2
         exit 1
     fi
@@ -306,6 +313,26 @@ named_tests() {
     grep -oE '(full:)?[A-Za-z0-9]+Tests/test[A-Za-z0-9]+' "$1" | grep -v -e '^full:' -e 'OraclesTests/' | sort -u | paste -sd '|' -
 }
 
+# What the oracles ask of the suite. Many tests stand in more than one line, so they all run once, in one step, and
+# each line then looks up its own results.
+TEST_GROUPS="$RUN_TMP_DIR/test-groups.txt"
+cat > "$TEST_GROUPS" <<EOF
+unit_oracles_tests OraclesTests
+oracle1_tests CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|SharedFileTests|AppQuitTests|OraclesTests/testOracle1LosslessGitEndToEndFlow
+oracle2_tests SyntaxLiveTests|OraclesTests/testOracle2IncrementalCSTAndDocumentSymbolsParity
+oracle3_tests OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping|ScrollAndFreezeRegressionTests/testWheel
+oracle4_tests WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow
+oracle5_live_tests SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow
+oracle6_tests PanelsTests|OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity
+v11_tests $(named_tests "$V11_CLAUSES")
+v12_tests $(named_tests "$V12_CLAUSES")
+EOF
+SUITE_TESTS="$(cut -d ' ' -f 2 "$TEST_GROUPS" | paste -sd '|' -)"
+if [[ "$PRINT_TESTS" -eq 1 ]]; then
+    echo "$SUITE_TESTS"
+    exit 0
+fi
+
 LOGS_DIR="$(dirname "$REPORT_PATH")/oracle-logs"
 
 # Runs a test five times at once, each time with another fifth of the seeds, because one part after another takes
@@ -345,13 +372,10 @@ run_step "preflight_corpus" python3 "$REPO_ROOT/scripts/generate-corpus.py"
 run_step "preflight_build_release_app" "$REPO_ROOT/scripts/build-app.sh" release
 run_step "preflight_codesign" codesign --verify --strict "$REPO_ROOT/.build/release/Galley.app"
 run_step "preflight_galleycore_no_appkit" check_galley_core_no_appkit
-run_step "unit_oracles_tests" swift test -c release --filter OraclesTests
+run_step "suite_tests" swift test -c release --filter "$SUITE_TESTS"
 
-run_step "oracle1_tests" swift test -c release --filter "CodecLiveTests|SlowSaveTests|FileLifecycleTests|VersionChoiceTests|SharedFileTests|AppQuitTests|OraclesTests/testOracle1LosslessGitEndToEndFlow"
 run_step "oracle1_live_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle1_chrome_probe" "$APP_BIN" --open .build/test-corpus/git_torture --chrome-live-probe --smoke-exit
-
-run_step "oracle2_tests" swift test -c release --filter "SyntaxLiveTests|OraclesTests/testOracle2IncrementalCSTAndDocumentSymbolsParity"
 
 BENCH_ENV=(GALLEY_BENCH=1)
 if [[ "$MODE" == "headless_ci" ]]; then
@@ -361,30 +385,24 @@ fi
 run_step "oracle3_showcase_probe" "$APP_BIN" --open .build/test-corpus/markdown/showcase_sample.md --live-probe --smoke-exit
 run_step "oracle3_unicode_probe" "$APP_BIN" --open .build/test-corpus/markdown/hostile_unicode.md --live-probe --smoke-exit
 sleep 1
-# Opening a long document lays out only what is near the screen, and the wheel shows every line once, in order.
-ORACLE3_FILTER="EditorPerfTests|OraclesTests/testOracle3TextKit2ConcealmentScrollJumpAndScoping|ScrollAndFreezeRegressionTests/testWheel"
+ORACLE3_FILTER="EditorPerfTests"
 if [[ "$MODE" == "full" ]]; then
     ORACLE3_FILTER+="|DocumentSearchPerfTests"
 fi
-run_step "oracle3_perf_and_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
+run_step "oracle3_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "$ORACLE3_FILTER"
 
-run_step "oracle4_tests" swift test -c release --filter "WorktreeLiveTests|FileSystemLiveTests|OraclesTests/testOracle4WorktreeGitIgnoreSymlinksAndConflictBannerFlow"
 if [[ "$MODE" == "full" ]]; then
     run_step "sanitizer_tsan" "${TSAN_GATE[@]}"
     run_step "sanitizer_asan" "${ASAN_GATE[@]}"
 fi
 
-run_step "oracle5_live_tests" swift test -c release --filter "SearchLiveTests|OraclesTests/testOracle5QuickSwitcherAndWorkspaceSwitchCrossSubsystemFlow"
 run_step "oracle5_perf_tests" env "${BENCH_ENV[@]}" swift test -c release --filter "PanelsPerfTests|WorkspacePerfTests"
 
 run_step "oracle6_input_probe" "$APP_BIN" --input-live-probe --smoke-exit
-run_step "oracle6_tests" swift test -c release --filter "PanelsTests|OraclesTests/testOracle6NativeAppKitInputIMEAXAndCommandParity"
 
 APPEARANCE_DIR="$SCREENSHOTS_DIR/appearance"
 rm -rf "$APPEARANCE_DIR"
 run_step "v11_appearance_probe" "$APP_BIN" --appearance-live-probe --appearance-screenshots "$APPEARANCE_DIR" --smoke-exit
-run_step "v11_tests" swift test -c release --filter "$(named_tests "$V11_CLAUSES")"
-run_step "v12_tests" swift test -c release --filter "$(named_tests "$V12_CLAUSES")"
 
 if [[ "$MODE" == "full" ]]; then
     run_step "v12_random_sessions" run_parts random-sessions 300 "..<" GALLEY_SESSIONS \
@@ -435,7 +453,8 @@ python3 - \
     "$SHOT_OUTLINE" \
     "$APPEARANCE_DIR" \
     "$V11_CLAUSES" \
-    "$V12_CLAUSES" <<'PY'
+    "$V12_CLAUSES" \
+    "$TEST_GROUPS" <<'PY'
 import datetime
 import glob
 import json
@@ -459,6 +478,7 @@ for surface in ("technical-ide", "monospace-writer"):
         shot_paths[name.replace("-", "_")] = os.path.join(sys.argv[9], f"{name}.png")
 v11_clauses_path = sys.argv[10]
 v12_clauses_path = sys.argv[11]
+test_groups_path = sys.argv[12]
 
 def load_step(step_id):
     rc_path = os.path.join(results_dir, f"{step_id}.rc")
@@ -471,21 +491,18 @@ def load_step(step_id):
         log = f.read()
     return {"ran": True, "exit_code": rc, "log": log}
 
-def parse_xctest_summary(log):
-    executed = 0
-    failures = 0
-    skipped = 0
-    for m in re.finditer(r"Test Case '-\[[^\]]+\]' (passed|failed|skipped)", log):
-        status = m.group(1)
-        executed += 1
-        if status == "failed":
-            failures += 1
-        elif status == "skipped":
-            skipped += 1
+def parse_xctest_summary(log, pattern=""):
+    """Counts the tests whose name matches, the way `swift test --filter` does. One that never ended has failed."""
+    results = {}
+    for m in re.finditer(r"Test Case '-\[(\S+) (\w+)\]' (started|passed|failed|skipped)", log):
+        name = f"{m.group(1)}/{m.group(2)}"
+        if re.search(pattern, name):
+            results[name] = m.group(3)
+    statuses = list(results.values())
     return {
-        "executed": executed,
-        "failures": failures,
-        "skipped": skipped,
+        "executed": len(statuses),
+        "failures": statuses.count("failed") + statuses.count("started"),
+        "skipped": statuses.count("skipped"),
     }
 
 def parse_kv_line(log, prefix):
@@ -540,8 +557,6 @@ steps = {
     name: load_step(name)
     for name in [
         "v11_appearance_probe",
-        "v11_tests",
-        "v12_tests",
         "v12_random_sessions",
         "v12_text_sessions",
         "v12_random_lists",
@@ -549,21 +564,16 @@ steps = {
         "preflight_build_release_app",
         "preflight_codesign",
         "preflight_galleycore_no_appkit",
-        "unit_oracles_tests",
-        "oracle1_tests",
+        "suite_tests",
         "oracle1_live_probe",
         "oracle1_chrome_probe",
-        "oracle2_tests",
         "oracle3_showcase_probe",
         "oracle3_unicode_probe",
-        "oracle3_perf_and_tests",
-        "oracle4_tests",
+        "oracle3_perf_tests",
         "sanitizer_tsan",
         "sanitizer_asan",
-        "oracle5_live_tests",
         "oracle5_perf_tests",
         "oracle6_input_probe",
-        "oracle6_tests",
         "xctrace_audit",
         "oracle6_ax_inspect",
         "screenshot_technical_ide",
@@ -571,6 +581,16 @@ steps = {
         "screenshot_floating_outline",
     ]
 }
+
+suite_log = steps["suite_tests"]["log"]
+suite_groups = {}
+with open(test_groups_path, "r", encoding="utf-8") as f:
+    for line in f:
+        group, pattern = line.split()
+        suite_groups[group] = parse_xctest_summary(suite_log, pattern)
+
+def all_passed(tests, at_least=1):
+    return tests["executed"] >= at_least and tests["failures"] == 0 and tests["skipped"] == 0
 
 xctrace_data = None
 xctrace_pass = False
@@ -584,26 +604,22 @@ oracle_test_count = 0
 for path in glob.glob("Tests/GalleyAppTests/Oracles/*.swift"):
     with open(path, "r", encoding="utf-8") as f:
         oracle_test_count += len(re.findall(r"^    func test", f.read(), re.MULTILINE))
-unit_stats = parse_xctest_summary(steps["unit_oracles_tests"]["log"])
+unit_stats = suite_groups["unit_oracles_tests"]
 preflight_ok = (
     steps["preflight_corpus"]["exit_code"] == 0
     and steps["preflight_build_release_app"]["exit_code"] == 0
     and steps["preflight_codesign"]["exit_code"] == 0
     and steps["preflight_galleycore_no_appkit"]["exit_code"] == 0
-    and steps["unit_oracles_tests"]["exit_code"] == 0
+    and steps["suite_tests"]["exit_code"] == 0
     and unit_stats["executed"] == oracle_test_count
-    and unit_stats["failures"] == 0
-    and unit_stats["skipped"] == 0
+    and all_passed(unit_stats)
 )
 
-o1_tests = parse_xctest_summary(steps["oracle1_tests"]["log"])
+o1_tests = suite_groups["oracle1_tests"]
 o1_live = parse_kv_line(steps["oracle1_live_probe"]["log"], "live_probe_summary")
 o1_chrome = parse_kv_line(steps["oracle1_chrome_probe"]["log"], "chrome_live_probe_summary")
 o1_pass = (
-    steps["oracle1_tests"]["exit_code"] == 0
-    and o1_tests["executed"] >= 2
-    and o1_tests["failures"] == 0
-    and o1_tests["skipped"] == 0
+    all_passed(o1_tests, at_least=2)
     and steps["oracle1_live_probe"]["exit_code"] == 0
     and o1_live.get("byte_identical") == "true"
     and o1_live.get("ok") == "true"
@@ -611,18 +627,14 @@ o1_pass = (
     and o1_chrome.get("ok") == "true"
 )
 
-o2_tests = parse_xctest_summary(steps["oracle2_tests"]["log"])
-o2_pass = (
-    steps["oracle2_tests"]["exit_code"] == 0
-    and o2_tests["executed"] >= 4
-    and o2_tests["failures"] == 0
-    and o2_tests["skipped"] == 0
-)
+o2_tests = suite_groups["oracle2_tests"]
+o2_pass = all_passed(o2_tests, at_least=4)
 
 o3_showcase = parse_kv_line(steps["oracle3_showcase_probe"]["log"], "live_probe_summary")
 o3_unicode = parse_kv_line(steps["oracle3_unicode_probe"]["log"], "live_probe_summary")
-o3_tests = parse_xctest_summary(steps["oracle3_perf_and_tests"]["log"])
-o3_benches = parse_bench_lines(steps["oracle3_perf_and_tests"]["log"])
+o3_tests = suite_groups["oracle3_tests"]
+o3_perf = parse_xctest_summary(steps["oracle3_perf_tests"]["log"])
+o3_benches = parse_bench_lines(steps["oracle3_perf_tests"]["log"])
 o3_xctrace_ok = True
 o3_xctrace_metrics = {"status": "skipped_headless_ci"}
 if mode == "full":
@@ -652,14 +664,13 @@ o3_pass = (
     and o3_unicode.get("tk1_switches") == "0"
     and o3_unicode.get("unsupported_attrs") == "0"
     and o3_unicode.get("ok") == "true"
-    and steps["oracle3_perf_and_tests"]["exit_code"] == 0
-    and o3_tests["executed"] >= 4
-    and o3_tests["failures"] == 0
-    and o3_tests["skipped"] == 0
+    and all_passed(o3_tests, at_least=2)
+    and steps["oracle3_perf_tests"]["exit_code"] == 0
+    and all_passed(o3_perf, at_least=4)
     and o3_xctrace_ok
 )
 
-o4_tests = parse_xctest_summary(steps["oracle4_tests"]["log"])
+o4_tests = suite_groups["oracle4_tests"]
 tsan_tests = parse_xctest_summary(steps["sanitizer_tsan"]["log"])
 asan_tests = parse_xctest_summary(steps["sanitizer_asan"]["log"])
 tsan_pass = (
@@ -687,18 +698,15 @@ if mode == "full":
     }
 
 o4_pass = (
-    steps["oracle4_tests"]["exit_code"] == 0
-    and o4_tests["executed"] >= 6
-    and o4_tests["failures"] == 0
-    and o4_tests["skipped"] == 0
+    all_passed(o4_tests, at_least=6)
     and "FAIL" not in (tsan_status, asan_status)
     and o4_xctrace_ok
 )
 
-o5_live = parse_xctest_summary(steps["oracle5_live_tests"]["log"])
+o5_live = suite_groups["oracle5_live_tests"]
 o5_perf = parse_xctest_summary(steps["oracle5_perf_tests"]["log"])
 o5_benches = parse_bench_lines(steps["oracle5_perf_tests"]["log"])
-top3_match = re.search(r"Top-3=([0-9.]+)%\s+\((\d+)/(\d+)\)", steps["oracle5_live_tests"]["log"])
+top3_match = re.search(r"Top-3=([0-9.]+)%\s+\((\d+)/(\d+)\)", suite_log)
 top3_pct = float(top3_match.group(1)) if top3_match else None
 o5_xctrace_ok = True
 o5_xctrace_metrics = {"status": "skipped_headless_ci"}
@@ -722,20 +730,15 @@ if mode == "full":
         o5_xctrace_metrics = {"status": "FAIL"}
 
 o5_pass = (
-    steps["oracle5_live_tests"]["exit_code"] == 0
-    and o5_live["executed"] >= 2
-    and o5_live["failures"] == 0
-    and o5_live["skipped"] == 0
+    all_passed(o5_live, at_least=2)
     and (top3_pct is not None and top3_pct >= 85.0)
     and steps["oracle5_perf_tests"]["exit_code"] == 0
-    and o5_perf["executed"] >= 2
-    and o5_perf["failures"] == 0
-    and o5_perf["skipped"] == 0
+    and all_passed(o5_perf, at_least=2)
     and o5_xctrace_ok
 )
 
 o6_input = parse_kv_line(steps["oracle6_input_probe"]["log"], "input_live_probe_summary")
-o6_tests = parse_xctest_summary(steps["oracle6_tests"]["log"])
+o6_tests = suite_groups["oracle6_tests"]
 o6_ax_ok = True
 o6_ax_report = {"status": "skipped_headless_ci"}
 if mode == "full":
@@ -772,10 +775,7 @@ o6_pass = (
     and o6_input.get("tk1") == "0"
     and o6_input.get("unsupported") == "0"
     and o6_input.get("ok") == "true"
-    and steps["oracle6_tests"]["exit_code"] == 0
-    and o6_tests["executed"] >= 2
-    and o6_tests["failures"] == 0
-    and o6_tests["skipped"] == 0
+    and all_passed(o6_tests, at_least=2)
     and o6_ax_ok
 )
 
@@ -792,7 +792,7 @@ SINGLE_ACTION_BENCHMARKS = [
     "Workspace.hostile_50k.return_to_unloaded",
     "GalleyEditor.hostile_50k.far_caret_jump",
 ]
-caret_benches = parse_bench_lines(steps["unit_oracles_tests"]["log"])
+caret_benches = parse_bench_lines(suite_log)
 freeze_benches = {
     name: {**o3_benches, **o5_benches, **caret_benches}.get(name, {}).get("max_ms") for name in SINGLE_ACTION_BENCHMARKS
 }
@@ -831,8 +831,8 @@ def read_clauses(path):
 
 v11_clauses = read_clauses(v11_clauses_path)
 v12_clauses = read_clauses(v12_clauses_path)
-v11_pass = all(c["status"] != "FAIL" for c in v11_clauses) and steps["v11_tests"]["exit_code"] == 0
-v12_pass = all(c["status"] != "FAIL" for c in v12_clauses) and steps["v12_tests"]["exit_code"] == 0
+v11_pass = all(c["status"] != "FAIL" for c in v11_clauses) and all_passed(suite_groups["v11_tests"])
+v12_pass = all(c["status"] != "FAIL" for c in v12_clauses) and all_passed(suite_groups["v12_tests"])
 
 screenshots = {k: check_png(p) for k, p in shot_paths.items()}
 screenshots_ok = (
@@ -867,7 +867,7 @@ report = {
         "codesign_strict_verified": steps["preflight_codesign"]["exit_code"] == 0,
         "galley_core_zero_appkit": steps["preflight_galleycore_no_appkit"]["exit_code"] == 0,
         "unit_oracles_tests": {
-            "exit_code": steps["unit_oracles_tests"]["exit_code"],
+            "exit_code": steps["suite_tests"]["exit_code"],
             **unit_stats,
         },
     },
@@ -888,6 +888,7 @@ report = {
             "showcase_live_probe": o3_showcase,
             "unicode_live_probe": o3_unicode,
             "tests": o3_tests,
+            "perf_tests": o3_perf,
             "benchmarks": o3_benches,
             "xctrace": o3_xctrace_metrics,
         },

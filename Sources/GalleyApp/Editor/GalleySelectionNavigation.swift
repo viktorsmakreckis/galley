@@ -140,7 +140,7 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
 
     /// Takes hidden Markdown off the end of selected text, such as the `**` after a bold word.
     private func trimmed(_ selections: [NSTextSelection]) -> [NSTextSelection] {
-        selections.map { selection in
+        selections.map(withWholeEscape).map { selection in
             guard let range = selection.textRanges.first, !range.isEmpty,
                   let row = fragment(at: range.endLocation), row.isRenderedTableRow,
                   let end = location(at: row.endOfFinishedText(before: offset(of: range.endLocation))),
@@ -151,6 +151,17 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
             }
             return NSTextSelection(range: text, affinity: selection.affinity, granularity: selection.granularity)
         }
+    }
+
+    private func withWholeEscape(_ selection: NSTextSelection) -> NSTextSelection {
+        guard let range = selection.textRanges.first, !range.isEmpty, let row = fragment(at: range.location),
+              let start = location(at: row.startOfEscape(at: offset(of: range.location))),
+              start.compare(range.location) == .orderedAscending,
+              let text = NSTextRange(location: start, end: range.endLocation)
+        else {
+            return selection
+        }
+        return NSTextSelection(range: text, affinity: selection.affinity, granularity: selection.granularity)
     }
 
     // MARK: Up and Down
@@ -167,6 +178,9 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
         let origin: Place
         /// Where Up and Down left the caret.
         var caret: Place
+        /// The caret before the last step with Shift, when that step found no more lines and went to the start or end of
+        /// the text.
+        var beforeEdge: Place?
     }
 
     private struct Line {
@@ -221,11 +235,19 @@ final class GalleySelectionNavigation: NSTextSelectionNavigation {
             )
         }
         var column = column ?? Column(x: x(of: caret, on: line), origin: caret, caret: caret)
-        if let next = next(to: line, isDown: isDown, atX: column.x) {
+        let beforeEdge = extending ? column.beforeEdge : nil
+        column.beforeEdge = nil
+        if let beforeEdge, isDown != (column.caret.offset > 0) {
+            column.caret = beforeEdge
+        } else if let next = next(to: line, isDown: isDown, atX: column.x) {
             let isBack = self.line(of: column.origin).map { $0.fragment === next.fragment && $0.number == next.number } ?? false
             column.caret = isBack ? column.origin : place(on: next, atX: column.x)
         } else {
-            column.caret = Place(offset: isDown ? lengthOfText : 0, isAtLineEnd: false)
+            let edge = isDown ? lengthOfText : 0
+            if extending {
+                column.beforeEdge = column.caret.offset == edge ? beforeEdge : column.caret
+            }
+            column.caret = Place(offset: edge, isAtLineEnd: false)
         }
         self.column = column
         guard let end = location(at: column.caret.offset) else {

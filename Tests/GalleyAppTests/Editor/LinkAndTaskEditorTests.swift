@@ -312,6 +312,10 @@ final class LinkAndTaskEditorTests: XCTestCase {
         XCTAssertNil(tip, "another window")
         editor.window.isKey = true
         try await openTip()
+        editor.controller.loadDocument(text: editor.text.replacingOccurrences(of: "now", with: "then"), stabilize: true)
+        XCTAssertNil(tip, "another page")
+        editor.layout()
+        try await openTip()
         let last = try XCTUnwrap(editor.textView.linkTip.panel)
         editor.window.contentView = nil
         XCTAssertFalse(last.isVisible, "the editor is gone")

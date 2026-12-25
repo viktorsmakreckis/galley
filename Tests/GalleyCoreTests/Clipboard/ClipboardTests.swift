@@ -352,6 +352,13 @@ final class ClipboardTests: XCTestCase {
             ("<!DOCTYPE html>\n\nAfter", "<p>After</p>"),
             ("> <!-- internal\n> note -->\n> said", "<blockquote><p>said</p></blockquote>"),
             ("- <div>\n  日本語 text\n  </div>", "<ul><li>日本語 text</li></ul>"),
+            // A blank line ends the block, but not the comment.
+            ("<div>\n<!-- internal\n\ninternal note -->\nA\n</div>\n\nB", "<p>A</p><p>B</p>"),
+            ("<div><!-- a\n\n```\ninternal\n```\n\n- internal\n- note --> A\n- B", "<ul><li>A</li><li>B</li></ul>"),
+            ("<div>A <!-- never closed\n\nB\n\n<!-- internal --> C", "<p>A</p><p>B</p><p>C</p>"),
+            ("<div>A <!-- never closed\n\nB", "<p>A</p><p>B</p>"),
+            ("<div><? x > A</div>", "<p>A</p>"),
+            ("<div><? internal > 1 ?> A</div>", "<p>A</p>"),
         ]
         for (markdown, html) in cases {
             let payload = try renderAll(markdown)

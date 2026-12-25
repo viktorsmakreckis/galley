@@ -80,7 +80,7 @@ public struct SessionStore: Sendable {
 
     public let fileURL: URL
 
-    /// Where `load` keeps a copy of a session file it can't make sense of.
+    /// Where `load` keeps a session file it can't make sense of, or can't read.
     var damagedFileURL: URL {
         fileURL.appendingPathExtension("damaged")
     }
@@ -110,6 +110,7 @@ public struct SessionStore: Sendable {
             diagnostics.append(
                 SessionDiagnostic(reason: .ioFailure(message: error.localizedDescription))
             )
+            moveUnreadableFileAside()
             return SessionLoadResult(
                 source: .fallbackToEmpty,
                 snapshot: .empty,
@@ -131,6 +132,14 @@ public struct SessionStore: Sendable {
             snapshot: parsed.snapshot,
             diagnostics: diagnostics + parsed.diagnostics
         )
+    }
+
+    /// The next save would replace the file. It can't be copied, but it can get another name. Nothing replaces a folder.
+    private func moveUnreadableFileAside() {
+        var info = stat()
+        if lstat(fileURL.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR {
+            _ = Darwin.rename(fileURL.path, damagedFileURL.path)
+        }
     }
 
     public func load(data: Data) -> SessionLoadResult {

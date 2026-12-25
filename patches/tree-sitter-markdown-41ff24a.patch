@@ -1,10 +1,14 @@
-Four fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
+Eight fixes for GFM on top of tree-sitter-markdown 41ff24a (v0.5.4).
 Apply them with scripts/regenerate-markdown-parser.sh.
 
 1. grammar.js: a table cell may be empty, as in `||b|` and `|a|||`.
 2. scanner.c: every cell of a delimiter row needs a '-', so `|  |  |` is an ordinary row.
 3. scanner.c: a list right below text starts only with the number 1, so `1986. A year` stays text and `01.` is a list.
 4. scanner.c: every list marker ends a table, also `2.` and an empty item.
+5. scanner.c: a row of dashes inside a table is an ordinary row, not the start of another table.
+6. scanner.c: the header of a table with one column needs no closing pipe, as in `| A`.
+7. scanner.c: `- |` below text is a list item, not the row of dashes of a table.
+8. scanner.c: blanks at the very end of the text can end a table row, as in `| `.
 
 --- a/tree-sitter-markdown/grammar.js
 +++ b/tree-sitter-markdown/grammar.js
@@ -46,9 +50,36 @@ Apply them with scripts/regenerate-markdown-parser.sh.
          if (digits <= 9) {
              bool dot = false;
              bool parenthesis = false;
-@@ -1335,10 +1339,10 @@
+@@ -1277,6 +1281,8 @@
+         } else {
+             if (lexer->lookahead != ' ' && lexer->lookahead != '\t') {
+                 ending_pipe = false;
++                // Galley: upstream never sets this, and so refuses `| A`.
++                empty = false;
+             }
+             if (lexer->lookahead == '\\') {
+                 advance(s, lexer);
+@@ -1328,17 +1334,27 @@
+ 
+     // check if delimiter row has the same number of cells and at least one pipe
+     size_t delimiter_cell_count = 0;
++    // Galley: the grammar wants a pipe behind a cell, and `---` below `| A` is
++    // the line of a heading.
++    bool delimiter_pipe = false;
++    // Galley: `- |` is a list item, unless it is indented like code.
++    bool may_be_item = true;
++    size_t spaces = s->indentation;
+     if (lexer->lookahead == '|') {
++        may_be_item = false;
+         advance(s, lexer);
+     }
+     for (;;) {
          while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-             advance(s, lexer);
+-            advance(s, lexer);
++            spaces += advance(s, lexer);
++        }
++        if (spaces >= 4 || lexer->lookahead != '-') {
++            may_be_item = false;
          }
 +        // Every cell of a delimiter row has at least one '-'. Without this check
 +        // an empty row such as `|  |  |` turns the row above it into a header.
@@ -60,16 +91,52 @@ Apply them with scripts/regenerate-markdown-parser.sh.
          }
          if (lexer->lookahead == ':') {
              advance(s, lexer);
-@@ -1365,7 +1369,7 @@
+@@ -1350,6 +1366,11 @@
+         while (lexer->lookahead == '-') {
+             had_one_minus = true;
+             advance(s, lexer);
++            if (may_be_item &&
++                (lexer->lookahead == ' ' || lexer->lookahead == '\t')) {
++                return false;
++            }
++            may_be_item = false;
+         }
+         if (had_one_minus) {
+             delimiter_cell_count++;
+@@ -1365,8 +1386,9 @@
          }
          if (lexer->lookahead == '|') {
              if (!had_one_minus) {
 -                delimiter_cell_count++;
 +                return false;
              }
++            delimiter_pipe = true;
              advance(s, lexer);
              continue;
-@@ -1586,8 +1590,17 @@
+         }
+@@ -1377,7 +1399,7 @@
+         }
+     }
+     // if the cell counts are not equal then this is not a table
+-    if (cell_count != delimiter_cell_count) {
++    if (cell_count != delimiter_cell_count || !delimiter_pipe) {
+         return false;
+     }
+ 
+@@ -1434,6 +1456,12 @@
+                 break;
+             }
+         }
++        // Galley: blanks at the end of the text end a table row, as in `| `.
++        if (valid_symbols[PIPE_TABLE_LINE_ENDING] && valid_symbols[TOKEN_EOF] &&
++            lexer->eof(lexer)) {
++            lexer->result_symbol = TOKEN_EOF;
++            return true;
++        }
+         // We are not matching. This is where the parsing logic for most
+         // "normal" token is. Most importantly parsing logic for the start of
+         // new blocks.
+@@ -1586,8 +1614,19 @@
                  }
              }
              bool all_will_be_matched = s->matched == s->open_blocks.size;
@@ -84,6 +151,8 @@ Apply them with scripts/regenerate-markdown-parser.sh.
 +                     symbol <= LIST_MARKER_DOT_DONT_INTERRUPT; symbol++) {
 +                    interrupt_symbols[symbol] = true;
 +                }
++                // Nor does a row of dashes in it start another table.
++                interrupt_symbols[PIPE_TABLE_START] = false;
 +            }
 +            if (!lexer->eof(lexer) && !scan(s, lexer, interrupt_symbols)) {
                  s->matched = matched_temp;

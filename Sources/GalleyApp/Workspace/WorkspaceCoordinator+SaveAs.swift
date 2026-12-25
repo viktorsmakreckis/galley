@@ -35,23 +35,34 @@ extension WorkspaceCoordinator {
 
         if case .directory(let rootURL) = owner.kind {
             owner.activeRelativePath = Self.relativePath(for: fileURL, under: rootURL)
-            let path = CanonicalFilePath(url: fileURL).path
-            if let tree = owner.worktreeSnapshot {
-                // One file is added at once. If a folder has to be read for it, that happens in the background.
-                if let snapshot = try? tree.applying(changedPaths: [path], isCancelled: { true }) {
-                    owner.folderTree = .read(snapshot)
-                } else {
-                    startWatching(owner)
-                }
-            }
+            addToTree(CanonicalFilePath(url: fileURL).path, of: owner)
         } else {
             owner.kind = .standaloneFile(fileURL: fileURL)
             startWatching(owner)
         }
 
+        if owner !== session, let rootURL = session.workspaceRootURL,
+           let path = Self.writtenPath(for: fileURL, under: rootURL)
+        {
+            // It was saved through a link, and nobody watches the folder behind that.
+            addToTree(path, of: session)
+        }
+
         makeSharedDocumentIOGuard(for: previousURL, excluding: owner.id)?()
         sessionDidChange()
         return owner
+    }
+
+    private func addToTree(_ path: String, of session: WorkspaceSession) {
+        guard let tree = session.worktreeSnapshot else {
+            return
+        }
+        // One file is added at once. If a folder has to be read for it, that happens in the background.
+        if let snapshot = try? tree.applying(changedPaths: [path], isCancelled: { true }) {
+            session.folderTree = .read(snapshot)
+        } else {
+            startWatching(session)
+        }
     }
 
     private func moveToItsPlace(_ session: WorkspaceSession, savedTo fileURL: URL) -> WorkspaceSession {

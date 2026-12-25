@@ -119,6 +119,15 @@ final class Reader {
         CATransaction.flush()
     }
 
+    /// The outline of a text over 64 KB follows a moment later.
+    func finishOutline() {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while controller.pendingMetadataWorkItem != nil, Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        finishEvent()
+    }
+
     var lineCount: Int {
         let text = textView.galleyTextStorage.string
         return text.components(separatedBy: "\n").count - (text.hasSuffix("\n") ? 1 : 0)

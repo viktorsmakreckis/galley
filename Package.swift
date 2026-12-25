@@ -103,7 +103,10 @@ let package = Package(
                 "CTreeSitter",
                 "CTreeSitterMarkdown",
                 "CTreeSitterMarkdownInline"
-            ]
+            ],
+            // The app is tested as it ships, with -O. The code of its tests doesn't ship, and optimizing it took more than
+            // half of the time of a test build. GalleyCoreTests keeps -O, because it computes a lot itself.
+            swiftSettings: [.unsafeFlags(["-Onone"])]
         )
     ],
     swiftLanguageModes: [.v6],

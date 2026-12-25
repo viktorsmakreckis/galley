@@ -21,10 +21,10 @@ public final class GalleyTextView: NSTextView {
     internal var onEffectiveAppearanceDidChange: (() -> Void)?
     internal var onContainerWidthDidChange: ((CGFloat) -> Void)?
     internal var keepTextInPlace: ((_ change: () -> Void) -> Void)?
-    internal var roomForLastHeading: ((_ heightOfText: CGFloat) -> CGFloat?)?
+    internal var roomForText: ((_ heightOfText: CGFloat) -> CGFloat?)?
     internal var onDidLayOut: (() -> Void)?
     internal var onScrollToEnd: (() -> Void)?
-    internal var onMoveToEnd: (() -> Void)?
+    internal var moveToEnd: ((_ move: () -> Void) -> Void)?
     internal var onScrollByKey: (() -> Void)?
     internal var onFollowLink: ((ResolvedLink) -> Void)?
     /// What the tip under a link says while Cmd is held.
@@ -45,6 +45,7 @@ public final class GalleyTextView: NSTextView {
     private var showsLinkCursor = false
     let linkTip = LinkTip()
     private var isDropping = false
+    private var isYanking = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
     private var pointerTrackingArea: NSTrackingArea?
@@ -227,6 +228,7 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func resignFirstResponder() -> Bool {
+        removePrediction()
         isFocused = !super.resignFirstResponder()
         updateTableSelection()
         return !isFocused
@@ -299,13 +301,30 @@ public final class GalleyTextView: NSTextView {
     var typingClock: () -> ContinuousClock.Instant = { .now }
     private var typingUndo = TypingUndoCoalescer()
     private var isTyping = false
-    private var markedTextIsPrediction = false
+    /// The letters of the prediction that is marked text now.
+    private var prediction: String?
+    /// What a prediction is about to change as it comes or goes.
+    private var predictionChange: (editedRange: NSRange, delta: Int)?
 
     private var showsPrediction: Bool {
-        markedTextIsPrediction && hasMarkedText()
+        predictionRange != nil
     }
 
-    private var isComposing: Bool {
+    /// Where the prediction on screen is. What stands there is left out of a save, so any other letters are text.
+    var predictionRange: NSRange? {
+        guard let prediction, hasMarkedText() else {
+            return nil
+        }
+        let range = markedRange()
+        let text = galleyTextStorage.string as NSString
+        guard NSMaxRange(range) <= text.length, text.substring(with: range) == prediction else {
+            return nil
+        }
+        return range
+    }
+
+    /// Whether an input method holds text that isn't finished. A prediction isn't the user's text at all.
+    var isComposing: Bool {
         hasMarkedText() && !showsPrediction
     }
 
@@ -318,12 +337,11 @@ public final class GalleyTextView: NSTextView {
         }
         isTyping = true
         defer { isTyping = false }
-        if let edit, typingUndo.startsNewStep(edit, at: typingClock()) {
-            if showsPrediction {
-                // Undo would bring it back as if it had been typed.
-                super.setMarkedText("", selectedRange: NSRange(), replacementRange: NSRange(location: NSNotFound, length: 0))
+        if let edit {
+            clearPrediction()
+            if typingUndo.startsNewStep(edit, at: typingClock()) {
+                breakUndoCoalescing()
             }
-            breakUndoCoalescing()
         }
         change()
     }
@@ -332,6 +350,72 @@ public final class GalleyTextView: NSTextView {
         if !isTyping {
             typingUndo.endStep()
         }
+    }
+
+    /// The one way to take a prediction off the page, for everything but typing. Whoever replaces the text calls it before
+    /// they look at it. Whoever only reads the text takes `textToKeep` of the controller.
+    func removePrediction() {
+        if showsPrediction {
+            clearPrediction()
+            inputContext?.discardMarkedText()
+        }
+    }
+
+    /// Before other text comes on the page. The letters stay until then, but they are marked no more.
+    func forgetPrediction() {
+        if showsPrediction {
+            prediction = nil
+            withoutUndoStep { super.unmarkText() }
+            inputContext?.discardMarkedText()
+        }
+    }
+
+    private func clearPrediction() {
+        guard let range = predictionRange else {
+            return
+        }
+        prediction = nil
+        changePrediction(at: range.location, by: -range.length) {
+            super.setMarkedText("", selectedRange: NSRange(), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+    }
+
+    /// Nobody typed a prediction, so it comes and goes without an undo step. Undo would bring it back as text.
+    private func changePrediction(at location: Int, by length: Int, _ change: () -> Void) {
+        predictionChange = (NSRange(location: location, length: max(0, length)), length)
+        withoutUndoStep(change)
+        predictionChange = nil
+    }
+
+    /// Whether this change of the text is the one that a prediction is making. Only then does a saved file stay saved, so
+    /// the answer is yes at most once, and only for exactly that change. Everything else counts as typed.
+    func isChangeOfPrediction(in editedRange: NSRange, changeInLength delta: Int) -> Bool {
+        defer { predictionChange = nil }
+        return predictionChange.map { $0 == (editedRange, delta) } ?? false
+    }
+
+    private func withoutUndoStep(_ change: () -> Void) {
+        let wasTyping = isTyping
+        isTyping = true
+        undoManager?.disableUndoRegistration()
+        defer {
+            undoManager?.enableUndoRegistration()
+            isTyping = wasTyping
+        }
+        change()
+    }
+
+    /// Where `range` is once the prediction on screen is gone.
+    private func withoutPrediction(_ range: NSRange) -> NSRange {
+        guard showsPrediction, range.location != NSNotFound else {
+            return range
+        }
+        let prediction = markedRange()
+        func place(_ offset: Int) -> Int {
+            offset <= prediction.location ? offset : max(prediction.location, offset - prediction.length)
+        }
+        let start = place(range.location)
+        return NSRange(location: start, length: place(NSMaxRange(range)) - start)
     }
 
     private func textBefore(_ offset: Int) -> String {
@@ -356,32 +440,59 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func insertText(_ string: Any, replacementRange: NSRange) {
-        type(edit(inserting: string, replacing: replacementRange)) {
-            super.insertText(string, replacementRange: replacementRange)
+        var string = string
+        if isYanking, documentState.metadata.hasDamagedBytes,
+           let text = (string as? NSAttributedString)?.string ?? string as? String
+        {
+            string = KilledText.forDamagedFile(text)
+        }
+        let range = withoutPrediction(replacementRange)
+        type(edit(inserting: string, replacing: range)) {
+            super.insertText(string, replacementRange: range)
         }
         clearTransientEditedRenderingAttribute()
     }
 
     public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let text = string as? NSAttributedString ?? NSAttributedString(string: string as? String ?? "")
-        let isPrediction = text.length > 0
+        let range = withoutPrediction(replacementRange)
+        let isPrediction = text.length > 0 && !isComposing
             && text.attribute(Self.predictionAttributeKey, at: 0, effectiveRange: nil) != nil
+            && (range.location == NSNotFound ? self.selectedRange().length : range.length) == 0
+        if showsPrediction, text.length == 0 {
+            clearPrediction()
+            return
+        }
+        guard !isPrediction else {
+            clearPrediction()
+            let start = range.location == NSNotFound ? self.selectedRange().location : range.location
+            changePrediction(at: start, by: text.length) {
+                super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range)
+            }
+            prediction = text.string
+            return
+        }
         let edit: TypingUndoCoalescer.Edit?
         if isComposing {
             edit = .composition
-        } else if isPrediction || text.length == 0 {
+        } else if text.length == 0 {
             edit = nil
         } else {
-            let start = replacementRange.location == NSNotFound ? self.selectedRange().location : replacementRange.location
+            let start = range.location == NSNotFound ? self.selectedRange().location : range.location
             edit = .compositionStart(after: textBefore(start))
         }
         type(edit) {
-            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: range)
         }
-        markedTextIsPrediction = isPrediction
+        prediction = nil
     }
 
     public override func unmarkText() {
+        if showsPrediction {
+            // Now it counts as typed.
+            let prediction = (galleyTextStorage.string as NSString).substring(with: markedRange())
+            insertText(prediction, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
         type(isComposing ? .composition : nil) {
             super.unmarkText()
         }
@@ -389,10 +500,32 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func doCommand(by selector: Selector) {
+        let name = NSStringFromSelector(selector)
         if Self.returnCommands.contains(selector) {
             type(isComposing ? .composition : .lineBreak) { super.doCommand(by: selector) }
-        } else if NSStringFromSelector(selector).hasPrefix("delete") {
+        } else if name.hasPrefix("delete") {
+            // Ctrl+Y doesn't bring back what the others delete, such as a word.
+            let isCut = name.hasPrefix("deleteTo")
+            let isDamaged = documentState.metadata.hasDamagedBytes
+            if isCut {
+                KilledText.willCut(inDamagedFile: isDamaged)
+            }
+            clearPrediction()
+            let length = galleyTextStorage.length
             type(isComposing ? .composition : .deletion) { super.doCommand(by: selector) }
+            if isCut, galleyTextStorage.length < length {
+                KilledText.hasCut(inDamagedFile: isDamaged)
+            }
+        } else if name.hasPrefix("yank") {
+            if !documentState.metadata.hasDamagedBytes {
+                KilledText.willLeaveDamagedFile()
+            }
+            isYanking = true
+            defer { isYanking = false }
+            // Ctrl+Y is a paste, but AppKit types the text.
+            endTypingStep()
+            super.doCommand(by: selector)
+            endTypingStep()
         } else {
             super.doCommand(by: selector)
         }
@@ -735,16 +868,22 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func layout() {
+        layOutPage()
+        onDidLayOut?()
+    }
+
+    /// Also for a page that moves at the end of a pass. AppKit would leave it as it is.
+    func layOutPage() {
         layOutShortDocument()
         keepingPage { super.layout() }
         if !staysLaidOut {
-            if isBlank {
+            if isBlank || startsTooLow {
                 fillPage()
             }
             rememberFirstLine()
         }
         galleyTextLayoutManager.rememberPage()
-        onDidLayOut?()
+        galleyTextLayoutManager.lastEdit = nil
     }
 
     /// Whatever the change does to the heights above the page, the first line on the page stays where it is.
@@ -754,6 +893,9 @@ public final class GalleyTextView: NSTextView {
         change()
         if let line {
             keepOnPage(line, mayStayPastAnEnd: wasPastAnEnd)
+        } else if !staysLaidOut, !wasPastAnEnd, isPastAnEnd, let line = firstLineOnPage() {
+            // After a long step no line is on both pages, and TextKit can move the page to where nothing is above line 1.
+            keepOnPage(line)
         }
     }
 
@@ -780,7 +922,9 @@ public final class GalleyTextView: NSTextView {
         guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange else {
             return true
         }
-        let page = page
+        // At the end of the text a bar can cover the last lines, and the page is right with nothing on it.
+        let isAtEnd = viewport.endLocation.compare(galleyTextLayoutManager.documentRange.endLocation) != .orderedAscending
+        let page = (pageTop - (isAtEnd ? enclosingScrollView?.contentView.frame.minY ?? 0 : 0))..<page.upperBound
         var isBlank = true
         galleyTextLayoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             let frame = fragment.layoutFragmentFrame
@@ -788,6 +932,17 @@ public final class GalleyTextView: NSTextView {
             return isBlank && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
         }
         return isBlank
+    }
+
+    /// macOS 15 sometimes starts the page with a line in the middle of it, and leaves the lines above without layout.
+    private var startsTooLow: Bool {
+        guard let viewport = galleyTextLayoutManager.textViewportLayoutController.viewportRange, !viewport.isEmpty,
+              viewport.location.compare(galleyTextLayoutManager.documentRange.location) == .orderedDescending,
+              let line = galleyTextLayoutManager.textLayoutFragment(for: viewport.location)
+        else {
+            return false
+        }
+        return line.layoutFragmentFrame.minY > pageTop + 1
     }
 
     /// After a jump the guesses can put the lines for this page somewhere else, or no line at all where the page is.
@@ -925,7 +1080,7 @@ public final class GalleyTextView: NSTextView {
         withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
     }
 
-    private var roomBelowText: CGFloat = 0
+    private(set) var roomBelowText: CGFloat = 0
 
     /// What AppKit asked for last.
     internal var heightWithoutRoom: CGFloat {
@@ -947,7 +1102,7 @@ public final class GalleyTextView: NSTextView {
     public override func setFrameSize(_ newSize: NSSize) {
         // With another width or a new layer, AppKit passes on the height that the view has.
         let height = newSize.height == frame.height ? heightWithoutRoom : newSize.height
-        roomBelowText = roomForLastHeading?(height) ?? roomBelowText
+        roomBelowText = roomForText?(height) ?? roomBelowText
         holdingViewportRange { super.setFrameSize(NSSize(width: newSize.width, height: height + roomBelowText)) }
         let currentWidth = galleyTextContainer.size.width
         guard currentWidth >= 120 else {
@@ -1126,13 +1281,13 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func moveToEndOfDocument(_ sender: Any?) {
-        super.moveToEndOfDocument(sender)
-        onMoveToEnd?()
+        let move = { super.moveToEndOfDocument(sender) }
+        moveToEnd?(move) ?? move()
     }
 
     public override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) {
-        super.moveToEndOfDocumentAndModifySelection(sender)
-        onMoveToEnd?()
+        let move = { super.moveToEndOfDocumentAndModifySelection(sender) }
+        moveToEnd?(move) ?? move()
     }
 
     private func moveVertically(extending: Bool = false, _ move: () -> Void) {
@@ -1481,6 +1636,8 @@ public final class GalleyTextLayoutManager: NSTextLayoutManager {
     /// Laying out everything for each step of a drag would be slow.
     var isInLiveResize = false
     private var lastPage: (any NSTextLocation)?
+    /// Where the text changed after the last layout pass. AppKit goes there from a page far away.
+    var lastEdit: Int?
 
     public override func ensureLayout(for bounds: CGRect) {
         let length = offset(from: documentRange.location, to: documentRange.endLocation)
@@ -1529,16 +1686,21 @@ public final class GalleyTextLayoutManager: NSTextLayoutManager {
         return hasGaps
     }
 
-    /// Goes up or down from the last page, which also lays out what was just edited there. A line further off is not
-    /// worth the walk.
+    /// Goes up or down from the last edit or the last page, which also lays out what was just edited there. A line further
+    /// off is not worth the walk.
     private func laidOutLine(at y: CGFloat) -> (any NSTextLocation)? {
-        guard let lastPage, lastPage.compare(documentRange.endLocation) == .orderedAscending else {
+        lastEdit.flatMap { location(documentRange.location, offsetBy: $0) }.flatMap { laidOutLine(at: y, near: $0) }
+            ?? lastPage.flatMap { laidOutLine(at: y, near: $0) }
+    }
+
+    private func laidOutLine(at y: CGFloat, near place: any NSTextLocation) -> (any NSTextLocation)? {
+        guard place.compare(documentRange.endLocation) == .orderedAscending else {
             return nil
         }
         var line: (any NSTextLocation)?
         for options: NSTextLayoutFragment.EnumerationOptions in [[.ensuresLayout], [.ensuresLayout, .reverse]] where line == nil {
             var linesLeft = 200
-            enumerateTextLayoutFragments(from: lastPage, options: options) { fragment in
+            enumerateTextLayoutFragments(from: place, options: options) { fragment in
                 let frame = fragment.layoutFragmentFrame
                 if frame.minY <= y, y < frame.maxY {
                     line = fragment.rangeInElement.location
