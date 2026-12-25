@@ -482,6 +482,11 @@ final class FileLifecycleCoordinator {
             ?? ownFile.map(CanonicalFilePath.init(url:))
         let saveAs = chosenURL == nil || isCopy ? nil : path.map(document.beginSaveAs(to:))
         document.unfinishedSaves += 1
+        if let workspaceCoordinator = controller?.workspaceCoordinator,
+           let session = workspaceCoordinator.workspace(holding: document)
+        {
+            workspaceCoordinator.recovery?.saveBegins(in: session)
+        }
         let earlierSave = path.flatMap { document.lastSaves[$0] }
         // While this one waits, the user may have saved the text in another place, and it goes on from there. Then a save
         // to the file from before writes nothing. It would take the text for that of the new file.

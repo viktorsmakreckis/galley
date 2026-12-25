@@ -349,6 +349,29 @@ final class WriteInPlaceTests: FileLifecycleTestCase {
         XCTAssertEqual(copies(in: recovery), ["# A\n"], "the write goes on")
     }
 
+    /// Galley ends when the file has the new text, and before anybody has removed or renewed the copy.
+    func testACopyIsNeverOlderThanTheFile() async throws {
+        let disk = Disk()
+        let (desk, recovery) = try makeDesk(notes, disk: disk)
+        let keeper = desk.controller.workspaceCoordinator.recovery!
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        keeper.delays = (.milliseconds(20), .milliseconds(100))
+        desk.type("one ")
+        try await waitUntil { self.copies(in: recovery) == ["one # A\n"] }
+        keeper.delays = (.seconds(60), .seconds(60))
+        desk.type("two ")
+        disk.isStuck = true
+        desk.press("s")
+        try await waitUntil { disk.isAsked }
+        XCTAssertEqual(try desk.contents("notes/a.md"), "two one # A\n")
+        keeper.writer.waitUntilDone()
+        XCTAssertEqual(copies(in: recovery), ["two one # A\n"])
+        let next = try await restart(desk, recovery)
+        XCTAssertEqual(next.text, "two one # A\n")
+        XCTAssertFalse(next.controller.hasDocumentConflict)
+        XCTAssertFalse(next.controller.isDocumentDirty)
+    }
+
     /// While another file than the document's own is written in place, the document can look saved.
     func testTheCopyStaysUntilTheWriteThatNeedsItHasEnded() async throws {
         let disk = Disk()

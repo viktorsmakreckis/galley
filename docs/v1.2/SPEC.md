@@ -181,7 +181,7 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 **What happens today.** Unsaved text exists once, in memory. After a crash, a freeze or a power cut, everything typed since the last `Cmd+S` is gone. A new note that was never saved is gone completely.
 
 - **A private copy.** `RecoveryStore` in `GalleyCore` keeps one file per document with unsaved text in `~/Library/Application Support/Galley/Recovery/`, readable only by the user. It holds the text, the path, the SHA-256 of the version it is based on, the encoding and the line endings.
-- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. Off the main thread, through a temporary file and a rename.
+- **When it writes.** 2 seconds after the last key, at least every 10 seconds while you type, and when Galley goes to the background. A copy that is there already is also brought up to date when a save begins, so that it is never older than the file. Off the main thread, through a temporary file and a rename.
 - **When it is removed.** After a save, after **Don't Save**, after **Reload from Disk**, and when Undo returns to the saved text. Undo of a reload writes it again. A normal quit leaves the folder empty, except after **Quit Anyway** (below).
 - **At the next start** the text opens as unsaved, with a bar that says "Galley closed unexpectedly. This text was not saved." and the buttons **Keep** and **Discard**. If the file changed since, the normal conflict bar shows.
 	- It opens in its own Workspace, on its own file. A Workspace that is no longer in the list is added again. A new note opens as a new note.

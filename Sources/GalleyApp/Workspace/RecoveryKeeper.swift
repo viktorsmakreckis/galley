@@ -157,6 +157,17 @@ final class RecoveryKeeper {
         }
     }
 
+    /// Once the file has the text, an older copy would look like unsaved text if Galley ended before the copy is removed.
+    func saveBegins(in session: WorkspaceSession) {
+        guard !hasEnded else {
+            return
+        }
+        setAsideCopiesOfWrites()
+        if session.isDirty, copies[session.id] != nil {
+            write(session)
+        }
+    }
+
     /// Returns when `text` is on the disk for sure. The write `writeID` is about to put it into `fileURL` in place. Call
     /// `endWrite` afterwards, however that went.
     func keepText(
