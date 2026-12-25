@@ -376,6 +376,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 	- The tests are their own job, and `release-please` needs it. `build-and-publish` keeps its limit of 15 minutes.
 	- CI was made manual when Mac runners cost money. The repository is public now, so they are free.
 	- `./scripts/test-packaging.sh` joins `build-and-test`.
+	- Every test runs once on `macos-15` and once on `macos-26`, in two halves side by side: the tests that the oracles name, and all others. On `macos-15` the oracle gate runs the first half. `./scripts/verify-oracles.sh --print-tests` says which tests that is, and the other half is whatever it leaves out.
 - **A frozen test explains itself (#47).** `scripts/run-with-watchdog.sh` turns off output buffering. After 300 seconds of silence it samples every process, names the last test, stops them all and exits with 124. Jobs get `timeout-minutes`.
 	- The cause of #47 is unknown. There are three leads, all inferred. They are the freeze in 1.1, memory and open windows, and a wait without a limit in `InputTests.swift:1274`. The run stopped somewhere in 71 tests, not only in Find. Look for `_estimatedTextLocationForVerticalOffset` in the first sample.
 	- Test windows close when their test ends. One full run held 703 windows and 11 GB. Tests also remove the `com.galley.tests.*` files they leave in `~/Library/Preferences` today.
