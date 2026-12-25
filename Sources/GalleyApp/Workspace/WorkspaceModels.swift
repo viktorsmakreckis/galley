@@ -215,6 +215,214 @@ public struct ProcessResourceSnapshot: Sendable, Equatable {
     }
 }
 
+/// A file or folder that Galley can't open, and why, in words for a person.
+public struct UnavailableItem: LocalizedError, Sendable, Equatable {
+    public enum Reason: Sendable, Equatable {
+        case gone
+        case diskNotConnected(name: String)
+        case diskNotAnswering
+        case noPermission
+        case notAFile
+        case unknown
+    }
+
+    public let path: String
+    public let reason: Reason
+
+    public init(path: String, reason: Reason) {
+        self.path = path
+        self.reason = reason
+    }
+
+    /// `nil` for an error that isn't about reading a file or folder. Asks the disk once more when that says why.
+    init?(_ error: any Error) {
+        switch error {
+        case CoordinatedDocumentIOError.fileNotFound(let path):
+            self.init(path: path, code: ENOENT)
+        case CoordinatedDocumentIOError.notRegularFile(let path):
+            self.init(path: path, reason: .notAFile)
+        case CoordinatedDocumentIOError.invalidFileURL(let url):
+            self.init(path: url.path, reason: .notAFile)
+        case CoordinatedDocumentIOError.posixError(_, let code, let path),
+             WorktreeError.unreadableDirectory(let path, let code):
+            self.init(path: path, code: code)
+        case WorktreeError.rootNotFound(let path):
+            var info = stat()
+            self.init(path: path, code: stat(path, &info) == 0 ? 0 : errno)
+        case WorktreeError.rootNotDirectory(let path):
+            self.init(path: path, reason: .notAFile)
+        default:
+            return nil
+        }
+    }
+
+    private init(path: String, code: Int32) {
+        let reason: Reason
+        switch code {
+        case ENOENT, ENOTDIR:
+            reason = Self.unconnectedDisk(of: path).map(Reason.diskNotConnected) ?? .gone
+        case EACCES, EPERM:
+            reason = .noPermission
+        case EIO, ENXIO, ENODEV, ESTALE, ETIMEDOUT, ENOTCONN, ECONNRESET, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH:
+            reason = .diskNotAnswering
+        default:
+            reason = .unknown
+        }
+        self.init(path: path, reason: reason)
+    }
+
+    /// The disk in `/Volumes` that `path` is on, when nothing is mounted there. An empty folder can be left behind.
+    private static func unconnectedDisk(of path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "Volumes" else {
+            return nil
+        }
+        var disks = stat()
+        var disk = stat()
+        let isMounted = lstat("/Volumes/\(parts[1])", &disk) == 0 && stat("/Volumes", &disks) == 0
+            && (disk.st_dev != disks.st_dev || disk.st_mode & S_IFMT == S_IFLNK)
+        return isMounted ? nil : String(parts[1])
+    }
+
+    public var name: String {
+        (path as NSString).lastPathComponent
+    }
+
+    public var title: String {
+        switch reason {
+        case .gone, .diskNotConnected:
+            return "“\(name)” can’t be found"
+        case .diskNotAnswering, .noPermission, .notAFile, .unknown:
+            return "“\(name)” can’t be opened"
+        }
+    }
+
+    public var explanation: String {
+        switch reason {
+        case .gone:
+            return "It was moved, renamed or deleted."
+        case .diskNotConnected(let disk):
+            return "It is on the disk “\(disk)”, which isn’t connected."
+        case .diskNotAnswering:
+            return "The disk it is on doesn’t answer."
+        case .noPermission:
+            return "Galley isn’t allowed to read it. You can change that with Get Info in the Finder, "
+                + "or in System Settings under Privacy & Security."
+        case .notAFile:
+            return "It isn’t a file Galley can open."
+        case .unknown:
+            return "Galley couldn’t read it."
+        }
+    }
+
+    public var errorDescription: String? {
+        "\(title)."
+    }
+
+    public var recoverySuggestion: String? {
+        "\(explanation)\n\n\(path)"
+    }
+}
+
+/// What a Workspace can't show.
+public enum MissingPart: Sendable, Equatable {
+    /// The folder, or the file that was opened alone.
+    case workspace(UnavailableItem)
+    /// The folder is there, and the file that was open in it is not.
+    case openFile(UnavailableItem)
+
+    public var item: UnavailableItem {
+        switch self {
+        case .workspace(let item), .openFile(let item):
+            return item
+        }
+    }
+}
+
+/// A Workspace without a text in memory. So nothing that is typed can ever be behind a page that says it is missing.
 public struct PendingSessionRestoreState: Sendable, Equatable {
     public let persisted: PersistedWorkspace
+    /// `nil` until Galley has tried to open it.
+    public var missing: MissingPart?
+
+    public init(persisted: PersistedWorkspace, missing: MissingPart? = nil) {
+        self.persisted = persisted
+        self.missing = missing
+    }
+}
+
+/// What the disk has for a Workspace that isn't in memory. A slow disk can take long to answer, so any thread may read it.
+struct WorkspaceContents: Sendable {
+    var kind: WorkspaceKind
+    var worktree: WorktreeSnapshot?
+    var gitBranch: String?
+    /// `nil` for a folder without files, or when it is missing.
+    var file: DocumentSnapshot?
+    var missing: MissingPart?
+
+    static func read(_ persisted: PersistedWorkspace, as kind: WorkspaceKind) -> WorkspaceContents {
+        var contents = WorkspaceContents(kind: kindOnDisk(atPath: persisted.rootPath) ?? kind)
+        switch contents.kind {
+        case .directory(let rootURL):
+            do {
+                let worktree = try WorktreeWalker.walk(rootURL: rootURL)
+                contents.worktree = worktree
+                contents.gitBranch = StatusStripModel.readGitBranch(
+                    workspaceRootURL: URL(fileURLWithPath: worktree.rootPath, isDirectory: true)
+                )
+                let openFile = persisted.activeFile.flatMap { $0.path == persisted.rootPath ? nil : $0.url }
+                if let fileURL = openFile ?? StartupTarget.selectInitialFile(in: worktree) {
+                    contents.readFile(at: fileURL, orMissing: MissingPart.openFile)
+                }
+            } catch {
+                contents.missing = .workspace(
+                    UnavailableItem(error) ?? UnavailableItem(path: persisted.rootPath, reason: .unknown)
+                )
+            }
+        case .standaloneFile(let fileURL):
+            contents.readFile(at: fileURL, orMissing: MissingPart.workspace)
+        case .scratch:
+            break
+        }
+        return contents
+    }
+
+    private mutating func readFile(at fileURL: URL, orMissing missing: (UnavailableItem) -> MissingPart) {
+        do {
+            file = try GalleyEditorController.read(fileURL)
+        } catch {
+            self.missing = missing(UnavailableItem(error) ?? UnavailableItem(path: fileURL.path, reason: .unknown))
+        }
+    }
+
+    /// Someone can put a file where the folder was, and the other way round.
+    private static func kindOnDisk(atPath path: String) -> WorkspaceKind? {
+        var info = stat()
+        guard stat(path, &info) == 0 else {
+            return nil
+        }
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR:
+            return .directory(rootURL: URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL)
+        case S_IFREG:
+            return .standaloneFile(fileURL: URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL)
+        default:
+            return nil
+        }
+    }
+}
+
+extension PersistedActiveFile {
+    var url: URL {
+        URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
+    }
+}
+
+extension PersistedWorkspace {
+    /// Doesn't ask the disk, because the folder can be away. A file that was opened alone is its own open file.
+    var kind: WorkspaceKind {
+        activeFile?.path == rootPath
+            ? .standaloneFile(fileURL: URL(fileURLWithPath: rootPath, isDirectory: false).standardizedFileURL)
+            : .directory(rootURL: URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL)
+    }
 }

@@ -27,7 +27,7 @@ public struct LaunchConfiguration: Sendable, Equatable {
     public let appearanceLiveProbe: Bool
     public let appearanceScreenshotsDir: String?
 
-    private var isProbe: Bool {
+    var isProbe: Bool {
         smokeExit || liveProbe || chromeLiveProbe || workspaceLiveProbe || inputLiveProbe || appearanceLiveProbe
             || workspaceRelaunchProbePath != nil
     }
@@ -475,13 +475,20 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
         }
 
+        var openFailure: (any Error)?
         if hasPath || (!restoredAnyWorkspace && !isSmokeOnly) {
             do {
                 try controller.openStartupTarget(target, overrideChromeMode: configuration.chromeMode)
             } catch {
                 fputs("error: failed to open startup target: \(error)\n", stderr)
                 fflush(stderr)
-                exit(1)
+                guard !configuration.isProbe else {
+                    exit(1)
+                }
+                openFailure = error
+                if controller.workspaces.isEmpty {
+                    try? controller.openStartupTarget(.scratchDocument, overrideChromeMode: configuration.chromeMode)
+                }
             }
         }
 
@@ -493,7 +500,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(controller.editorController.textView)
+        controller.focusEditor()
         if !configuration.smokeExit || configuration.screenshotPath != nil {
             NSApplication.shared.activate()
         }
@@ -536,6 +543,10 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
 
         if probeFailed {
             exit(1)
+        }
+
+        if let openFailure {
+            show(openFailure, on: window)
         }
 
         if let holdSeconds = configuration.holdSeconds {
@@ -634,7 +645,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             }
             saveFailuresOnScreen.append(failure)
         }
-        NSAlert(error: error).beginSheetModal(for: window) { [weak self] _ in
+        NSAlert(error: UnavailableItem(error) ?? error).beginSheetModal(for: window) { [weak self] _ in
             self?.saveFailuresOnScreen.removeAll { $0 == failure }
         }
     }
@@ -648,8 +659,7 @@ final class GalleyAppDelegate: NSObject, NSApplicationDelegate, NSUserInterfaceV
             controller.window?.displayIfNeeded()
         } catch {
             if let window = controller.window {
-                let alert = NSAlert(error: error)
-                alert.beginSheetModal(for: window)
+                show(error, on: window)
             }
         }
     }

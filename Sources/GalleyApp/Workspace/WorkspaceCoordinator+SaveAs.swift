@@ -75,7 +75,8 @@ extension WorkspaceCoordinator {
               Self.relativePath(for: fileURL, under: folder) != nil,
               let folderWorkspace = findWorkspace(matchingCanonicalRootPath: CanonicalFilePath(url: folder).path),
               folderWorkspace.id != activeWorkspaceId,
-              !folderWorkspace.hasUnfinishedWork
+              !folderWorkspace.hasUnfinishedWork,
+              bringBackFolder(folderWorkspace)
         else {
             return session
         }

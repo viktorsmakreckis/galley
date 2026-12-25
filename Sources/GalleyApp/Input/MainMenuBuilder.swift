@@ -27,6 +27,15 @@ public struct BuiltMainMenu {
     public func menuItem(for commandId: CommandId) -> NSMenuItem? {
         itemsByCommandId[commandId]
     }
+
+    var workspaceMenu: NSMenu? {
+        menuItem(for: .selectWorkspace1)?.menu
+    }
+}
+
+extension CommandId {
+    /// The commands behind `Cmd+1` to `Cmd+9`.
+    static let workspaceSlots = (1...9).compactMap(CommandId.selectWorkspace(index:))
 }
 
 @MainActor
@@ -235,10 +244,12 @@ public enum MainMenuBuilder {
             workspaceMenu.addItem(makeCommandItem(.previousWorkspace))
             workspaceMenu.addItem(makeCommandItem(.nextWorkspace))
             workspaceMenu.addItem(.separator())
-            for index in 1...9 {
-                if let selectCommand = CommandId.selectWorkspace(index: index) {
-                    workspaceMenu.addItem(makeCommandItem(selectCommand))
-                }
+            // The names come from `GalleyInputCoordinator.syncWorkspaceMenu`.
+            for selectCommand in CommandId.workspaceSlots {
+                let item = makeCommandItem(selectCommand)
+                // The menu learns of a new Workspace only when it opens.
+                item.allowsKeyEquivalentWhenHidden = true
+                workspaceMenu.addItem(item)
             }
             workspaceMenu.addItem(.separator())
             workspaceMenu.addItem(makeCommandItem(.closeWorkspace))

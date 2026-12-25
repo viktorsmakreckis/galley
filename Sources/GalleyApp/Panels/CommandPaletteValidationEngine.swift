@@ -27,7 +27,7 @@ public final class CommandPaletteValidationEngine {
         let hasLinkAtCaret = textView?.linkAtCaret != nil
         let hasConflict = windowController?.hasDocumentConflict ?? false
         let openWorkspaceCount = windowController?.workspaces.count ?? 0
-        let hasActiveDocument = windowController?.activeWorkspace != nil
+        let hasActiveDocument = windowController?.hasOpenDocument ?? false
         let chromeMode = windowController?.layoutState.mode ?? .technicalIDE
         let livePathReferencePreview = Self.computePathReferencePreview(
             windowController: windowController,
@@ -35,6 +35,9 @@ public final class CommandPaletteValidationEngine {
             hasActiveDocument: hasActiveDocument
         )
 
+        let workspaceTitles = Dictionary(
+            uniqueKeysWithValues: zip(CommandId.workspaceSlots, windowController?.workspaceCoordinator.titles ?? [])
+        )
         let descriptors = builtMainMenu.registry.allDescriptors
         var rows: [CommandPaletteRowModel] = []
         rows.reserveCapacity(descriptors.count)
@@ -72,6 +75,7 @@ public final class CommandPaletteValidationEngine {
             rows.append(
                 CommandPaletteRowModel(
                     descriptor: descriptor,
+                    title: workspaceTitles[descriptor.id],
                     isEnabled: isEnabled,
                     disabledReason: disabledReason,
                     subtitle: subtitle,
@@ -256,7 +260,7 @@ public final class CommandPaletteValidationEngine {
     }
 
     private static func scoreRow(_ row: CommandPaletteRowModel, query: String) -> CommandMatchScore? {
-        let title = row.descriptor.title
+        let title = row.title
         let lowerQuery = query.lowercased()
         let lowerTitle = title.lowercased()
 
