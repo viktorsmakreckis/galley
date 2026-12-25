@@ -463,9 +463,8 @@ public final class FloatingOutlinePopoverView: NSVisualEffectView, NSTableViewDa
             width: width,
             height: max(0, listBottom - listTop)
         )
-        if let column = outlineTableView.tableColumns.first {
-            column.width = max(40, width)
-        }
+        // Not to the full width. A permanent scroll bar takes a part of it.
+        outlineTableView.sizeLastColumnToFit()
 
         emptyLabel.sizeToFit()
         emptyLabel.frame = NSRect(

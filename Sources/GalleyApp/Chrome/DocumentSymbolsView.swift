@@ -389,9 +389,8 @@ public final class DocumentSymbolsView: NSView, NSTableViewDataSource, NSTableVi
             width: width,
             height: max(0, height - bodyY)
         )
-        if let column = symbolsTableView.tableColumns.first {
-            column.width = max(40, width)
-        }
+        // Not to the full width. A permanent scroll bar takes a part of it.
+        symbolsTableView.sizeLastColumnToFit()
 
         emptyLabel.sizeToFit()
         emptyLabel.frame = NSRect(

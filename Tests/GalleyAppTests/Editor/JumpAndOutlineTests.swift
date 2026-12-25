@@ -581,6 +581,22 @@ final class JumpAndOutlineTests: XCTestCase {
         }
     }
 
+    /// As with "Show scroll bars: Always", or with a mouse.
+    func testThePermanentScrollBarCoversNoPartOfTheOutline() throws {
+        for mode in [EditorChromeMode.technicalIDE, .monospaceWriter] {
+            let reader = try open(Self.manyHeadings, mode)
+            let list = try XCTUnwrap(reader.outline.enclosingScrollView)
+            list.scrollerStyle = .legacy
+            for width in [CGFloat(1_280), 1_000] {
+                reader.window.setContentSize(NSSize(width: width, height: 800))
+                (reader.outline.delegate as? NSView)?.needsLayout = true
+                reader.finishEvent()
+                XCTAssertLessThan(list.contentSize.width, list.frame.width, "the scroll bar takes no room, \(mode)")
+                XCTAssertEqual(reader.outline.rect(ofRow: 0).width, list.contentSize.width, "\(mode), \(width) wide")
+            }
+        }
+    }
+
     func testTheFloatingOutlineOpensAtTheMarkedRow() throws {
         let reader = try open(Self.manyHeadings, .monospaceWriter)
         reader.controller.setOutlineVisible(false)
