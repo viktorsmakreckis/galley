@@ -150,9 +150,11 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         XCTAssertFalse(desk.controller.chromeRootView.sidebarContainerView.isHidden)
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["b.md"])
         XCTAssertNil(desk.controller.worktreeSidebarView.activeRelativePath)
+        XCTAssertFalse(desk.controller.statusStripView.showsFileDetails)
 
         try desk.controller.openFile(atRelativePath: "b.md")
         assertText(desk, "# B\n")
+        XCTAssertTrue(desk.controller.statusStripView.showsFileDetails)
         XCTAssertEqual(desk.controller.worktreeSidebarView.activeRelativePath, "b.md")
 
         try putBack("notes/a.md", on: desk)

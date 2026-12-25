@@ -91,6 +91,12 @@ public final class StatusStripView: NSView {
         applyAppearanceColors()
     }
 
+    /// Off while the open file is missing. There is no encoding, caret or word count to tell then.
+    var showsFileDetails: Bool {
+        get { !rightSummaryLabel.isHidden }
+        set { rightSummaryLabel.isHidden = !newValue }
+    }
+
     public func apply(model: StatusStripModel) {
         guard self.model != model else {
             return

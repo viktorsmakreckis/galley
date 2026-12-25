@@ -2271,6 +2271,7 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
             gitBranch: gitBranch
         )
         statusStripView.apply(model: statusModel)
+        statusStripView.showsFileDetails = hasOpenDocument
     }
 
     private func makeOutlinePopoverModel() -> OutlinePopoverModel {
