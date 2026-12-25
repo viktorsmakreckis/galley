@@ -189,7 +189,7 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         for (name, open) in ways {
             questions = []
             try open("big.log", desk)
-            XCTAssertEqual(questions.map(\.byteCount), [6 * 1024 * 1024], name)
+            XCTAssertEqual(questions.map { Int($0.byteCount) }, [6 * 1024 * 1024], name)
             XCTAssertEqual(questions.first.map { ($0.path as NSString).lastPathComponent }, "big.log", name)
             XCTAssertEqual(desk.text, text, name)
             XCTAssertEqual(selectedName(desk), "a.md", name)
