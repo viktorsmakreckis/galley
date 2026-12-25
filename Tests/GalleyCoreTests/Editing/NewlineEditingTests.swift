@@ -228,6 +228,14 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("> On\n3. May¦", "> On\n3. May\n4. ¦")
     }
 
+    func testAWrappedLineMovesDownWithItsIndentation() {
+        assertEnter("1. We meet on\n   ¦3. May", "1. We meet on\n\n   ¦3. May")
+        assertEnter("- a\n ¦ wrapped", "- a\n\n ¦ wrapped")
+        assertEnter("- a\n\n  ¦more", "- a\n\n\n  ¦more")
+        assertPlainEnter("a\n  ¦wrapped")
+        assertPlainEnter("- a\n  w¦rapped")
+    }
+
     func testLineEndingsArePreserved() {
         assertEnter("- a\r\n- b¦\r\n", "- a\r\n- b\r\n- ¦\r\n")
         assertEnter("- a\r- b¦\r- c", "- a\r- b\r- ¦\r- c")

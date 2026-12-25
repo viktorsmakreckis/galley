@@ -29,6 +29,11 @@ extension MarkdownEditAssistant {
 
         let prefix = source.prefix(of: line)
         guard let lastContainer = prefix.containers.last else {
+            let isBeforeText = !line.isBlank && line.units[..<caret].allSatisfy(\.isBlank)
+            if isBeforeText, selection.isEmpty, container(on: line, at: caret) != nil {
+                // The line above ends the paragraph, so this text needs its indentation to stay in the item.
+                return plan([.insert(newline, at: line.start, pushesSelection: true)], selection: selection)
+            }
             return endingStyles(at: selection, openStyles: openStyles).flatMap {
                 breakLine(replacing: $0.range, with: $0.text + newline)
             }
