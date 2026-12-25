@@ -21,12 +21,11 @@ public enum LinkOpenPolicy {
         guard !LinkAddress.hasOverlongUnclearHost(url) else {
             return .refuse
         }
-        let named = hostNamed(by: displayText)
-        let falseHost = named == host(of: url) ? nil : named
-        // “https:// sign in” looks like an address, “HTTP: a guide” does not.
-        let isClearText = named != nil
-            || visible(displayText).range(of: "^https?:\\s*[/\\\\]", options: [.regularExpression, .caseInsensitive]) == nil
-        if falseHost == nil, isClearText, opensWithoutQuestion(url) {
+        // The text as it looks, and as it is written. Neither may name another place.
+        let look = withoutLookalikes(displayText)
+        let hosts = [hostNamed(by: look, endsInLatin: true), hostNamed(by: displayText)]
+        let falseHost = hosts.lazy.compactMap(\.self).first { $0 != host(of: url) }
+        if falseHost == nil, isClear(look), isClear(displayText), opensWithoutQuestion(url) {
             return .open
         }
         return .ask(LinkOpenQuestion(
@@ -46,14 +45,25 @@ public enum LinkOpenPolicy {
         }
     }
 
+    /// “https:// sign in” looks like an address and names no host. “HTTP: a guide” does not look like one.
+    private static func isClear(_ text: String) -> Bool {
+        hostNamed(by: text) != nil
+            || visible(text).range(of: "^https?:\\s*[/\\\\]", options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
     /// The host when `text` is a web address: it starts with `http:`, `https:`, `www.` or a host name, or has `http://` or
     /// `https://` in it.
-    static func hostNamed(by text: String) -> String? {
+    static func hostNamed(by text: String, endsInLatin: Bool = false) -> String? {
         let text = visible(text)
+        // `HTTP:404` is a status.
+        guard text.range(of: "^https?:[0-9]{3}$", options: [.regularExpression, .caseInsensitive]) == nil else {
+            return nil
+        }
         if let scheme = webScheme(atStartOf: text) {
             return host(afterScheme: text[scheme.upperBound...])
         }
-        if text.lowercased().hasPrefix("www.") || isHostName(String(text.prefix { !"/\\?#".contains($0) })) {
+        let start = String(text.prefix { !"/\\?#".contains($0) })
+        if text.lowercased().hasPrefix("www.") || isHostName(start, endsInLatin: endsInLatin) {
             return host(atStartOf: text[...])
         }
         return text.range(of: "https?://", options: [.regularExpression, .caseInsensitive])
@@ -67,6 +77,19 @@ public enum LinkOpenPolicy {
         }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{3002}", with: ".")
+    }
+
+    /// `ｈｔｔｐｓ：／／apple．com` and `apple․com∕login` look like an address too, and nobody sees a hair space.
+    /// But `第１章．概要` is an ordinary heading, so a host in this reading has to end in Latin letters.
+    private static func withoutLookalikes(_ text: String) -> String {
+        let lookalikes: [Unicode.Scalar: Unicode.Scalar] = [
+            "\u{A4F8}": ".",
+            "\u{2044}": "/", "\u{2215}": "/", "\u{2571}": "/", "\u{27CB}": "/", "\u{29F8}": "/",
+            "\u{02D0}": ":", "\u{2236}": ":", "\u{A789}": ":"
+        ]
+        let blanks: Set<Unicode.Scalar> = ["\u{2006}", "\u{2009}", "\u{200A}", "\u{202F}", "\u{205F}", "\u{2800}"]
+        let shown = text.unicodeScalars.filter { !blanks.contains($0) }.map { lookalikes[$0] ?? $0 }
+        return String(String.UnicodeScalarView(shown)).precomposedStringWithCompatibilityMapping
     }
 
     private static func webScheme(atStartOf text: String) -> Range<String.Index>? {
@@ -107,7 +130,7 @@ public enum LinkOpenPolicy {
 
     /// Text such as `os.path`, `node.js`, `README.md` or `e.g.` has dots too, so the last part has to be one that
     /// addresses end with.
-    private static func isHostName(_ text: String) -> Bool {
+    private static func isHostName(_ text: String, endsInLatin: Bool = false) -> Bool {
         let hostAndPort = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         if hostAndPort.count == 2, hostAndPort[1].isEmpty || !hostAndPort[1].allSatisfy(\.isNumber) {
             return false
@@ -122,7 +145,7 @@ public enum LinkOpenPolicy {
                 && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
         }
         let isForeign = last.count >= 2 && last.allSatisfy(\.isLetter) && !last.utf8.allSatisfy { $0 < 0x80 }
-        return hasOnlyLabels && (isForeign || last.hasPrefix("xn--") || endings.contains(last))
+        return hasOnlyLabels && (endings.contains(last) || !endsInLatin && (isForeign || last.hasPrefix("xn--")))
     }
 
     private static let endings: Set<String> = {

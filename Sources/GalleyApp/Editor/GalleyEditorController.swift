@@ -1341,6 +1341,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         textView.applyTheme(GalleyEditorTheme.theme(for: documentState.chromeMode))
         textView.clearSelectionAnchor()
+        textView.linkTip.pointerLeft()
 
         isUpdatingSelectionProgrammatically = true
         textView.setSelectedRange(selection)

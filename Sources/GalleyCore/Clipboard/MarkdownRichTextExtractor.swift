@@ -3,7 +3,7 @@ import CTreeSitter
 enum MarkdownRichTextExtractor {
     private struct Context {
         let engine: DualGrammarEngine
-        let selection: UTF8ByteRange
+        private(set) var selection: UTF8ByteRange
         var referenceIndex: LinkReferenceDefinitionIndex?
         /// The innermost list item or quote around the block that is being read.
         private var container: TSNode?
@@ -58,6 +58,10 @@ enum MarkdownRichTextExtractor {
         }
 
         private mutating func extractBlock(_ node: TSNode, into blocks: inout [RichTextBlock]) {
+            // A comment can reach to the end of the selection.
+            guard !selection.isEmpty else {
+                return
+            }
             if SyntaxNode.isType(node, "section") {
                 let cursor = SyntaxCursor(node: node)
                 extractContainerChildren(cursor: cursor, into: &blocks)
@@ -763,7 +767,7 @@ enum MarkdownRichTextExtractor {
             return isPartOfRow && holdsNoText && !cellsPastTheHeader.isEmpty ? cellsPastTheHeader : cells
         }
 
-        private func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {
+        private mutating func extractHTMLBlock(_ node: TSNode) -> RichTextBlock? {
             let segments = LinkMarkup.segments(of: node, in: engine.buffer)
             var selected = 0..<0
             var bytes: [UInt8] = []
@@ -775,8 +779,33 @@ enum MarkdownRichTextExtractor {
                 }
                 bytes += segment.bytes
             }
-            let inlines = HTMLBlockText.inlines(in: bytes, selected: selected)
+            let (inlines, hasOpenComment) = HTMLBlockText.inlines(in: bytes, selected: selected)
+            if hasOpenComment {
+                skipRestOfComment(behind: Int(ts_node_end_byte(node)))
+            }
             return inlines.isEmpty ? nil : .paragraph(inlines)
+        }
+
+        /// A blank line ends a `<div>` for Markdown, but not a comment in it. When another comment starts first, or
+        /// nothing ends this one, the text is more likely meant to be seen.
+        private mutating func skipRestOfComment(behind blockEnd: Int) {
+            var end = blockEnd
+            while !isText("-->", at: end) {
+                guard byte(at: end) != nil, !isText("<!--", at: end) else {
+                    return
+                }
+                end += 1
+            }
+            end += 3
+            while let next = byte(at: end), isASCIIWhitespaceOrLineBreak(next) {
+                end += 1
+            }
+            let start = min(max(end, selection.lowerBound.rawValue), selection.upperBound.rawValue)
+            selection = makeByteRange(start, selection.upperBound.rawValue) ?? selection
+        }
+
+        private func isText(_ text: String, at offset: Int) -> Bool {
+            text.utf8.enumerated().allSatisfy { byte(at: offset + $0.offset) == $0.element }
         }
 
         private mutating func extractInlineNode(
@@ -1795,13 +1824,14 @@ private enum HTMLBlockText {
     ]
 
     /// `bytes` is the whole block, because a selection can start inside a comment or a tag.
-    static func inlines(in bytes: [UInt8], selected: Range<Int>) -> [RichTextInline] {
+    static func inlines(in bytes: [UInt8], selected: Range<Int>) -> (inlines: [RichTextInline], hasOpenComment: Bool) {
         var out: [RichTextInline] = []
         var text: [UInt8] = []
         var pendingSpace = false
         var pendingBreak: Bool?
         var isPreformatted = false
         var preformattedLineEnds = 0
+        var hasOpenComment = false
 
         func flush() {
             MarkdownRichTextExtractor.appendText(String(decoding: text, as: UTF8.self), to: &out)
@@ -1824,14 +1854,18 @@ private enum HTMLBlockText {
         }
 
         let lastTagEnd = bytes.lastIndex(of: UInt8(ascii: ">")) ?? 0
+        let lastInstructionEnd = bytes.indices.last { $0 > 0 && bytes[$0] == UInt8(ascii: ">") && bytes[$0 - 1] == UInt8(ascii: "?") } ?? 0
         var idx = 0
         while idx < bytes.count {
-            if bytes[idx] == UInt8(ascii: "<"), let markup = markup(at: idx, in: bytes, lastTagEnd: lastTagEnd) {
+            if bytes[idx] == UInt8(ascii: "<"),
+               let markup = markup(at: idx, in: bytes, lastTagEnd: lastTagEnd, lastInstructionEnd: lastInstructionEnd)
+            {
                 if markup.startsLine, selected.overlaps(idx..<markup.end) {
                     pendingBreak = true
                     preformattedLineEnds = 0
                 }
                 isPreformatted = markup.opensPreformatted ?? isPreformatted
+                hasOpenComment = markup.isOpenComment
                 idx = markup.end
                 continue
             }
@@ -1869,20 +1903,23 @@ private enum HTMLBlockText {
             idx = end
         }
         flush()
-        return out
+        return (out, hasOpenComment)
     }
 
     /// `opensPreformatted` is true for `<pre>`, false for `</pre>` and nil for everything else.
-    private typealias Markup = (end: Int, startsLine: Bool, opensPreformatted: Bool?)
+    private typealias Markup = (end: Int, startsLine: Bool, opensPreformatted: Bool?, isOpenComment: Bool)
 
     /// The comment, tag, declaration or instruction that starts at the `<` at `start`, or nil when that is plain text.
     /// `lastTagEnd` is the last `>` of the block. Without it a block full of `<a` is scanned to its end for each one.
-    private static func markup(at start: Int, in bytes: [UInt8], lastTagEnd: Int) -> Markup? {
+    /// Behind the last `?>`, a `<?` ends at the first `>`, as in a browser.
+    private static func markup(at start: Int, in bytes: [UInt8], lastTagEnd: Int, lastInstructionEnd: Int) -> Markup? {
         let rest = bytes[start...]
+        let instructionEnd = start < lastInstructionEnd ? "?>" : ">"
         // `<!-->` is a whole comment, so its end may share the two dashes of its start.
-        for (open, close, overlap) in [("<!--", "-->", 2), ("<![CDATA[", "]]>", 0), ("<?", "?>", 0), ("<!", ">", 0)]
+        for (open, close, overlap) in [("<!--", "-->", 2), ("<![CDATA[", "]]>", 0), ("<?", instructionEnd, 0), ("<!", ">", 0)]
         where rest.starts(with: open.utf8) {
-            return (end(of: close, in: bytes, from: start + open.utf8.count - overlap) ?? bytes.count, false, nil)
+            let end = end(of: close, in: bytes, from: start + open.utf8.count - overlap)
+            return (end ?? bytes.count, false, nil, end == nil && open == "<!--")
         }
 
         var nameStart = start + 1
@@ -1911,7 +1948,7 @@ private enum HTMLBlockText {
             return nil
         }
         let tag = String(decoding: name, as: UTF8.self).lowercased()
-        return (end, !inlineTags.contains(tag), tag == "pre" ? nameStart == start + 1 : nil)
+        return (end, !inlineTags.contains(tag), tag == "pre" ? nameStart == start + 1 : nil, false)
     }
 
     private static func end(of marker: String, in bytes: [UInt8], from start: Int) -> Int? {

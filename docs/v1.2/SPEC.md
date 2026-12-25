@@ -163,9 +163,10 @@ The left side of a table row is `tableHorizontalInset` from the theme. It was no
 	- With the mouse, the row opens when the button goes up, and only if nothing is selected. No caret is drawn while the button is down. Otherwise the words move away as a drag begins.
 - **What gets selected.**
 	- A drag selects by character on the words you see. Across rows it reads like text, from the start point to the end of the first row and from the beginning of the last one. It is not a block of cells.
+	- `\|` counts as one character, so its backslash is never left behind.
 	- A double-click takes the word under the pointer. A triple-click takes the row.
 	- `Cmd+C` still copies the exact Markdown between the two ends. `Cmd+Shift+C` copies a real table.
-- **Up and Down keep the column** in tables and across blank lines in prose. TextKit 2 loses it in both today. The remembered column resets on any other key, click or edit. With Shift, the prototype is still off by one line where a line wraps. Fix that before release.
+- **Up and Down keep the column** in tables and across blank lines in prose. TextKit 2 loses it in both today. The remembered column resets on any other key, click or edit. With Shift, the prototype is still off by one line where a line wraps. Fix that before release. A step that ends at the very start or end of the text is taken back by one step the other way.
 	- Both keys step over the folded `|---|---|` row. Left and Right still open it.
 - **One new type.** `GalleySelectionNavigation`, a subclass of `NSTextSelectionNavigation`, turns a pointer position or an x position into the right character. NSTextView then handles drags, double-clicks and Shift+clicks by itself. The early return in `GalleyTextView.mouseDown` goes away.
 
@@ -282,7 +283,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 
 **Paste**
 
-- **Paste keeps the container.** When the caret stands inside the text of a line, every pasted line after the first gets the prefix that keeps it in the same list item, quote or code block. When the caret stands at or before the marker, pasted text stays as it is, because that is how people move whole lines. Pasting a list into an empty item replaces the empty marker. Blank pasted lines stay empty, except in a quote, where they get `>`. A drop takes the same path.
+- **Paste keeps the container.** When the caret stands inside the text of a line, every pasted line after the first gets the prefix that keeps it in the same list item, quote or code block. When the caret stands at or before the marker, pasted text stays as it is, because that is how people move whole lines. Pasting a list into an empty item replaces the empty marker. Blank pasted lines stay empty, except in a quote, where they get `>`. A drop takes the same path. When the text ends in a line break, four or more blanks behind the caret go, or what follows them would become code.
 - **Line endings** in pasted text become line feeds in the editor. Saving writes the endings of the file. Today, text with bare CR endings shows as a stack of cards with blank table rows.
 - **Paste never only deletes.** When the clipboard has nothing Galley can insert, such as a web image, the selected text stays. Today it disappears.
 - **Paste as Is** (`Cmd+Shift+Option+V`, `pasteAsIs`) inserts the text without a prefix.
@@ -318,9 +319,9 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 
 ### 1.11 Tables, code and copies match the file
 
-- **Empty table rows and cells.** Typing `|  |  |` under a table breaks the table and everything below it today. `||Ann|May|` puts Ann in the wrong column. `|Build|||` pulls the next row out of the table. Two parser patches fix this. One is in `scanner.c`, where a delimiter row needs a `-` in every cell. The other is in the grammar, where a cell may be empty. Both are needed. Together they pass the 300 tests of `GalleyCore`, and 27 of 29 trial tables give the same cells as cmark-gfm. The other two have rows that are too short. Fill those up to the width of the header. Keep the grammar patch and the command that generates the parser in the repository, and a test that fails if an update drops either one.
+- **Empty table rows and cells.** Typing `|  |  |` under a table breaks the table and everything below it today. `||Ann|May|` puts Ann in the wrong column. `|Build|||` pulls the next row out of the table. Two parser patches fix this. One is in `scanner.c`, where a delimiter row needs a `-` in every cell. The other is in the grammar, where a cell may be empty. Both are needed. Together they pass the 300 tests of `GalleyCore`, and 27 of 29 trial tables give the same cells as cmark-gfm. The other two have rows that are too short. Fill those up to the width of the header. Inside a table, a row of dashes is an ordinary row, and a line with only `|` ends the table. The header of a table with one column needs no closing pipe. Keep the grammar patch and the command that generates the parser in the repository, and a test that fails if an update drops either one.
 - **Text after a code block in a list** is text. A block ends at its closing fence, not at the end of the parser's node. 13 of 106 real files show such text as code today.
-- **Copy Rendered Rich Text** leaves out HTML comments. Today a hidden note such as `<!-- internal -->` arrives as text in the mail. Other HTML blocks drop their tags and keep the text between them. Indented code keeps its indentation.
+- **Copy Rendered Rich Text** leaves out HTML comments. Today a hidden note such as `<!-- internal -->` arrives as text in the mail. A comment in a `<div>` goes on behind a blank line, up to its `-->`. Other HTML blocks drop their tags and keep the text between them. Indented code keeps its indentation.
 
 **Must not change.** Escaped pipes, pipes in code, `Cmd+C`, and a code block without a closing fence, which still runs to the end of its container.
 
@@ -341,10 +342,10 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 - **One unreadable subfolder no longer blocks a folder.** Galley skips it and lists the rest. For the root, the message names the folder. For a single file, Galley watches the file without reading the folders around it. Both parts must land together. With the first part alone, opening a file in the home folder could walk all of it.
 - **Links between folders are listed once.** A repository with 20 files and 36 links freezes Galley for 34 seconds today. A link to a folder inside the Workspace shows as a closed entry and is not walked. A click on it selects the real folder in the tree. If ignore rules hide the real folder, it is walked once through the link. A link that leaves the Workspace is walked once.
 - **The walk runs in the background.** The window shows at once, and the tree follows. Galley looks for `README.md` in the top folder and opens it at once. Without one, it waits for the tree to pick the first file. If you opened something in the meantime, Galley leaves it. Closing the Workspace stops the walk.
-- **You see where a link goes.** While `Cmd` is held over a link, a tooltip shows its full address or path.
+- **You see where a link goes.** While `Cmd` is held over a link, a tooltip shows its full address or path. It goes away when the page is replaced.
 	- `http`, `https` and `mailto` open at once, as today.
 	- Any other scheme asks first, for example "Open “smb://host/share” in Finder?" with **Open** and **Cancel**.
-	- When the link text is itself a web address with another host, Galley asks too and shows the real one. Text counts as a web address when it starts with `http:`, `https:` or `www.`, has `http://` or `https://` in it, or starts with a host name, alone or in front of a `/`, `\`, `?` or `#`. If it starts with `http:/` or `https:/` and names no host, Galley asks too. Compare the hosts without `www.` and without regard to case.
+	- When the link text is itself a web address with another host, Galley asks too and shows the real one. Text counts as a web address when it starts with `http:`, `https:` or `www.`, has `http://` or `https://` in it, or starts with a host name, alone or in front of a `/`, `\`, `?` or `#`. If it starts with `http:/` or `https:/` and names no host, Galley asks too. Compare the hosts without `www.` and without regard to case. Characters that show as a blank, or that look like a dot, a slash or a colon, do not hide an address that ends in Latin letters.
 	- The decision is a pure `LinkOpenPolicy` in `GalleyCore`, next to `LinkTargetResolver`.
 - **A program or a huge file is not opened blindly.** A file with a zero byte in its first 8 KB, and no UTF-16 or UTF-8 mark, is refused with **Show in Finder**. A file over 5 MB that is not Markdown asks first. A 5 MB log freezes Galley for 2 to 6 seconds today, and a 20 MB JSON file for up to 30. One check in `loadFile` covers the tree, the switcher, links and Finder.
 
