@@ -81,6 +81,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
         assertText(desk, files["notes/a.md"]!)
         XCTAssertEqual(desk.editor.textView.selectedRange().location, 10)
         XCTAssertEqual(desk.controller.layoutState.mode, .technicalIDE)
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md"])
     }
 
@@ -353,6 +354,7 @@ final class MissingWorkspaceTests: FileLifecycleTestCase {
 
         XCTAssertEqual(desk.controller.workspaces.map(\.name), ["c.md", "notes"])
         assertText(desk, "my note")
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         XCTAssertEqual(desk.controller.worktreeSidebarView.snapshot?.relativePaths, ["a.md", "b.md", "new.md"])
         XCTAssertEqual(desk.controller.worktreeSidebarView.activeRelativePath, "new.md")
         let folder = CanonicalFilePath(url: desk.root)

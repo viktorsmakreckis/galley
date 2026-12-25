@@ -137,6 +137,7 @@ class FileLifecycleTestCase: XCTestCase {
             whileAsking = nil
             controller.askAboutUnsavedChanges = { _, _, completion in completion(.cancel) }
             controller.askWhereToSave = { _, _, completion in completion(nil) }
+            controller.askAboutLink = { _, _, completion in completion(false) }
             coordinator.detach()
             controller.shutdownWorkspaces()
             controller.close()

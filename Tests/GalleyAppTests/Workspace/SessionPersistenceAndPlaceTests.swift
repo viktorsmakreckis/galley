@@ -132,6 +132,7 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
             try $0.openWorkspace(at: folder, initialFileURL: folder.appendingPathComponent("spec.md"))
         }
         addTeardownBlock { @MainActor in reader.close() }
+        reader.controller.workspaceCoordinator.waitForPendingWatcherStartups()
         return (reader, folder)
     }
 
