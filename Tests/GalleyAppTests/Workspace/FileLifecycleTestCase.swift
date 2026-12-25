@@ -196,6 +196,22 @@ class FileLifecycleTestCase: XCTestCase {
         return delegate
     }
 
+    /// Mounts an empty disk image without showing it in the Finder.
+    func makeVolume(_ format: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-volume-\(UUID().uuidString)")
+        let volume = folder.appendingPathComponent("volume", isDirectory: true)
+        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let image = folder.appendingPathComponent("volume.dmg").path
+        try XCTSkipUnless(
+            hdiutil("create", "-size", "20m", "-fs", format, "-volname", "Galley", image)
+                && hdiutil("attach", "-nobrowse", "-mountpoint", volume.path, image),
+            "no \(format) volume here"
+        )
+        addTeardownBlock { _ = hdiutil("detach", "-force", volume.path) }
+        return volume
+    }
+
     func makeSlow(_ fileURL: URL) -> SlowDisk {
         let disk = SlowDisk(fileURL)
         addTeardownBlock { disk.remove() }
@@ -328,4 +344,15 @@ final class SlowDisk: NSObject, NSFilePresenter, @unchecked Sendable {
         gate.wait()
         gate.signal()
     }
+}
+
+func hdiutil(_ arguments: String...) -> Bool {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+    process.arguments = arguments + ["-quiet"]
+    guard (try? process.run()) != nil else {
+        return false
+    }
+    process.waitUntilExit()
+    return process.terminationStatus == 0
 }

@@ -265,11 +265,12 @@ public final class CoordinatedDocumentIO: Sendable {
         let path = trackedPath(of: url)
         return await withCheckedContinuation { continuation in
             ioQueue(for: path).async {
-                let trace = self.stateLock.withLock { $0.buffers[path]?.trace }
+                let record = self.stateLock.withLock { $0.buffers[path] }
+                let trace = record?.trace
                 if FileManager.default.fileExists(atPath: url.path) {
                     continuation.resume(returning: trace?.respelled(url).map(FileWhereabouts.moved) ?? .inPlace)
                 } else {
-                    let newURL = trace?.find().flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
+                    let newURL = trace?.find(from: url, knownAs: record?.state.knownDiskSHA256 ?? Data()).flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
                     continuation.resume(returning: newURL.map(FileWhereabouts.moved) ?? .gone)
                 }
             }

@@ -309,7 +309,7 @@ v1.1 taught Return and Tab about markers, but only for the simplest line. v1.2 s
 	- To see the bug of #45, delete the file while Galley runs. Deleting it before the start does not show it.
 - **A file that moves or disappears.** Today nothing tells you. After a delete, `Cmd+W` drops the last copy of the text without a question. After a rename, `Cmd+S` creates a second file under the old name.
 	- **Wait half a second first.** If a file is at the old path again, that file wins. Some apps save by renaming the old file to a backup, and Galley must not follow the backup.
-	- **Moved or renamed.** Galley follows the file inside the same folder, or anywhere when it was opened alone. It does what Save As does, with edits, Undo and caret intact. It keeps a bookmark for each open file, made on load and after each save. A file in the Trash, or outside the folder, counts as deleted.
+	- **Moved or renamed.** Galley follows the file inside the same folder, or anywhere when it was opened alone. It does what Save As does, with edits, Undo and caret intact. It keeps a bookmark for each open file, made on load and after each save. On a disk where a bookmark can't do that, such as ExFAT, Galley finds a file that was renamed within its folder and has the same bytes. A file in the Trash, or outside the folder, counts as deleted.
 	- **Deleted.** The bar says “a.md” was moved or deleted, with **Save Again** and **Close**. The text counts as unsaved, so `Cmd+W` and `Cmd+Q` ask.
 	- **Back again**, for example after a branch switch. With the same text, the bar goes away. Otherwise the rules for a changed file apply.
 

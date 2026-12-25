@@ -267,22 +267,6 @@ final class SaveTargetTests: FileLifecycleTestCase {
         }
     }
 
-    /// Mounts an empty disk image without showing it in the Finder.
-    private func makeVolume(_ format: String) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("galley-volume-\(UUID().uuidString)")
-        let volume = folder.appendingPathComponent("volume", isDirectory: true)
-        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        let image = folder.appendingPathComponent("volume.dmg").path
-        try XCTSkipUnless(
-            hdiutil("create", "-size", "20m", "-fs", format, "-volname", "Galley", image)
-                && hdiutil("attach", "-nobrowse", "-mountpoint", volume.path, image),
-            "no \(format) volume here"
-        )
-        addTeardownBlock { _ = hdiutil("detach", "-force", volume.path) }
-        return volume
-    }
-
     func testTextTypedAfterDontSaveIsAskedAboutAgain() async throws {
         for typesMore in [true, false] {
             let desk = try makeDesk(notes.merging(["c.md": "# C\n"]) { $1 }, warmCapacity: 1)
@@ -309,15 +293,4 @@ final class SaveTargetTests: FileLifecycleTestCase {
             XCTAssertTrue(desk.controller.workspaces.contains { $0.text == shown })
         }
     }
-}
-
-private func hdiutil(_ arguments: String...) -> Bool {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-    process.arguments = arguments + ["-quiet"]
-    guard (try? process.run()) != nil else {
-        return false
-    }
-    process.waitUntilExit()
-    return process.terminationStatus == 0
 }

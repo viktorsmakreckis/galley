@@ -216,4 +216,66 @@ final class WatchedPlacesTests: FileLifecycleTestCase {
         try await waitForText("theirs\n", on: desk, "the open file")
         XCTAssertFalse(reader.isRunning)
     }
+
+    // MARK: - Disks
+
+    /// These have no way to look for a file by its number. FAT gives that number to the next new file.
+    func testARenameOnExFATAndFATIsFollowedInItsFolder() async throws {
+        for format in ["ExFAT", "MS-DOS"] {
+            try await followARename(on: try makeVolume(format), format)
+        }
+    }
+
+    private func followARename(on volume: URL, _ format: String) async throws {
+        for alone in [false, true] {
+            let desk = try makeDesk(notes, in: volume, watches: true)
+            if alone {
+                try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            } else {
+                try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+            }
+            try await letTheWatchersStart(desk)
+            desk.type("edit ")
+            XCTAssertEqual(rename(desk.url("notes/a.md").path, desk.url("notes/c.md").path), 0)
+            try await waitUntil("\(format): not followed, alone: \(alone)") { desk.controller.activeFileURL == desk.url("notes/c.md") }
+            XCTAssertFalse(desk.editor.isFileMissing)
+            XCTAssertEqual(desk.text, "edit # A\n")
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/c.md"), "edit # A\n")
+
+            try await letTheWatchersStart(desk)
+            let created = try XCTUnwrap(files.attributesOfItem(atPath: desk.url("notes/c.md").path)[.creationDate])
+            try files.removeItem(at: desk.url("notes/c.md"))
+            try write("new\n", to: "notes/d.md", on: desk)
+            try files.setAttributes([.creationDate: created], ofItemAtPath: desk.url("notes/d.md").path)
+            try await waitUntil("\(format): no bar, alone: \(alone)") { desk.editor.isFileMissing }
+            XCTAssertEqual(desk.controller.activeFileURL, desk.url("notes/c.md"))
+            XCTAssertEqual(desk.text, "edit # A\n")
+        }
+    }
+
+    func testADiskThatIsUnpluggedAndComesBack() async throws {
+        let volume = try makeVolume("APFS")
+        let image = volume.deletingLastPathComponent().appendingPathComponent("volume.dmg").path
+        let desk = try makeDesk(notes, in: volume, watches: true)
+        try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        try await letTheWatchersStart(desk)
+        desk.type("mine ")
+        XCTAssertTrue(hdiutil("detach", volume.path), "an open file keeps the disk busy")
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(desk.errors.count, 1)
+        XCTAssertEqual(desk.text, "mine # A\n")
+        XCTAssertTrue(desk.controller.isDocumentDirty)
+
+        XCTAssertTrue(hdiutil("attach", "-nobrowse", "-mountpoint", volume.path, image))
+        desk.press("s")
+        try await waitForSaves(desk)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n")
+        XCTAssertFalse(desk.controller.isDocumentDirty)
+        XCTAssertFalse(desk.editor.isFileMissing)
+        try write("theirs\n", to: "notes/a.md", on: desk)
+        try await waitForText("theirs\n", on: desk, "a later change")
+    }
 }
