@@ -557,6 +557,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         as newURL: URL? = nil,
         replacing replaceable: ReplaceableFile? = nil
     ) async throws -> AtomicWriteResult {
+        try await saveDocument(as: newURL, replacing: replaceable, keepingText: nil)
+    }
+
+    func saveDocument(
+        as newURL: URL?,
+        replacing replaceable: ReplaceableFile?,
+        keepingText keepText: CoordinatedDocumentIO.KeepText?
+    ) async throws -> AtomicWriteResult {
         guard let fileURL = newURL ?? currentFileURL else {
             throw GalleyEditorIOError.noDocumentURL
         }
@@ -584,9 +592,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 text: textToSave,
                 metadata: metadataToSave,
                 to: fileURL,
-                replacing: replaceable ?? replaceableFile(at: fileURL)
+                replacing: replaceable ?? replaceableFile(at: fileURL),
+                keepingText: keepText
             )
         } catch let error as CoordinatedDocumentIOError {
+            if case .atomicWriteError(.leftDamaged) = error, isOwnFile, isStillOpen() {
+                fileWasLeftDamaged()
+            }
             guard case .atomicWriteError(.targetChanged) = error, isOwnFile, isStillOpen() else {
                 throw error
             }
@@ -698,6 +710,19 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
                 state: .clean(inode: identity.inode, sha256: identity.sha256)
             )
         )
+    }
+
+    /// The text on the page is the only whole one now, also when it was saved before.
+    private func fileWasLeftDamaged() {
+        guard let fileURL = currentFileURL, let left = documentIO.syncState(for: fileURL) else {
+            return
+        }
+        let dirtyState: BufferSyncState = .dirty(baseInode: left.baseInode, baseSHA256: left.knownDiskSHA256)
+        documentIO.registerBuffer(url: fileURL, state: dirtyState)
+        bufferSyncState = dirtyState
+        undoCleanTracker.invalidateCleanPoint()
+        updateWindowDirtyAppearance()
+        onSyncStateChange?(dirtyState)
     }
 
     // MARK: - A file that moves or disappears

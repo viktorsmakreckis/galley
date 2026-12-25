@@ -363,12 +363,19 @@ final class FileLifecycleTests: FileLifecycleTestCase {
     }
 
     func testAFailedSaveKeepsTheDocumentOpen() async throws {
-        let missing: (Desk) -> String = { desk in
+        let missing: (Desk) -> SaveFailure.Reason = { desk in
             let folder = CanonicalFilePath(url: desk.root).path as NSString
-            return "The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist"
+            return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
         }
-        let failures: [(String, (Desk) throws -> Void, (Desk) -> String)] = [
-            ("read-only folder", { try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: $0.root.path) }, { _ in "Permission denied" }),
+        let failures: [(String, (Desk) throws -> Void, (Desk) -> SaveFailure.Reason)] = [
+            (
+                "read-only file and folder",
+                { desk in
+                    XCTAssertEqual(chmod(desk.url("notes/a.md").path, 0o444), 0)
+                    XCTAssertEqual(chmod(desk.root.path, 0o555), 0)
+                },
+                { $0.editor.currentFileURL == nil ? .folderNotWritable : .readOnly(.permissions) }
+            ),
             ("vanished folder", { try FileManager.default.removeItem(at: $0.root) }, missing)
         ]
         for (name, breakIt, explain) in failures {
@@ -389,9 +396,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
                 try await giveWrongFollowUpsTime()
                 XCTAssertEqual(desk.errors.count, 1, name)
                 let failure = try XCTUnwrap(desk.errors.first as? SaveFailure)
-                let explanation = explain(desk)
-                XCTAssertEqual(failure.reason, .other(explanation), name)
-                XCTAssertEqual(failure.recoverySuggestion, "\(explanation). Your text is still in Galley.")
+                XCTAssertEqual(failure.reason, explain(desk), name)
                 XCTAssertEqual(desk.controller.workspaces.count, 1, name)
                 XCTAssertEqual(desk.text, text, name)
                 XCTAssertTrue(desk.controller.isDocumentDirty, name)
@@ -700,7 +705,7 @@ final class FileLifecycleTests: FileLifecycleTestCase {
         let desk = try makeDesk(notes)
         _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
         desk.type("edit ")
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: desk.root.path)
+        XCTAssertEqual(chmod(desk.url("notes/a.md").path, 0o444), 0)
         desk.answers = [.save]
         XCTAssertEqual(desk.quit(), .terminateLater)
         try await waitUntil { !desk.replies.isEmpty }

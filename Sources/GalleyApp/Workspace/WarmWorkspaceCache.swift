@@ -16,6 +16,8 @@ public final class WarmWorkspaceStack {
     var lastSaves: [CanonicalFilePath: Task<Void, Never>] = [:]
     /// The oldest comes first.
     var filesBeingSaved: [URL] = []
+    /// Those of them that are written in place. Until such a write has ended, its file may hold no whole text.
+    var filesWrittenInPlace: [URL] = []
     /// What the last Save As gives the document, until that has ended.
     var nextFile: CanonicalFilePath? {
         didSet { editorController.nextFile = nextFile }

@@ -533,10 +533,14 @@ final class FileLifecycleCoordinator {
             if let index = document.filesBeingSaved.firstIndex(of: fileURL) {
                 document.filesBeingSaved.remove(at: index)
             }
+            if let index = document.filesWrittenInPlace.firstIndex(of: fileURL) {
+                document.filesWrittenInPlace.remove(at: index)
+            }
             // A copy, or the file of a document that has another one by now.
             if !workspaceCoordinator.isInUse(fileURL) {
                 workspaceCoordinator.documentIO.unregisterBuffer(url: fileURL)
             }
+            workspaceCoordinator.recovery?.updateSoon()
         }
         do {
             guard chosenURL == nil || !workspaceCoordinator.isInUse(fileURL, besides: session) else {
@@ -548,16 +552,21 @@ final class FileLifecycleCoordinator {
                 replaceable?.addKnownVersion(sha256: ownVersion)
             }
             let editor = document.editorController
+            let recovery = workspaceCoordinator.recovery
+            let keepText: CoordinatedDocumentIO.KeepText = {
+                try await Self.keepText(of: document, in: recovery, beforeWriting: fileURL)
+            }
             guard !isCopy else {
                 _ = try await workspaceCoordinator.documentIO.saveDocument(
                     text: editor.textView.galleyTextStorage.string,
                     metadata: editor.documentState.metadata,
                     to: fileURL,
-                    replacing: replaceable
+                    replacing: replaceable,
+                    keepingText: keepText
                 )
                 return true
             }
-            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable)
+            let written = try await editor.saveDocument(as: chosenURL, replacing: replaceable, keepingText: keepText)
             document.writtenVersions[path] = written.identity.sha256
             if chosenURL != nil,
                editor.currentFileURL == fileURL,
@@ -571,12 +580,31 @@ final class FileLifecycleCoordinator {
             }
             return true
         } catch {
-            let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error)
+            // Text that is in the document's own file needs no copy, and the one made for this save goes away.
+            let isTextKept = workspaceCoordinator.workspace(holding: document)?.isDirty == true
+            let failure = SaveFailure(fileName: fileURL.lastPathComponent, error: error, isTextKept: isTextKept)
             if failure != document.lastSaveFailure {
                 report(failure, about: document)
             }
             document.lastSaveFailure = failure
             return false
+        }
+    }
+
+    /// A write into the file itself can stop halfway. Then this copy has the text.
+    private static func keepText(
+        of document: WarmWorkspaceStack,
+        in recovery: RecoveryKeeper?,
+        beforeWriting fileURL: URL
+    ) async throws {
+        document.filesWrittenInPlace.append(fileURL)
+        do {
+            guard let recovery else {
+                throw CocoaError(.featureUnsupported)
+            }
+            try await recovery.keepText(of: document)
+        } catch {
+            throw SaveFailure(fileName: fileURL.lastPathComponent, reason: .textNotKept(error.localizedDescription))
         }
     }
 

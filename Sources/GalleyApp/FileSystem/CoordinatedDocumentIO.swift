@@ -84,11 +84,22 @@ public final class CoordinatedDocumentIO: Sendable {
         var epoch: UInt64 = 0
     }
 
+    /// Brings the text of a save to safety before the file itself is written.
+    typealias KeepText = @MainActor @Sendable () async throws -> Void
+
     private let queueLabel: String
+    private let disk: DiskCalls
+    private let flush: @Sendable (URL) throws -> Void
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
 
-    public init(queueLabel: String = "com.galley.filesystem.io") {
+    public init(
+        queueLabel: String = "com.galley.filesystem.io",
+        disk: DiskCalls = DiskCalls(),
+        flush: (@Sendable (URL) throws -> Void)? = nil
+    ) {
         self.queueLabel = queueLabel
+        self.disk = disk
+        self.flush = flush ?? { try AtomicFileWriter.flush($0, disk: disk) }
     }
 
     public var mainThreadIOBlockCount: Int {
@@ -110,19 +121,58 @@ public final class CoordinatedDocumentIO: Sendable {
         try await saveDocument(text: text, metadata: metadata, to: url, replacing: replaceable).result
     }
 
-    /// Also returns the metadata that belongs to `text` now that it is in the file.
+    /// Also returns the metadata that belongs to `text` now that it is in the file. A file that has to be written in
+    /// place stays as it is without `keepText`, or when that fails.
     func saveDocument(
         text: String,
         metadata: DocumentMetadata,
         to url: URL,
-        replacing replaceable: ReplaceableFile?
+        replacing replaceable: ReplaceableFile?,
+        keepingText keepText: KeepText? = nil
     ) async throws -> (result: AtomicWriteResult, metadata: DocumentMetadata) {
-        try await runOnIOQueue(for: url) {
-            // The bytes of a string from AppKit are slow to walk through.
-            var text = text
-            text.makeContiguousUTF8()
-            let metadata = metadata.withLineEndings(for: text)
-            return (try self.saveSync(text: text, metadata: metadata, to: url, replacing: replaceable), metadata)
+        func save(inPlace: Bool) async throws -> (result: AtomicWriteResult, metadata: DocumentMetadata) {
+            try await runOnIOQueue(for: url) {
+                // The bytes of a string from AppKit are slow to walk through.
+                var text = text
+                text.makeContiguousUTF8()
+                var metadata = metadata.withLineEndings(for: text)
+                let result = try self.saveSync(
+                    text: text, metadata: metadata, to: url, replacing: replaceable, inPlace: inPlace
+                )
+                metadata.posixPermissions = result.posixPermissions
+                return (result, metadata)
+            }
+        }
+
+        do {
+            let saved = try await save(inPlace: false)
+            // The text is written. That a disk can't promise more is no reason to say that the save failed.
+            try? await flushFile(at: url)
+            return saved
+        } catch CoordinatedDocumentIOError.atomicWriteError(.needsWriteInPlace(let path)) {
+            guard let keepText else {
+                throw CoordinatedDocumentIOError.atomicWriteError(.needsWriteInPlace(path: path))
+            }
+            try await keepText()
+            let saved = try await save(inPlace: true)
+            do {
+                try await flushFile(at: url)
+            } catch let error as AtomicFileWriterError {
+                if case .posixError(_, let code, _) = error, error.isRefusal {
+                    throw CoordinatedDocumentIOError.atomicWriteError(.leftDamaged(path: path, code: code))
+                }
+            }
+            return saved
+        }
+    }
+
+    /// Not on the queue of the file. The watcher waits for that one, and a slow disk would hold up the news about all
+    /// other files in the folder.
+    private func flushFile(at url: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            DispatchQueue.global(qos: .userInitiated).async { [flush] in
+                continuation.resume(with: Result { try flush(url) })
+            }
         }
     }
 
@@ -435,7 +485,8 @@ public final class CoordinatedDocumentIO: Sendable {
         text: String,
         metadata: DocumentMetadata,
         to url: URL,
-        replacing replaceable: ReplaceableFile?
+        replacing replaceable: ReplaceableFile?,
+        inPlace: Bool
     ) throws -> AtomicWriteResult {
         assertNotOnMainThread()
         guard url.isFileURL, !url.hasDirectoryPath else {
@@ -465,44 +516,51 @@ public final class CoordinatedDocumentIO: Sendable {
         // An app that has the file open knows the file, not the link.
         coordinator.coordinate(
             writingItemAt: fileURL,
-            options: [.forReplacing],
+            options: inPlace ? [] : [.forReplacing],
             error: &coordinationError
         ) { coordinatedURL in
             self.assertNotOnMainThread()
             let capture = PendingSaveCapture()
+            let expectOwnChange = { (pendingIdentity: FileIdentity) in
+                let (nextEpoch, created) = self.stateLock.withLock { state -> (UInt64, Bool) in
+                    let nextEpoch = state.nextEpoch()
+                    if var existing = state.buffers[canonicalPath] {
+                        existing.url = url
+                        existing.saveEpoch = nextEpoch
+                        existing.appendPendingSelfSave(pendingIdentity)
+                        state.buffers[canonicalPath] = existing
+                        return (nextEpoch, false)
+                    }
+                    state.buffers[canonicalPath] = TrackedBufferRecord(
+                        url: url,
+                        state: .clean(
+                            inode: pendingIdentity.inode,
+                            sha256: pendingIdentity.sha256
+                        ),
+                        saveEpoch: nextEpoch,
+                        pendingSelfSaves: [pendingIdentity]
+                    )
+                    return (nextEpoch, true)
+                }
+                capture.identity = pendingIdentity
+                capture.epoch = nextEpoch
+                capture.createdRecord = created
+            }
 
             do {
-                let result = try AtomicFileWriter.write(
-                    encoded,
-                    to: coordinatedURL,
-                    permissions: metadata.posixPermissions,
-                    replacing: replaceable,
-                    beforeRename: { pendingIdentity in
-                        let (nextEpoch, created) = self.stateLock.withLock { state -> (UInt64, Bool) in
-                            let nextEpoch = state.nextEpoch()
-                            if var existing = state.buffers[canonicalPath] {
-                                existing.url = url
-                                existing.saveEpoch = nextEpoch
-                                existing.appendPendingSelfSave(pendingIdentity)
-                                state.buffers[canonicalPath] = existing
-                                return (nextEpoch, false)
-                            }
-                            state.buffers[canonicalPath] = TrackedBufferRecord(
-                                url: url,
-                                state: .clean(
-                                    inode: pendingIdentity.inode,
-                                    sha256: pendingIdentity.sha256
-                                ),
-                                saveEpoch: nextEpoch,
-                                pendingSelfSaves: [pendingIdentity]
-                            )
-                            return (nextEpoch, true)
-                        }
-                        capture.identity = pendingIdentity
-                        capture.epoch = nextEpoch
-                        capture.createdRecord = created
-                    }
-                )
+                let result = inPlace
+                    ? try AtomicFileWriter.writeInPlace(
+                        encoded, to: coordinatedURL, replacing: replaceable, disk: disk, beforeWriting: expectOwnChange
+                    )
+                    : try AtomicFileWriter.write(
+                        encoded,
+                        to: coordinatedURL,
+                        // Someone who saves a read-only file under a new name wants to go on writing there.
+                        permissionsOfNewFile: metadata.posixPermissions.map { $0 | 0o600 } ?? 0o644,
+                        replacing: replaceable,
+                        disk: disk,
+                        beforeRename: expectOwnChange
+                    )
 
                 self.stateLock.withLock { state in
                     if var existing = state.buffers[canonicalPath] {
@@ -532,6 +590,19 @@ public final class CoordinatedDocumentIO: Sendable {
                             existing.removePendingSelfSave(pendingIdentity)
                             state.buffers[canonicalPath] = existing
                         }
+                    }
+                }
+
+                if case AtomicFileWriterError.leftDamaged = error {
+                    // What is there now is no version of anybody. Known here, it doesn't show as a change of another app,
+                    // and the next save may replace it.
+                    let left = try? Self.readSingleFD(url: url, readPath: fileURL.path(percentEncoded: false))
+                    self.stateLock.withLock { state in
+                        state.buffers[canonicalPath]?.contents = nil
+                        state.buffers[canonicalPath]?.state = .dirty(
+                            baseInode: left?.snapshot.identity.inode ?? 0,
+                            baseSHA256: left?.snapshot.identity.sha256 ?? Data()
+                        )
                     }
                 }
 

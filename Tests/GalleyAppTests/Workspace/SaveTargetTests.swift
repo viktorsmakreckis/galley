@@ -201,6 +201,18 @@ final class SaveTargetTests: FileLifecycleTestCase {
         for (format, ignoresCase) in [("Case-sensitive APFS", false), ("ExFAT", true)] {
             let volume = try makeVolume(format)
             let desk = try makeDesk(notes, in: volume)
+            let file = desk.url("notes/a.md")
+            let date = Date(timeIntervalSince1970: 1_577_923_200)
+            try FileManager.default.setAttributes([.creationDate: date], ofItemAtPath: file.path)
+            _ = try desk.controller.openStandaloneFile(at: file)
+            desk.type("mine ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/a.md"), "mine # A\n", format)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.creationDateKey]).creationDate, date, format)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: desk.root.path).sorted(), ["a.md", "b.md"], format)
+            XCTAssertTrue(desk.errors.isEmpty, "\(format) \(desk.errors)")
+
             makeNote("first", savedTo: "New.md", on: desk)
             try await waitForSaves(desk)
             makeNote("second", savedTo: "new.md", on: desk)

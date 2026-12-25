@@ -109,10 +109,12 @@ public struct RecoveryStore: Sendable {
 
     public let folderURL: URL
     private let process: ProcessIdentity
+    private let disk: DiskCalls
 
-    public init(folderURL: URL, process: ProcessIdentity = .current) {
+    public init(folderURL: URL, process: ProcessIdentity = .current, disk: DiskCalls = DiskCalls()) {
         self.folderURL = folderURL
         self.process = process
+        self.disk = disk
     }
 
     /// Hands over the copies of processes that have ended, the newest first. They belong to this process from here on.
@@ -152,21 +154,32 @@ public struct RecoveryStore: Sendable {
         guard descriptor >= 0 else {
             throw Self.currentError()
         }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var isOpen = true
         do {
-            try file.write(contentsOf: data)
+            try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).write(contentsOf: data)
             // A power cut must not leave the new name on a file whose text never got to the disk.
-            guard fcntl(descriptor, F_BARRIERFSYNC) == 0 || fsync(descriptor) == 0,
-                  rename(temporaryPath, path(of: copy.id)) == 0
-            else {
+            try check(disk.sync(descriptor, F_BARRIERFSYNC))
+            isOpen = false
+            try check(disk.close(descriptor))
+            guard rename(temporaryPath, path(of: copy.id)) == 0 else {
                 throw Self.currentError()
             }
         } catch {
+            if isOpen {
+                close(descriptor)
+            }
             unlink(temporaryPath)
             throw error
         }
-        if isDurable, fcntl(descriptor, F_FULLFSYNC) != 0, fsync(descriptor) != 0 {
-            throw Self.currentError()
+        if isDurable {
+            try check(disk.flush(path(of: copy.id)).code)
+        }
+    }
+
+    /// A disk that can't tell counts as one that failed, because the user's file is written only once the copy is safe.
+    private func check(_ code: Int32) throws {
+        if code != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
     }
 
@@ -280,9 +293,15 @@ public struct RecoveryStore: Sendable {
 public final class RecoveryWriter: Sendable {
     public typealias MakeCopy = @Sendable () -> RecoveryCopy
 
+    private struct Request {
+        let makeCopy: MakeCopy
+        let isDurable: Bool
+        let whenDone: [@Sendable (Result<Void, any Error>) -> Void]
+    }
+
     public let store: RecoveryStore
     private let queue = DispatchQueue(label: "com.galley.recovery-writer", qos: .utility)
-    private let waiting = OSAllocatedUnfairLock<[UUID: MakeCopy]>(initialState: [:])
+    private let waiting = OSAllocatedUnfairLock<[UUID: Request]>(initialState: [:])
 
     public init(store: RecoveryStore) {
         self.store = store
@@ -290,23 +309,48 @@ public final class RecoveryWriter: Sendable {
 
     /// `makeCopy` and `onFailure` run on the queue of the writer.
     public func write(_ id: UUID, makeCopy: @escaping MakeCopy, onFailure: @escaping @Sendable () -> Void) {
-        waiting.withLock { $0[id] = makeCopy }
-        queue.async { [self] in
-            guard let newest = waiting.withLock({ $0.removeValue(forKey: id) }) else {
-                return
-            }
-            do {
-                try store.write(newest())
-            } catch {
+        enqueue(id, makeCopy: makeCopy, isDurable: false) { result in
+            if case .failure = result {
                 onFailure()
             }
         }
     }
 
+    /// Returns when this version, or a newer one, is on the disk for sure.
+    public func writeDurably(_ id: UUID, makeCopy: @escaping MakeCopy) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            enqueue(id, makeCopy: makeCopy, isDurable: true) { continuation.resume(with: $0) }
+        }
+    }
+
+    private func enqueue(
+        _ id: UUID,
+        makeCopy: @escaping MakeCopy,
+        isDurable: Bool,
+        whenDone: @escaping @Sendable (Result<Void, any Error>) -> Void
+    ) {
+        waiting.withLock { waiting in
+            let earlier = waiting[id]
+            waiting[id] = Request(
+                makeCopy: makeCopy,
+                isDurable: isDurable || earlier?.isDurable == true,
+                whenDone: (earlier?.whenDone ?? []) + [whenDone]
+            )
+        }
+        queue.async { [self] in
+            guard let request = waiting.withLock({ $0.removeValue(forKey: id) }) else {
+                return
+            }
+            let result = Result { try store.write(request.makeCopy(), isDurable: request.isDurable) }
+            request.whenDone.forEach { $0(result) }
+        }
+    }
+
     public func remove(_ id: UUID) {
-        waiting.withLock { $0[id] = nil }
+        let request = waiting.withLock { $0.removeValue(forKey: id) }
         queue.async { [self] in
             store.remove(id)
+            request?.whenDone.forEach { $0(.failure(CancellationError())) }
         }
     }
 

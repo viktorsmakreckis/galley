@@ -47,35 +47,40 @@ public struct ReplaceableFile: Sendable, Equatable {
 
     /// `path` is where the save is about to write.
     func check(path: String) throws {
-        try checkContents(at: path)
-        if let asked = self.path, Self.fileAtTheEnd(of: asked) != fileURL {
-            throw AtomicFileWriterError.linkChanged(path: asked)
-        }
-    }
-
-    private static func fileAtTheEnd(of path: String) -> URL? {
-        try? AtomicFileWriter.followingLinks(URL(fileURLWithPath: path, isDirectory: false))
-    }
-
-    private func checkContents(at path: String) throws {
         var info = stat()
-        guard stat(path, &info) == 0 else {
+        if stat(path, &info) == 0 {
+            try check(path: path, info: info, contents: Data(contentsOf: URL(fileURLWithPath: path)))
+        } else {
             guard errno == ENOENT else {
                 throw AtomicFileWriterError.posixError(operation: "stat", code: errno, path: path)
             }
             guard mayBeMissing else {
                 throw AtomicFileWriterError.targetMissing(path: path)
             }
-            return
+            try checkLink()
         }
-        if let stamp, stamp == Self.stamp(of: info) {
-            return
+    }
+
+    /// `info` and `contents` are those of the file the save is about to write.
+    func check(path: String, info: stat, contents: @autoclosure () throws -> Data) throws {
+        if stamp != Self.stamp(of: info) {
+            guard !knownVersions.isEmpty, info.st_mode & S_IFMT == S_IFREG,
+                  knownVersions.contains(FileIdentity.sha256(of: try contents()))
+            else {
+                throw AtomicFileWriterError.targetChanged(path: path)
+            }
         }
-        guard !knownVersions.isEmpty, info.st_mode & S_IFMT == S_IFREG,
-              knownVersions.contains(FileIdentity.sha256(of: try Data(contentsOf: URL(fileURLWithPath: path))))
-        else {
-            throw AtomicFileWriterError.targetChanged(path: path)
+        try checkLink()
+    }
+
+    private func checkLink() throws {
+        if let asked = path, Self.fileAtTheEnd(of: asked) != fileURL {
+            throw AtomicFileWriterError.linkChanged(path: asked)
         }
+    }
+
+    private static func fileAtTheEnd(of path: String) -> URL? {
+        try? AtomicFileWriter.followingLinks(URL(fileURLWithPath: path, isDirectory: false))
     }
 
     private static func stamp(of info: stat) -> Stamp {

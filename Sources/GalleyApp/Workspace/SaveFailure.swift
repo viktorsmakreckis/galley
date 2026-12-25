@@ -9,6 +9,13 @@ struct SaveFailure: LocalizedError, Equatable {
         case goneMeanwhile
         case linkChangedMeanwhile
         case unsupportedCharacter(String, encoding: String)
+        case readOnly(AtomicFileWriterError.ReadOnlyReason)
+        case folderNotWritable
+        case diskFull
+        case diskNotAnswering
+        /// The file has to be written in place, and the copy that has to come first couldn't be made.
+        case textNotKept(String)
+        case leftDamaged(isDiskFull: Bool, isTextKept: Bool)
         case other(String)
     }
 
@@ -20,8 +27,9 @@ struct SaveFailure: LocalizedError, Equatable {
         self.reason = reason
     }
 
-    init(fileName: String, error: any Error) {
-        self.init(fileName: fileName, reason: Self.reason(for: error))
+    /// `isTextKept` says whether the text is in the Recovery folder too.
+    init(fileName: String, error: any Error, isTextKept: Bool = false) {
+        self.init(fileName: fileName, reason: Self.reason(for: error, isTextKept: isTextKept))
     }
 
     var errorDescription: String? {
@@ -44,12 +52,38 @@ struct SaveFailure: LocalizedError, Equatable {
                 + "Save again to write to that one."
         case .unsupportedCharacter(let character, let encoding):
             return "The file uses the \(encoding) text encoding, which has no “\(character)”."
+        case .readOnly(.permissions):
+            return "You can only read this file, so it stays as it is. Allow writing with Get Info in the Finder "
+                + "and save again, or choose Save As to use another name."
+        case .readOnly(.locked):
+            return "The file is locked, so it stays as it is. Unlock it with Get Info in the Finder and save again, "
+                + "or choose Save As to use another name."
+        case .readOnly(.disk):
+            return "Nothing can be written to the disk it is on. Choose Save As to use another disk."
+        case .folderNotWritable:
+            return "You can’t add files to that folder. Choose Save As to use another one."
+        case .diskFull:
+            return "The disk is full. Make some room and save again, or choose Save As to use another disk. "
+                + "Your text is still in Galley."
+        case .diskNotAnswering:
+            return "The disk doesn’t answer. Connect it again and save, or choose Save As to use another disk. "
+                + "Your text is still in Galley."
+        case .textNotKept(let explanation):
+            return "Galley can only write into the file itself, and an interruption would damage it. "
+                + "So a copy of your text has to be kept first, and that failed: \(explanation) "
+                + "The file is as it was. Save again, or choose Save As to use another name."
+        case .leftDamaged(let isDiskFull, let isTextKept):
+            return (isDiskFull ? "The disk is full" : "The disk failed during the save")
+                + ", so the file may be damaged now. All of your text is still in Galley"
+                + (isTextKept ? ", and a copy is kept in case Galley closes. " : ". ")
+                + (isDiskFull ? "Make some room and save again" : "Save again")
+                + ", or choose Save As to use another disk."
         case .other(let explanation):
             return "\(explanation). Your text is still in Galley."
         }
     }
 
-    private static func reason(for error: any Error) -> Reason {
+    private static func reason(for error: any Error, isTextKept: Bool) -> Reason {
         switch error {
         case let failure as SaveFailure:
             return failure.reason
@@ -69,11 +103,24 @@ struct SaveFailure: LocalizedError, Equatable {
             // The path can hold “..” from a link.
             let folder = CanonicalFilePath(path: path).path as NSString
             return .other("The folder “\(folder.abbreviatingWithTildeInPath)” doesn’t exist")
+        case CoordinatedDocumentIOError.atomicWriteError(.readOnly(_, let reason)):
+            return .readOnly(reason)
+        case CoordinatedDocumentIOError.atomicWriteError(.leftDamaged(_, let code)):
+            return .leftDamaged(isDiskFull: code == ENOSPC || code == EDQUOT, isTextKept: isTextKept)
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, ENOSPC, _)),
+             CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EDQUOT, _)):
+            return .diskFull
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError("open", EROFS, _)):
+            return .readOnly(.disk)
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError("open", EACCES, _)),
+             CoordinatedDocumentIOError.atomicWriteError(.posixError("open", EPERM, _)):
+            return .folderNotWritable
         case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, EISDIR, _)):
             return .other("There is already a folder with that name")
-        case CoordinatedDocumentIOError.atomicWriteError(.posixError(_, let code, _)),
-             CoordinatedDocumentIOError.posixError(_, let code, _):
-            return .other(String(cString: strerror(code)))
+        case CoordinatedDocumentIOError.atomicWriteError(.posixError(let operation, let code, let path)),
+             CoordinatedDocumentIOError.posixError(let operation, let code, let path):
+            let item = UnavailableItem(CoordinatedDocumentIOError.posixError(operation: operation, code: code, path: path))
+            return item?.reason == .diskNotAnswering ? .diskNotAnswering : .other(String(cString: strerror(code)))
         case CoordinatedDocumentIOError.invalidFileURL(let url) where url.hasDirectoryPath:
             return .other("There is already a folder with that name")
         case CoordinatedDocumentIOError.notRegularFile:

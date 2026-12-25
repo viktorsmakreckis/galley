@@ -9,6 +9,8 @@ final class RecoveryKeeper {
         let id: UUID
         /// What was written last. `nil` after a failure, so that the next change tries again.
         var version: Version?
+        /// The document that was written in place once this copy was safe.
+        weak var document: WarmWorkspaceStack?
     }
 
     private struct Version: Equatable {
@@ -100,6 +102,11 @@ final class RecoveryKeeper {
         let ids = Set(unsaved.map(\.id))
         // After the writes, because a document can have moved to another Workspace.
         for (id, copy) in copies where !ids.contains(id) {
+            // Undo can bring back the text of the document's file, and Save As can give it another file. The one that is
+            // written in place still has nothing but this copy.
+            if let document = copy.document, !document.filesWrittenInPlace.isEmpty {
+                continue
+            }
             writer.remove(copy.id)
             copies[id] = nil
         }
@@ -121,6 +128,22 @@ final class RecoveryKeeper {
             Task { @MainActor [weak self] in
                 self?.copies[workspaceID]?.version = nil
             }
+        }
+    }
+
+    /// Returns when the text of `session` is on the disk for sure. Its file is about to be written in place.
+    func keepText(of document: WarmWorkspaceStack) async throws {
+        guard let session = coordinator?.workspace(holding: document) else {
+            throw CancellationError()
+        }
+        let editor = document.editorController
+        let id = copies[session.id]?.id ?? UUID()
+        copies[session.id] = Copy(id: id, version: Version(editor, in: session), document: document)
+        do {
+            try await writer.writeDurably(id, makeCopy: makeCopy(id, of: editor, in: session))
+        } catch {
+            copies[session.id]?.version = nil
+            throw error
         }
     }
 
@@ -189,7 +212,7 @@ final class RecoveryKeeper {
     /// For a quit that doesn't wait for a save. Returns when all unsaved text is on the disk, except that of `discarded`.
     func leaveForNextStart(without discarded: Set<WorkspaceID>) throws {
         var left: [RecoveryCopy] = []
-        for session in coordinator?.workspaces ?? [] where session.isDirty && !discarded.contains(session.id) {
+        for session in coordinator?.workspaces ?? [] where session.hasUnfinishedWork && !discarded.contains(session.id) {
             guard let editor = session.editorInMemory else {
                 continue
             }
