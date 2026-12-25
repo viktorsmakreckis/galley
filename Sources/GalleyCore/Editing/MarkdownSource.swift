@@ -52,7 +52,8 @@ struct MarkdownSource {
         var items: [Paragraph.Item] = []
         var last = line
         forEachBlock(in: line.byteRange) { node in
-            guard SyntaxNode.isType(node, "paragraph") else {
+            // Until it has text, a dash right below text makes a heading of that.
+            guard SyntaxNode.isType(node, "paragraph") || SyntaxNode.isType(node, "setext_heading") else {
                 return true
             }
             if !Self.endsAbove(line, node) {
@@ -333,7 +334,7 @@ struct MarkdownSource {
             let startByte: Int
             let quoteDepth: Int
             let contentColumn: Int
-            /// Where the text of an empty item will start, in bytes.
+            /// Where the text of an empty item will start, in bytes. `nil` when it has some.
             let firstLetter: Int?
 
             /// Up to the text, all is ASCII.
@@ -342,7 +343,7 @@ struct MarkdownSource {
                 startByte = line.byteRange.lowerBound
                 quoteDepth = item.quoteDepth
                 contentColumn = item.contentColumn
-                firstLetter = item.contentStart == line.units.count ? startByte + item.markerRange.upperBound + 1 : nil
+                firstLetter = line.units[item.contentStart...].allSatisfy(\.isBlank) ? startByte + item.contentStart : nil
             }
         }
 

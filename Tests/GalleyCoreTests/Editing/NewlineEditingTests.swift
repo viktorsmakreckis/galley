@@ -326,6 +326,11 @@ final class NewlineEditingTests: XCTestCase {
         assertEnter("- a\n  1. \n  2. b¦\n  3. ```\n     c\n     ```\n  4. d", "- a\n  1. \n  2. b\n  3. ¦\n  4. ```\n     c\n     ```\n  5. d")
     }
 
+    /// The new item has the four spaces of the others, so `1. x` stays code.
+    func testASecondReturnKeepsCodeBehindAWideMarker() {
+        assertReturnTwiceChangesNothing("-    a¦\n\n         1. x\n\n     -    b")
+    }
+
     private func assertReturnTwiceChangesNothing(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         let start = MarkedText(text)
         var end = start

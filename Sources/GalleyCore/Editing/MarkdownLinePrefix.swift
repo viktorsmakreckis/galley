@@ -99,8 +99,7 @@ struct MarkdownLinePrefix {
                 break
             }
             let textStart = Self.skipBlanks(in: units, from: markerEnd)
-            let startsWithIndentedCode = textStart < units.count
-                && textStart - markerEnd > Self.maximumItemPadding
+            let startsWithIndentedCode = textStart - markerEnd > Self.maximumItemPadding
             let end = startsWithIndentedCode ? markerEnd + 1 : textStart
             containers.append(
                 Container(
