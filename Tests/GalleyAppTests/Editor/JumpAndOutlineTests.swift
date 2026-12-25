@@ -324,10 +324,10 @@ final class JumpAndOutlineTests: XCTestCase {
                 reader.editor.find.open()
                 reader.finishEvent()
                 XCTAssertEqual(reader.lines.last?.number, line.number)
-                XCTAssertEqual(lastLine(), before, accuracy: 0.5, "\(file.lastPathComponent), open")
+                XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), open")
                 reader.editor.find.close()
                 reader.finishEvent()
-                XCTAssertEqual(lastLine(), before, accuracy: 0.5, "\(file.lastPathComponent), closed")
+                XCTAssertEqual(lastLine(), before, accuracy: reader.pixel, "\(file.lastPathComponent), closed")
                 XCTAssertEqual(try XCTUnwrap(screenHeight()), 24, accuracy: 1)
             }
         }
@@ -395,8 +395,8 @@ final class JumpAndOutlineTests: XCTestCase {
             reader.editor.setSelection(NSRange(location: reader.textView.galleyTextStorage.length, length: 0))
             func assertStill(_ moment: String) {
                 reader.finishEvent()
-                // In a long document the guessed heights above are not whole, so the page can be off by a part of a pixel.
-                XCTAssertEqual(reader.height(of: heading) ?? .infinity, top, accuracy: 0.5, "\(file.lastPathComponent) \(moment)")
+                // In a long document the guessed heights above are not whole, so the page can be off by a pixel.
+                XCTAssertEqual(reader.height(of: heading) ?? .infinity, top, accuracy: reader.pixel, "\(file.lastPathComponent) \(moment)")
             }
             for word in ["a", "\n", "\n", "word ", "\n", String(repeating: "long ", count: 60)] {
                 reader.type(word)

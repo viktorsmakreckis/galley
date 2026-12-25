@@ -687,7 +687,7 @@ public final class GalleyTextView: NSTextView {
         withExtendedLifetime(galleyTextLayoutManager.textViewportLayoutController.viewportRange, resize)
     }
 
-    private(set) var roomBelowText: CGFloat = 0
+    private var roomBelowText: CGFloat = 0
 
     /// What AppKit asked for last.
     internal var heightWithoutRoom: CGFloat {
