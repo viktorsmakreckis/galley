@@ -14,6 +14,7 @@ public final class CoordinatedDocumentIO: Sendable {
         var pendingSelfSaves: [FileIdentity]
         /// What the file held in the version that `state` knows, if that was read or written here.
         var contents: DecodedDocument?
+        var trace: FileTrace?
 
         /// Whether another app can be in the middle of writing the file. It is empty then, or it ends too early.
         func looksUnfinished(_ read: FileRead) -> Bool {
@@ -177,8 +178,77 @@ public final class CoordinatedDocumentIO: Sendable {
                 state: bufferState,
                 saveEpoch: epoch,
                 pendingSelfSaves: [],
-                contents: contents ?? (isSameVersion ? before?.contents : nil)
+                contents: contents ?? (isSameVersion ? before?.contents : nil),
+                trace: before?.trace
             )
+        }
+        keepTrace(of: url, for: canonicalPath)
+    }
+
+    /// The document that was read from `oldURL` goes on at `newURL`.
+    func moveBuffer(from oldURL: URL, to newURL: URL, state bufferState: BufferSyncState) {
+        let oldPath = trackedPath(of: oldURL)
+        let record = stateLock.withLock { $0.buffers.removeValue(forKey: oldPath) }
+        let isSameVersion = record?.state.knownDiskSHA256 == bufferState.knownDiskSHA256
+        registerBuffer(url: newURL, state: bufferState, contents: isSameVersion ? record?.contents : nil)
+    }
+
+    /// A link that was changed leads to another file. From now on, the buffer is known by that one.
+    func followLink(
+        of buffer: (canonicalPath: CanonicalFilePath, url: URL)
+    ) -> (canonicalPath: CanonicalFilePath, url: URL) {
+        let newPath = CanonicalFilePath(url: buffer.url)
+        if newPath != buffer.canonicalPath {
+            stateLock.withLock { state in
+                let record = state.buffers.removeValue(forKey: buffer.canonicalPath)
+                state.buffers[newPath] = state.buffers[newPath] ?? record
+            }
+        }
+        return (newPath, buffer.url)
+    }
+
+    /// Looks for the file of a tracked buffer, after the work on it that was asked for earlier.
+    func whereabouts(of url: URL) async -> FileWhereabouts {
+        let path = trackedPath(of: url)
+        return await withCheckedContinuation { continuation in
+            ioQueue(for: path).async {
+                let trace = self.stateLock.withLock { $0.buffers[path]?.trace }
+                if FileManager.default.fileExists(atPath: url.path) {
+                    continuation.resume(returning: trace?.respelled(url).map(FileWhereabouts.moved) ?? .inPlace)
+                } else {
+                    let newURL = trace?.find().flatMap { FileTrace.isOldVersion($0, of: url) ? nil : $0 }
+                    continuation.resume(returning: newURL.map(FileWhereabouts.moved) ?? .gone)
+                }
+            }
+        }
+    }
+
+    /// Whether only upper and lower case in the path of the file have changed.
+    func isRespelled(_ canonicalPath: CanonicalFilePath) -> Bool {
+        let record = stateLock.withLock { $0.buffers[canonicalPath] }
+        return record.flatMap { $0.trace?.respelled($0.url) } != nil
+    }
+
+    /// A buffer that was opened through a link is known by the path of the real file, also when the link is gone.
+    private func trackedPath(of url: URL) -> CanonicalFilePath {
+        let path = CanonicalFilePath(url: url)
+        let buffers = trackedBuffers()
+        guard !buffers.contains(where: { $0.canonicalPath == path }) else {
+            return path
+        }
+        return buffers.first { $0.url.standardizedFileURL == url.standardizedFileURL }?.canonicalPath ?? path
+    }
+
+    /// A read or a save can find or leave another file at the path. The old trace would lead to a backup of it then.
+    private func keepTrace(of url: URL, for canonicalPath: CanonicalFilePath) {
+        ioQueue(for: canonicalPath).async {
+            guard let record = self.stateLock.withLock({ $0.buffers[canonicalPath] }),
+                  record.trace?.leads(to: url) != true,
+                  let trace = FileTrace(of: url)
+            else {
+                return
+            }
+            self.stateLock.withLock { $0.buffers[canonicalPath]?.trace = trace }
         }
     }
 
@@ -356,6 +426,7 @@ public final class CoordinatedDocumentIO: Sendable {
                     contents: read.contents
                 )
             }
+            keepTrace(of: url, for: snapshot.canonicalPath)
         }
         return snapshot
     }
@@ -444,6 +515,7 @@ public final class CoordinatedDocumentIO: Sendable {
                         state.buffers[canonicalPath] = existing
                     }
                 }
+                self.keepTrace(of: url, for: canonicalPath)
 
                 writeOutcome = .success(result)
             } catch {
@@ -493,6 +565,7 @@ public final class CoordinatedDocumentIO: Sendable {
         }
 
         let read = try coordinatedReadSync(url: record.url)
+        keepTrace(of: record.url, for: canonicalPath)
         let sha256 = read.snapshot.identity.sha256
         if sha256 != unfinished, record.looksUnfinished(read) {
             return .unfinished(sha256: sha256)
@@ -527,6 +600,11 @@ public final class CoordinatedDocumentIO: Sendable {
         ) { coordinatedURL in
             self.assertNotOnMainThread()
             let readPath = coordinatedURL.path(percentEncoded: false)
+            // While another app has the file open, the coordinator goes along with a rename without a word.
+            guard readPath == path || access(path, F_OK) == 0 else {
+                readOutcome = .failure(CoordinatedDocumentIOError.fileNotFound(path: path))
+                return
+            }
             readOutcome = Result {
                 try Self.readSingleFD(url: url, readPath: readPath)
             }

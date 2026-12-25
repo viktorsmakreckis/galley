@@ -237,12 +237,12 @@ public final class WorkspaceSession {
         switch residency {
         case .warm(let stack):
             if activeFileURL != nil {
-                return stack.editorController.bufferSyncState?.isDirty ?? true
+                return stack.editorController.isDirty ?? true
             }
             return scratchDirty
         case .dehydrated(let state):
             if activeFileURL != nil {
-                return state.bufferSyncState?.isDirty ?? true
+                return state.detachedEditorController.isDirty ?? true
             }
             return state.scratchDirty
         case .pendingRestore:
@@ -371,6 +371,9 @@ public final class WorkspaceCoordinator {
     public var onError: ((Error) -> Void)?
     /// `tryAgain` has an answer for the Workspace on screen.
     var onMissingWorkspaceRead: ((WorkspaceSession, WorkspaceContents) -> Void)?
+    /// The open file has another name or folder now, and the same text.
+    var onFileMoved: ((WorkspaceSession) -> Void)?
+    var filesBeingLookedFor: Set<CanonicalFilePath> = []
     var readContents: @Sendable (PersistedWorkspace, WorkspaceKind) -> WorkspaceContents = {
         WorkspaceContents.read($0, as: $1)
     }
@@ -951,13 +954,7 @@ public final class WorkspaceCoordinator {
             savedFile = pending.persisted.activeFile.flatMap { CanonicalFilePath(url: $0.url) == path ? $0 : nil }
             place = savedFile?.place ?? session.placesByFile[path]
         } else {
-            session.activeFileURL = nil
-            session.activeRelativePath = nil
-            session.fallbackDocumentTitle = "Untitled"
-            session.scratchDirty = false
-            stack.editorController.loadDocument(text: "", stabilize: true)
-            stack.undoController.bind(to: stack.editorController, resetHistory: true)
-            refreshSessionMetadata(for: session, stack: stack)
+            showNoFile(in: session, stack: stack)
         }
 
         session.residency = .warm(stack)
@@ -1461,6 +1458,21 @@ public final class WorkspaceCoordinator {
         show(try GalleyEditorController.read(fileURL), in: session, stack: stack)
     }
 
+    /// A folder can be open without a file.
+    func showNoFile(in session: WorkspaceSession, stack: WarmWorkspaceStack) {
+        let sharedGuard = makeSharedDocumentIOGuard(for: session.activeFileURL, excluding: session.id)
+        stack.editorController.loadDocument(text: "", stabilize: true)
+        sharedGuard?()
+        session.activeFileURL = nil
+        session.activeRelativePath = nil
+        session.fallbackDocumentTitle = "Untitled"
+        session.scratchDirty = false
+        stack.undoController.bind(to: stack.editorController, resetHistory: true)
+        refreshSessionMetadata(for: session, stack: stack)
+        watchLinkedFile(of: session)
+        sessionDidChange()
+    }
+
     private func show(_ file: DocumentSnapshot, in session: WorkspaceSession, stack: WarmWorkspaceStack) {
         let previousURL = session.activeFileURL
         let sharedGuard = makeSharedDocumentIOGuard(for: previousURL, excluding: session.id)
@@ -1565,7 +1577,7 @@ public final class WorkspaceCoordinator {
         }
     }
 
-    private func handleWatcherEvent(
+    func handleWatcherEvent(
         _ event: WorktreeWatcherEvent,
         forWorkspaceId workspaceId: WorkspaceID
     ) {
@@ -1582,6 +1594,10 @@ public final class WorkspaceCoordinator {
                 session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: rootURL)
             }
 
+        case .documentReloaded where session.editorInMemory?.isFileMissing == true:
+            // `catchUp` compares the whole text.
+            break
+
         case .documentReloaded(_, .conflictDetected, _) where !session.isDirty:
             // The unsaved edits are those of another workspace that shows the same file.
             break
@@ -1591,8 +1607,11 @@ public final class WorkspaceCoordinator {
         }
 
         switch event {
-        case .documentReloaded(let url, _, _), .documentMissing(let url):
+        case .documentReloaded(let url, _, _):
             catchUp(on: url)
+            watchLinkedFile(of: session)
+        case .documentMissing(let url):
+            lookForFile(at: url)
         case .worktreeUpdated, .watcherError:
             break
         }
@@ -1613,10 +1632,12 @@ public final class WorkspaceCoordinator {
     private func catchUp(_ session: WorkspaceSession) {
         switch session.residency {
         case .warm(let stack):
-            guard let fileURL = session.activeFileURL,
-                  let newest = documentIO.syncState(for: fileURL)?.knownDiskSHA256,
-                  newest != stack.editorController.bufferSyncState?.knownDiskSHA256
-            else {
+            guard let fileURL = session.activeFileURL else {
+                return
+            }
+            let isMissing = stack.editorController.isFileMissing
+            let newest = documentIO.syncState(for: fileURL)?.knownDiskSHA256
+            guard isMissing || newest != nil && newest != stack.editorController.bufferSyncState?.knownDiskSHA256 else {
                 return
             }
             Task { @MainActor in
@@ -1627,10 +1648,15 @@ public final class WorkspaceCoordinator {
                 }
                 // A running save catches up when it ends.
                 if let snapshot, stack.fileBeingSaved == nil {
-                    stack.editorController.showVersionOnDisk(snapshot)
+                    if stack.editorController.isFileMissing {
+                        stack.editorController.fileCameBack(with: snapshot)
+                    } else {
+                        stack.editorController.showVersionOnDisk(snapshot)
+                    }
                 }
             }
         case .dehydrated(var state):
+            state.detachedEditorController.fileCameBack()
             state.needsExternalReloadEvaluation = true
             session.residency = .dehydrated(state)
         case .pendingRestore:
@@ -1683,7 +1709,7 @@ public final class WorkspaceCoordinator {
     }
 
     /// The path from `rootURL` to `fileURL` as it is written, wherever links on the way lead.
-    static func writtenPath(for fileURL: URL, under rootURL: URL) -> String? {
+    nonisolated static func writtenPath(for fileURL: URL, under rootURL: URL) -> String? {
         let root = CanonicalFilePath(url: rootURL)
         var folder = fileURL.standardizedFileURL
         var names: [String] = []

@@ -22,6 +22,12 @@ public struct DiskConflictDetails: Sendable, Equatable {
         self.detectedAt = detectedAt
     }
 
+    func about(_ fileURL: URL) -> DiskConflictDetails {
+        DiskConflictDetails(
+            fileURL: fileURL, diskInode: diskInode, diskSHA256: diskSHA256, diskText: diskText, detectedAt: detectedAt
+        )
+    }
+
     public func relativeSubtitle(relativeTo now: Date = Date()) -> String {
         let elapsed = max(0, now.timeIntervalSince(detectedAt))
         if elapsed < 2 {

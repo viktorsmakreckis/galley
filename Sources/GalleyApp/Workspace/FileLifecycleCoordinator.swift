@@ -220,7 +220,8 @@ final class FileLifecycleCoordinator {
         }
         let question = UnsavedChangesQuestion(
             fileName: session.activeFileURL?.lastPathComponent,
-            documentsAfterThis: documentsAfterThis
+            documentsAfterThis: documentsAfterThis,
+            isFileMissing: document.editorController.isFileMissing
         )
         controller.askAboutUnsavedChanges(controller, question) { choice in
             switch choice {
@@ -333,6 +334,9 @@ final class FileLifecycleCoordinator {
             report(SaveFailure(fileName: fileURL.lastPathComponent, error: error), about: document)
             finish(false)
             return
+        }
+        if editor.isFileMissing, newFileURL == nil {
+            controller?.workspaceCoordinator.workspace(holding: document)?.bringBackFolders(of: fileURL)
         }
         let replaceable = editor.replaceableFile(at: fileURL)
         askWhetherLinkIsMeant(replaceable, chosenURL: chosenURL, for: document) { isMeant in

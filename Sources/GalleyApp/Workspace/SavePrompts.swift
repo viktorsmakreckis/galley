@@ -11,6 +11,8 @@ public struct UnsavedChangesQuestion: Sendable, Equatable {
     /// `nil` for text that was never saved to a file.
     public var fileName: String?
     public var documentsAfterThis = 0
+    /// Then the text can be the last copy, also without changes.
+    public var isFileMissing = false
 }
 
 public typealias UnsavedChangesPrompt = @MainActor (
@@ -78,6 +80,10 @@ enum SavePrompts {
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes you made to “\(question.fileName ?? "Untitled")”?"
         alert.informativeText = "Your changes will be lost if you don’t save them."
+        if question.isFileMissing, let fileName = question.fileName {
+            alert.messageText = "“\(fileName)” was moved or deleted. Do you want to save it again?"
+            alert.informativeText = "The text in this window will be lost if you don’t save it."
+        }
         switch question.documentsAfterThis {
         case 0:
             break
