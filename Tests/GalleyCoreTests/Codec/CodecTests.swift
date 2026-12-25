@@ -107,7 +107,7 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(try FileCodec.encode(emptyBEDoc.text, metadata: emptyBEDoc.metadata), emptyBE)
     }
 
-    func testFileCodecISOLatin1FallbackAndStrictRejection() throws {
+    func testFileCodecWindows1252FallbackAndStrictRejection() throws {
         let hostileInputs: [Data] = [
             Data([0x63, 0x61, 0x66, 0xE9, 0x0A]),
             Data([0xEF, 0xBB, 0xBF, 0xFF, 0xFE]),
@@ -128,28 +128,28 @@ final class CodecTests: XCTestCase {
 
         for raw in hostileInputs {
             let decoded = FileCodec.decode(raw)
-            XCTAssertEqual(decoded.metadata.encoding, .isoLatin1)
+            XCTAssertEqual(decoded.metadata.encoding, .windows1252)
             XCTAssertFalse(decoded.metadata.hasUTF8BOM)
             let roundTripped = try FileCodec.encode(decoded.text, metadata: decoded.metadata)
             XCTAssertEqual(roundTripped, raw)
         }
 
-        let latin1Meta = DocumentMetadata(
-            encoding: .isoLatin1,
+        let windowsMeta = DocumentMetadata(
+            encoding: .windows1252,
             hasUTF8BOM: false,
             lineEndingProfile: .lf,
             hasTrailingNewline: false
         )
-        XCTAssertThrowsError(try FileCodec.encode("ok 🚀", metadata: latin1Meta)) { error in
+        XCTAssertThrowsError(try FileCodec.encode("ok 🚀", metadata: windowsMeta)) { error in
             XCTAssertEqual(
                 error as? FileCodecError,
-                .unrepresentableScalar(0x1F680, encoding: .isoLatin1)
+                .unrepresentableScalar(0x1F680, encoding: .windows1252)
             )
         }
-        XCTAssertThrowsError(try FileCodec.encode("cafe\u{0301}", metadata: latin1Meta)) { error in
+        XCTAssertThrowsError(try FileCodec.encode("cafe\u{0301}", metadata: windowsMeta)) { error in
             XCTAssertEqual(
                 error as? FileCodecError,
-                .unrepresentableScalar(0x0301, encoding: .isoLatin1)
+                .unrepresentableScalar(0x0301, encoding: .windows1252)
             )
         }
     }

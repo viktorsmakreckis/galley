@@ -102,13 +102,13 @@ final class LineEndingBaseTests: XCTestCase {
     }
 
     func testOtherEncodings() throws {
-        for encoding in [TextEncoding.utf16LittleEndian, .utf16BigEndian, .isoLatin1] {
+        for encoding in [TextEncoding.utf16LittleEndian, .utf16BigEndian, .windows1252] {
             let file = DocumentMetadata(encoding: encoding, lineEndingProfile: .mixed([.crlf, .lf, .cr]))
             let edited = DocumentMetadata(encoding: encoding, lineEndingProfile: .mixed([.crlf, .crlf, .lf, .cr]))
             let decoded = FileCodec.decode(try FileCodec.encode("\u{E9}\nb\nc\n", metadata: file))
             let expected = try FileCodec.encode("\u{E9}\nnew\nb\nc\n", metadata: edited)
-            if encoding == .isoLatin1 {
-                XCTAssertEqual(decoded.metadata.encoding, .isoLatin1)
+            if encoding == .windows1252 {
+                XCTAssertEqual(decoded.metadata.encoding, .windows1252)
             }
             XCTAssertEqual(try FileCodec.encode("\u{E9}\nnew\nb\nc\n", metadata: decoded.metadata), expected)
         }

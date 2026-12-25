@@ -183,8 +183,8 @@ final class ChromeModelTests: XCTestCase {
         XCTAssertEqual(mixedDirty.formattedDirtyIndicator, "Modified")
         XCTAssertEqual(mixedDirty.formattedLeftSummary, "Modified · notes.md")
 
-        let latin1CRConflict = StatusStripModel.make(
-            metadata: DocumentMetadata(encoding: .isoLatin1, hasUTF8BOM: false, lineEndingProfile: .cr),
+        let windowsCRConflict = StatusStripModel.make(
+            metadata: DocumentMetadata(encoding: .windows1252, hasUTF8BOM: false, lineEndingProfile: .cr),
             fileURL: dir.appendingPathComponent("code.swift"),
             cursor: CursorCoordinates(line: 5, column: 2),
             wordCount: 0,
@@ -193,11 +193,11 @@ final class ChromeModelTests: XCTestCase {
             workspaceName: "galley",
             gitBranch: "feat/chrome"
         )
-        XCTAssertEqual(latin1CRConflict.encodingDisplay, "ISO Latin 1")
-        XCTAssertEqual(latin1CRConflict.lineEndingDisplay, "CR")
-        XCTAssertEqual(latin1CRConflict.syntaxModeDisplay, "Swift")
-        XCTAssertEqual(latin1CRConflict.formattedDirtyIndicator, "Conflict")
-        XCTAssertEqual(latin1CRConflict.formattedLeftSummary, "Conflict · feat/chrome · galley")
+        XCTAssertEqual(windowsCRConflict.encodingDisplay, "Windows-1252")
+        XCTAssertEqual(windowsCRConflict.lineEndingDisplay, "CR")
+        XCTAssertEqual(windowsCRConflict.syntaxModeDisplay, "Swift")
+        XCTAssertEqual(windowsCRConflict.formattedDirtyIndicator, "Conflict")
+        XCTAssertEqual(windowsCRConflict.formattedLeftSummary, "Conflict · feat/chrome · galley")
     }
 
     func testStatusStripReadsGitBranchFromDirectoryAndWorktreePointer() throws {

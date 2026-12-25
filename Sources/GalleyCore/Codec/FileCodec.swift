@@ -51,7 +51,7 @@ public enum FileCodec: Sendable {
                         )
                     )
                 }
-                return decodeISOLatin1Document(bytes, posixPermissions: posixPermissions)
+                return decodeNonUnicode(bytes, posixPermissions: posixPermissions)
             }
 
             if bytes.count >= 2,
@@ -70,7 +70,7 @@ public enum FileCodec: Sendable {
                         )
                     )
                 }
-                return decodeISOLatin1Document(bytes, posixPermissions: posixPermissions)
+                return decodeNonUnicode(bytes, posixPermissions: posixPermissions)
             }
 
             if bytes.count >= 2,
@@ -89,7 +89,7 @@ public enum FileCodec: Sendable {
                         )
                     )
                 }
-                return decodeISOLatin1Document(bytes, posixPermissions: posixPermissions)
+                return decodeNonUnicode(bytes, posixPermissions: posixPermissions)
             }
 
             if let scan = scanStrictUTF8(bytes) {
@@ -108,7 +108,7 @@ public enum FileCodec: Sendable {
                 )
             }
 
-            return decodeISOLatin1Document(bytes, posixPermissions: posixPermissions)
+            return decodeNonUnicode(bytes, posixPermissions: posixPermissions)
         }
     }
 
@@ -121,8 +121,8 @@ public enum FileCodec: Sendable {
             return encodeUTF16(text, profile: metadata.lineEndingProfile, littleEndian: true)
         case .utf16BigEndian:
             return encodeUTF16(text, profile: metadata.lineEndingProfile, littleEndian: false)
-        case .isoLatin1:
-            return try encodeISOLatin1(text, profile: metadata.lineEndingProfile)
+        case .windows1252, .isoLatin1:
+            return try encodeSingleBytes(text, encoding: metadata.encoding, profile: metadata.lineEndingProfile)
         }
     }
 
@@ -208,49 +208,10 @@ public enum FileCodec: Sendable {
                 continue
             }
 
-            if b0 >= 0xC2 && b0 <= 0xDF {
-                guard i &+ 1 < count, (bytes[i &+ 1] & 0xC0) == 0x80 else {
-                    return nil
-                }
-                i &+= 2
-            } else if b0 >= 0xE0 && b0 <= 0xEF {
-                guard i &+ 2 < count else {
-                    return nil
-                }
-                let b1 = bytes[i &+ 1]
-                let b2 = bytes[i &+ 2]
-                guard (b2 & 0xC0) == 0x80 else {
-                    return nil
-                }
-                if b0 == 0xE0 {
-                    guard b1 >= 0xA0 && b1 <= 0xBF else { return nil }
-                } else if b0 == 0xED {
-                    guard b1 >= 0x80 && b1 <= 0x9F else { return nil }
-                } else {
-                    guard (b1 & 0xC0) == 0x80 else { return nil }
-                }
-                i &+= 3
-            } else if b0 >= 0xF0 && b0 <= 0xF4 {
-                guard i &+ 3 < count else {
-                    return nil
-                }
-                let b1 = bytes[i &+ 1]
-                let b2 = bytes[i &+ 2]
-                let b3 = bytes[i &+ 3]
-                guard (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else {
-                    return nil
-                }
-                if b0 == 0xF0 {
-                    guard b1 >= 0x90 && b1 <= 0xBF else { return nil }
-                } else if b0 == 0xF4 {
-                    guard b1 >= 0x80 && b1 <= 0x8F else { return nil }
-                } else {
-                    guard (b1 & 0xC0) == 0x80 else { return nil }
-                }
-                i &+= 4
-            } else {
+            guard let length = lengthOfCharacter(at: i, in: bytes) else {
                 return nil
             }
+            i &+= length
         }
 
         let lastByte = bytes[count &- 1]
@@ -260,6 +221,57 @@ public enum FileCodec: Sendable {
             hasCR: hasCR,
             hasTrailingNewline: hasTrailingNewline
         )
+    }
+
+    /// How many bytes the character at `i` has. `nil` for a byte that is no UTF-8. ASCII is for the caller.
+    @inline(__always)
+    private static func lengthOfCharacter(at i: Int, in bytes: UnsafeBufferPointer<UInt8>) -> Int? {
+        let count = bytes.count
+        let b0 = bytes[i]
+        if b0 >= 0xC2 && b0 <= 0xDF {
+            guard i &+ 1 < count, (bytes[i &+ 1] & 0xC0) == 0x80 else {
+                return nil
+            }
+            return 2
+        }
+        if b0 >= 0xE0 && b0 <= 0xEF {
+            guard i &+ 2 < count else {
+                return nil
+            }
+            let b1 = bytes[i &+ 1]
+            let b2 = bytes[i &+ 2]
+            guard (b2 & 0xC0) == 0x80 else {
+                return nil
+            }
+            if b0 == 0xE0 {
+                guard b1 >= 0xA0 && b1 <= 0xBF else { return nil }
+            } else if b0 == 0xED {
+                guard b1 >= 0x80 && b1 <= 0x9F else { return nil }
+            } else {
+                guard (b1 & 0xC0) == 0x80 else { return nil }
+            }
+            return 3
+        }
+        if b0 >= 0xF0 && b0 <= 0xF4 {
+            guard i &+ 3 < count else {
+                return nil
+            }
+            let b1 = bytes[i &+ 1]
+            let b2 = bytes[i &+ 2]
+            let b3 = bytes[i &+ 3]
+            guard (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else {
+                return nil
+            }
+            if b0 == 0xF0 {
+                guard b1 >= 0x90 && b1 <= 0xBF else { return nil }
+            } else if b0 == 0xF4 {
+                guard b1 >= 0x80 && b1 <= 0x8F else { return nil }
+            } else {
+                guard (b1 & 0xC0) == 0x80 else { return nil }
+            }
+            return 4
+        }
+        return nil
     }
 
     static func normalizingLineEndings(_ text: String) -> String {
@@ -393,66 +405,133 @@ public enum FileCodec: Sendable {
         )
     }
 
-    private static func decodeISOLatin1Document(
+    private static func decodeNonUnicode(
         _ bytes: UnsafeBufferPointer<UInt8>,
         posixPermissions: UInt16?
     ) -> DecodedDocument {
-        let count = bytes.count
-        if count == 0 {
+        if let (payload, hasBOM) = decodeDamagedUTF8(bytes) {
             return DecodedDocument(
-                text: "",
+                text: payload.text,
                 metadata: DocumentMetadata(
-                    encoding: .isoLatin1,
-                    hasUTF8BOM: false,
-                    lineEndingProfile: .lf,
-                    hasTrailingNewline: false,
+                    encoding: .utf8,
+                    hasUTF8BOM: hasBOM,
+                    hasDamagedBytes: true,
+                    lineEndingProfile: payload.profile,
+                    hasTrailingNewline: payload.hasTrailingNewline,
                     posixPermissions: posixPermissions
                 )
             )
         }
-
-        var utf8Output: [UInt8] = []
-        utf8Output.reserveCapacity(count)
-        var profileBuilder = LineEndingProfileBuilder()
-        var i = 0
-
-        while i < count {
-            let b = bytes[i]
-            if b == 0x0D {
-                if i &+ 1 < count && bytes[i &+ 1] == 0x0A {
-                    profileBuilder.append(.crlf)
-                    i &+= 2
-                } else {
-                    profileBuilder.append(.cr)
-                    i &+= 1
-                }
-                utf8Output.append(0x0A)
-            } else if b == 0x0A {
-                profileBuilder.append(.lf)
-                utf8Output.append(0x0A)
-                i &+= 1
-            } else if b < 0x80 {
-                utf8Output.append(b)
-                i &+= 1
-            } else {
-                utf8Output.append(0xC0 | (b >> 6))
-                utf8Output.append(0x80 | (b & 0x3F))
-                i &+= 1
-            }
-        }
-
-        let lastByte = bytes[count &- 1]
-        let hasTrailingNewline = lastByte == 0x0A || lastByte == 0x0D
+        let payload = decodeWindows1252(bytes)
         return DecodedDocument(
-            text: String(decoding: utf8Output, as: UTF8.self),
+            text: payload.text,
             metadata: DocumentMetadata(
-                encoding: .isoLatin1,
+                encoding: .windows1252,
                 hasUTF8BOM: false,
-                lineEndingProfile: profileBuilder.build(),
-                hasTrailingNewline: hasTrailingNewline,
+                lineEndingProfile: payload.profile,
+                hasTrailingNewline: payload.hasTrailingNewline,
                 posixPermissions: posixPermissions
             )
         )
+    }
+
+    /// `nil` unless the file has more characters of several bytes than damaged bytes. Also `nil` when one of those characters
+    /// is a stand-in already, because a save would turn it into a byte.
+    private static func decodeDamagedUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> (payload: DecodedPayload, hasBOM: Bool)? {
+        let hasBOM = bytes.starts(with: utf8BOM)
+        var characters = hasBOM ? 1 : 0
+        var damagedBytes = 0
+        var utf8Output: [UInt8] = []
+        utf8Output.reserveCapacity(bytes.count)
+        var profileBuilder = LineEndingProfileBuilder()
+        var i = hasBOM ? utf8BOM.count : 0
+
+        while i < bytes.count {
+            let b = bytes[i]
+            if let ending = lineEnding(at: i, in: bytes) {
+                profileBuilder.append(ending)
+                utf8Output.append(0x0A)
+                i &+= ending == .crlf ? 2 : 1
+            } else if b < 0x80 {
+                utf8Output.append(b)
+                i &+= 1
+            } else if let length = lengthOfCharacter(at: i, in: bytes) {
+                guard !DamagedByte.isStandIn(at: i, in: bytes) else {
+                    return nil
+                }
+                characters &+= 1
+                utf8Output.append(contentsOf: bytes[i..<i &+ length])
+                i &+= length
+            } else {
+                damagedBytes &+= 1
+                utf8Output.append(contentsOf: DamagedByte.utf8(for: b))
+                i &+= 1
+            }
+        }
+        guard characters > damagedBytes else {
+            return nil
+        }
+        let payload = DecodedPayload(
+            text: String(decoding: utf8Output, as: UTF8.self),
+            profile: profileBuilder.build(),
+            hasTrailingNewline: utf8Output.last == 0x0A
+        )
+        return (payload, hasBOM)
+    }
+
+    /// The bytes 80 to 9F. Windows-1252 has nothing for five of them, and they stand for themselves here.
+    private static let windows1252: [UInt16] = [
+        0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+    ]
+
+    private static func decodeWindows1252(_ bytes: UnsafeBufferPointer<UInt8>) -> DecodedPayload {
+        var utf8Output: [UInt8] = []
+        utf8Output.reserveCapacity(bytes.count)
+        var profileBuilder = LineEndingProfileBuilder()
+        var i = 0
+
+        while i < bytes.count {
+            let b = bytes[i]
+            if let ending = lineEnding(at: i, in: bytes) {
+                profileBuilder.append(ending)
+                utf8Output.append(0x0A)
+                i &+= ending == .crlf ? 2 : 1
+                continue
+            }
+            let unit = 0x80...0x9F ~= b ? windows1252[Int(b) - 0x80] : UInt16(b)
+            if unit < 0x0080 {
+                utf8Output.append(b)
+            } else if unit < 0x0800 {
+                utf8Output.append(0xC0 | UInt8(unit >> 6))
+                utf8Output.append(0x80 | UInt8(unit & 0x3F))
+            } else {
+                utf8Output.append(0xE0 | UInt8(unit >> 12))
+                utf8Output.append(0x80 | UInt8((unit >> 6) & 0x3F))
+                utf8Output.append(0x80 | UInt8(unit & 0x3F))
+            }
+            i &+= 1
+        }
+
+        return DecodedPayload(
+            text: String(decoding: utf8Output, as: UTF8.self),
+            profile: profileBuilder.build(),
+            hasTrailingNewline: utf8Output.last == 0x0A
+        )
+    }
+
+    @inline(__always)
+    private static func lineEnding(at i: Int, in bytes: UnsafeBufferPointer<UInt8>) -> LineEnding? {
+        switch bytes[i] {
+        case 0x0A:
+            return .lf
+        case 0x0D:
+            return i &+ 1 < bytes.count && bytes[i &+ 1] == 0x0A ? .crlf : .cr
+        default:
+            return nil
+        }
     }
 
     private static func encodeUTF8(_ text: String, metadata: DocumentMetadata) -> Data {
@@ -461,7 +540,7 @@ public enum FileCodec: Sendable {
             let count = utf8.count
             let bomLength = metadata.hasUTF8BOM ? 3 : 0
 
-            if metadata.lineEndingProfile == .lf {
+            if metadata.lineEndingProfile == .lf, !metadata.hasDamagedBytes {
                 let containsCR: Bool
                 if let base = utf8.baseAddress, count > 0 {
                     containsCR = memchr(base, 0x0D, count) != nil
@@ -509,6 +588,11 @@ public enum FileCodec: Sendable {
                     } else {
                         i &+= 1
                     }
+                    segmentStart = i
+                } else if b == 0xF4, metadata.hasDamagedBytes, DamagedByte.isStandIn(at: i, in: utf8) {
+                    output.append(base.advanced(by: segmentStart), count: i &- segmentStart)
+                    output.append(DamagedByte.byte(at: i, in: utf8))
+                    i &+= 4
                     segmentStart = i
                 } else {
                     i &+= 1
@@ -578,7 +662,11 @@ public enum FileCodec: Sendable {
         return output
     }
 
-    private static func encodeISOLatin1(_ text: String, profile: LineEndingProfile) throws -> Data {
+    private static func encodeSingleBytes(
+        _ text: String,
+        encoding: TextEncoding,
+        profile: LineEndingProfile
+    ) throws -> Data {
         var output = Data()
         output.reserveCapacity(text.utf8.count)
 
@@ -599,15 +687,23 @@ public enum FileCodec: Sendable {
                 let ending = profile.ending(forLineAt: lineIndex)
                 lineIndex &+= 1
                 appendASCIIEnding(ending, to: &output)
-            } else if scalar.value <= 0xFF {
-                output.append(UInt8(scalar.value))
+            } else if let byte = byte(for: scalar, in: encoding) {
+                output.append(byte)
                 index = scalars.index(after: index)
             } else {
-                throw FileCodecError.unrepresentableScalar(scalar.value, encoding: .isoLatin1)
+                throw FileCodecError.unrepresentableScalar(scalar.value, encoding: encoding)
             }
         }
 
         return output
+    }
+
+    @inline(__always)
+    private static func byte(for scalar: Unicode.Scalar, in encoding: TextEncoding) -> UInt8? {
+        if scalar.value < 0x80 || encoding == .isoLatin1 || 0xA0...0xFF ~= scalar.value {
+            return UInt8(exactly: scalar.value)
+        }
+        return windows1252.firstIndex { UInt32($0) == scalar.value }.map { UInt8(0x80 + $0) }
     }
 
     @inline(__always)
