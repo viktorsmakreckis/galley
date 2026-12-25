@@ -475,11 +475,12 @@ public final class FindController: FindBarViewDelegate {
     }
 
     private func edit(replacing matches: [DocumentSearchMatch]) -> DocumentSearchEdit? {
-        DocumentSearchEngine.edit(
+        let documentState = editor.documentState
+        return DocumentSearchEngine.edit(
             replacing: matches,
-            with: bar.replacement,
+            with: documentState.metadata.hasDamagedBytes ? DamagedByte.replaced(in: bar.replacement) : bar.replacement,
             options: bar.options,
-            in: editor.documentState.engine.buffer
+            in: documentState.engine.buffer
         )
     }
 

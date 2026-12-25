@@ -256,6 +256,24 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         try await waitUntil { self.names(in: left) == [] }
     }
 
+    func testDamagedBytesComeBackAfterACrash() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk([:], in: folder)
+        let everyBadByte = Data(UInt8(0x80)...0xFF)
+        let file = Data(String(repeating: "ā", count: 200).utf8) + Data("\r\nold\n".utf8) + everyBadByte + Data("\n".utf8)
+        try file.write(to: desk.url("notes/a.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.editor.setSelection((desk.text as NSString).range(of: "old"))
+        desk.typeKeys("new")
+        let (next, _) = try await crashAndRestart(desk, folder, expecting: [desk.text])
+        XCTAssertEqual(next.text, desk.text)
+        next.press("s")
+        try await waitForSaves(next)
+        let expected = Data(String(repeating: "ā", count: 200).utf8) + Data("\r\nnew\n".utf8) + everyBadByte + Data("\n".utf8)
+        XCTAssertEqual(try Data(contentsOf: desk.url("notes/a.md")), expected)
+        XCTAssertTrue(next.errors.isEmpty, "\(next.errors)")
+    }
+
     func testKeepOnlyClosesTheBar() async throws {
         let folder = try makeFolder()
         let desk = try makeDesk(notes, in: folder)

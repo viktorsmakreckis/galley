@@ -575,6 +575,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     func saveDocument(
         as newURL: URL?,
         replacing replaceable: ReplaceableFile?,
+        convertingTo encoding: TextEncoding? = nil,
         keepingText keepText: CoordinatedDocumentIO.KeepText?
     ) async throws -> AtomicWriteResult {
         guard let fileURL = newURL ?? currentFileURL else {
@@ -585,7 +586,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
         let textToSave = textView.galleyTextStorage.string
         let bufferToSave = documentState.engine.buffer
-        let metadataToSave = documentState.metadata
+        let metadataBefore = documentState.metadata
+        // The document only gets another encoding together with its file. After a failed save it is what it was.
+        let metadataToSave = metadataBefore.converted(to: encoding)
         let capturedEditRevision = editRevision
         let capturedLoadGeneration = documentLoadGeneration
         let capturedFileURL = currentFileURL
@@ -646,7 +649,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             lastSaveAs = number
         }
         // A reload, or Undo of one, can have put another version on the page meanwhile. It keeps its own line endings.
-        if documentState.metadata == metadataToSave {
+        if documentState.metadata == metadataBefore {
             documentState.metadata = savedMetadata
         }
 

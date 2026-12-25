@@ -1453,7 +1453,7 @@ public enum PipeTableLayoutEngine {
             )
         }
 
-        let rawNS = rawText as NSString
+        let rawNS = DamagedByte.drawn(in: rawText) as NSString
         let rawLength = rawNS.length
         let cellStart = contentRange.lowerBound.rawValue
         let cellEnd = contentRange.upperBound.rawValue

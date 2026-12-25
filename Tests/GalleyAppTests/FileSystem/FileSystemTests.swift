@@ -395,10 +395,10 @@ final class FileSystemTests: XCTestCase {
         let untrackedResult = try await io.evaluateExternalChange(at: missingURL)
         XCTAssertNil(untrackedResult)
 
-        let latin1Target = dir.appendingPathComponent("latin1.md")
-        let latin1Meta = DocumentMetadata(encoding: .isoLatin1, hasUTF8BOM: false, lineEndingProfile: .lf, hasTrailingNewline: true)
+        let windowsTarget = dir.appendingPathComponent("windows.md")
+        let windowsMeta = DocumentMetadata(encoding: .windows1252, hasUTF8BOM: false, lineEndingProfile: .lf, hasTrailingNewline: true)
         do {
-            _ = try await io.save(text: "Emoji 👩‍👩‍👧‍👦", metadata: latin1Meta, to: latin1Target)
+            _ = try await io.save(text: "Emoji 👩‍👩‍👧‍👦", metadata: windowsMeta, to: windowsTarget)
             XCTFail("Expected codecError")
         } catch CoordinatedDocumentIOError.codecError {
         }
