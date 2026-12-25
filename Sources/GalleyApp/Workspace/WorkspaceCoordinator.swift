@@ -827,10 +827,7 @@ public final class WorkspaceCoordinator {
                     io.registerBuffer(url: fileURL, state: inMemoryState)
                 }
                 Task { @MainActor [weak self] in
-                    guard let self,
-                          let evaluated = try? await io.evaluateExternalChange(at: fileURL),
-                          evaluated.outcome != .echoIgnored
-                    else {
+                    guard let self, let evaluated = try? await io.evaluateExternalChange(at: fileURL) else {
                         return
                     }
                     self.handleWatcherEvent(
@@ -1699,13 +1696,25 @@ public final class WorkspaceCoordinator {
                 return
             }
             Task { @MainActor in
-                let snapshot = try? await documentIO.loadFinishedFile(url: fileURL)
+                var snapshot: DocumentSnapshot?
+                var isNotShown = false
+                do {
+                    snapshot = try await documentIO.loadFinishedFile(url: fileURL)
+                } catch {
+                    isNotShown = (error as? CoordinatedDocumentIOError)?.isAboutContent == true
+                }
                 guard let stack = session.warmStack else {
                     catchUp(session)
                     return
                 }
-                if let snapshot, !session.isPageHeld {
+                guard !session.isPageHeld else {
+                    return
+                }
+                if let snapshot {
                     stack.editorController.showVersionOnDisk(snapshot)
+                } else if isNotShown {
+                    stack.editorController.fileCameBack()
+                    stack.editorController.lookForNewerVersion()
                 }
             }
         case .dehydrated(var state):

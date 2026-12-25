@@ -300,15 +300,96 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
 
     // MARK: - The open file changes
 
+    private enum Bar {
+        case deleted, conflict, recovered, newer
+    }
+
+    private func newerBar(_ desk: Desk) -> NoticeBannerView {
+        (desk.editor.scrollView as! GalleyEditorScrollView).newerVersionBannerView
+    }
+
+    private func bars(_ desk: Desk) -> [Bar] {
+        let scrollView = desk.editor.scrollView as! GalleyEditorScrollView
+        let all: [(bar: Bar, view: NSView)] = [
+            (.deleted, scrollView.fileDeletedBannerView), (.conflict, scrollView.conflictBannerView),
+            (.recovered, scrollView.recoveryBannerView), (.newer, scrollView.newerVersionBannerView)
+        ]
+        return all.filter { !$0.view.isHidden }.map(\.bar)
+    }
+
+    private func waitFor(_ expected: [Bar], on desk: Desk, _ what: String = "", line: UInt = #line) async throws {
+        try await waitUntil("\(what) \(bars(desk))", line: line) { self.bars(desk) == expected }
+    }
+
+    /// Longer than the watcher needs, and than Galley looks for a file that is gone.
+    private func letItDecide() async throws {
+        try await Task.sleep(for: .milliseconds(900))
+    }
+
+    private func append(_ text: String, to path: String, on desk: Desk) throws {
+        let file = try FileHandle(forWritingTo: desk.url(path))
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data(text.utf8))
+    }
+
+    private func start(of url: URL) -> String? {
+        let file = try? FileHandle(forReadingFrom: url)
+        defer { try? file?.close() }
+        return (try? file?.read(upToCount: 4)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private func openWatched(_ path: String, alone: Bool = false, on desk: Desk) async throws {
+        answerQuestions(of: desk)
+        if alone {
+            try desk.controller.openStandaloneFile(at: desk.url(path), allowsLargeFile: true)
+        } else {
+            try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url(path), allowsLargeFile: true)
+        }
+        try await letTheWatchersStart(desk)
+    }
+
+    func testALogThatGrowsVeryLargeSaysThatThePageIsOld() async throws {
+        for alone in [false, true] {
+            let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
+            try await openWatched("notes/a.log", alone: alone, on: desk)
+            try makeLargeText(desk.url("notes/a.log"))
+            try await waitFor([.newer], on: desk, "no sign")
+            XCTAssertEqual(desk.text, "one\n")
+            let bar = newerBar(desk)
+            XCTAssertEqual(bar.label.stringValue, "Another app changed this file, and the page shows the version from before.")
+            XCTAssertEqual(bar.accessibilityLabel(), bar.label.stringValue)
+            XCTAssertEqual(bar.buttons.map(\.title), ["Reload from Disk"])
+
+            bar.buttons[0].performClick(nil)
+            try await waitFor([], on: desk, "not reloaded")
+            XCTAssertGreaterThan(desk.editor.textView.galleyTextStorage.length, limit)
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+
+            try append("another line\n", to: "notes/a.log", on: desk)
+            try await waitFor([.newer], on: desk, "a very large file that was opened goes old too")
+            XCTAssertFalse(desk.text.hasSuffix("another line\n"))
+            XCTAssertEqual(truncate(desk.url("notes/a.log").path, off_t(desk.text.utf8.count)), 0)
+            try await waitFor([], on: desk, "the page has the newest version again")
+            XCTAssertEqual(questions, [])
+            XCTAssertEqual(desk.errors.count, 0)
+        }
+    }
+
     func testAnOpenFileThatBecomesAProgramKeepsItsText() async throws {
         let desk = try makeDesk(["notes/a.txt": "one\n"], watches: true)
-        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.txt"))
-        try await letTheWatchersStart(desk)
+        try await openWatched("notes/a.txt", on: desk)
         try program.write(to: desk.url("notes/a.txt"))
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(desk.text, "one\n")
+        try await waitFor([.newer], on: desk)
         XCTAssertEqual(desk.errors.count, 0)
 
+        newerBar(desk).buttons[0].performClick(nil)
+        try await waitUntil("no refusal") { !desk.errors.isEmpty }
+        XCTAssertEqual(reasons(desk), [.notText])
+        XCTAssertEqual(desk.text, "one\n")
+        XCTAssertEqual(bars(desk), [.newer])
+
+        desk.errors = []
         desk.type("mine ")
         desk.press("s")
         try await waitForSaves(desk)
@@ -319,44 +400,186 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: desk.url("notes/a.txt")), program, "not overwritten")
         XCTAssertEqual(desk.text, "mine one\n")
+        try await letItDecide()
+        XCTAssertEqual(bars(desk), [.newer], "there is no other text to choose")
 
+        try Data("one\n".utf8).write(to: desk.url("notes/a.txt"))
+        try await waitFor([], on: desk, "the file is what it was")
+        try program.write(to: desk.url("notes/a.txt"))
+        try await waitFor([.newer], on: desk)
         try Data("theirs\n".utf8).write(to: desk.url("notes/a.txt"))
-        try await waitUntil("text again, and nobody asks") { desk.controller.hasDocumentConflict }
+        try await waitFor([.conflict], on: desk, "text again")
         XCTAssertEqual(desk.text, "mine one\n")
     }
 
     func testAnOpenFileThatBecomesVeryLargeKeepsItsText() async throws {
-        let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
-        answerQuestions(of: desk)
-        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.log"))
-        try await letTheWatchersStart(desk)
-        try makeLarge(desk.url("notes/a.log"))
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(desk.text, "one\n")
-        XCTAssertEqual(questions, [])
+        for typesFirst in [false, true] {
+            let desk = try makeDesk(["notes/a.log": "one\n"], watches: true)
+            try await openWatched("notes/a.log", on: desk)
+            if typesFirst {
+                desk.type("mine ")
+            }
+            try makeLarge(desk.url("notes/a.log"))
+            if !typesFirst {
+                try await waitFor([.newer], on: desk)
+                desk.press("s")
+                try await waitForSaves(desk)
+                XCTAssertEqual(
+                    (desk.errors.first as? SaveFailure)?.reason, .other("Another app changed the file, and it is very large now")
+                )
+                XCTAssertEqual(desk.text, "one\n", "a save puts no large file on the page")
+                XCTAssertEqual(bars(desk), [.newer])
+                desk.errors = []
+                desk.type("mine ")
+            }
+            try await waitFor([.conflict], on: desk, "two versions")
+            XCTAssertTrue(desk.controller.hasDocumentConflict)
+            try append("more\n", to: "notes/a.log", on: desk)
+            try await letItDecide()
+            XCTAssertEqual(bars(desk), [.conflict])
+            XCTAssertEqual(desk.text, "mine one\n")
+            XCTAssertEqual(questions, [])
 
-        desk.press("s")
-        try await waitForSaves(desk)
-        XCTAssertEqual((desk.errors.first as? SaveFailure)?.reason, .other("Another app changed the file, and it is very large now"))
-        XCTAssertEqual(desk.text, "one\n", "a save puts no large file on the page")
+            desk.coordinator.reloadFromDisk(nil)
+            try await waitUntil("a reload asks too") { self.questions.count == 1 }
+            XCTAssertEqual(desk.text, "mine one\n")
+            questions = []
 
-        desk.errors = []
+            desk.editor.keepMyEdits()
+            desk.press("s")
+            try await waitForSaves(desk)
+            if desk.controller.hasDocumentConflict {
+                // The version that came while the bar was up has to be known too.
+                XCTAssertEqual((desk.errors.first as? SaveFailure)?.reason, .changedOnDisk)
+                desk.editor.keepMyEdits()
+                desk.press("s")
+                try await waitForSaves(desk)
+            }
+            XCTAssertEqual(try desk.contents("notes/a.log"), "mine one\n")
+            try await letItDecide()
+            XCTAssertEqual(bars(desk), [])
+        }
+    }
+
+    func testTheBarBelongsToItsFile() async throws {
+        for warmCapacity in [6, 1] {
+            let desk = try makeDesk(
+                ["notes/a.log": "one\n", "notes/b.md": "b\n", "c.md": "c\n"], warmCapacity: warmCapacity, watches: true
+            )
+            try await openWatched("c.md", alone: true, on: desk)
+            try await openWatched("notes/a.log", on: desk)
+            try makeLargeText(desk.url("notes/a.log"))
+            try await waitFor([.newer], on: desk)
+
+            desk.press("1")
+            XCTAssertEqual(bars(desk), [])
+            desk.press("2")
+            XCTAssertEqual(desk.text, "one\n")
+            try await waitFor([.newer], on: desk, "\(warmCapacity) warm")
+            try desk.controller.openFile(atRelativePath: "b.md")
+            try await letItDecide()
+            XCTAssertEqual(bars(desk), [], "another file")
+
+            // It happens while the Workspace is away.
+            try Data("one\n".utf8).write(to: desk.url("notes/a.log"))
+            try desk.controller.openFile(atRelativePath: "a.log")
+            try await letTheWatchersStart(desk)
+            desk.press("1")
+            try makeLargeText(desk.url("notes/a.log"))
+            try await letItDecide()
+            desk.press("2")
+            try await waitFor([.newer], on: desk, "\(warmCapacity) warm")
+
+            try FileManager.default.removeItem(at: desk.url("notes/a.log"))
+            try await waitFor([.deleted], on: desk)
+            try makeLargeText(desk.url("notes/a.log"))
+            try await waitFor([.newer], on: desk, "it came back, and it isn’t what the page shows")
+            XCTAssertEqual(desk.errors.count, 0)
+            XCTAssertEqual(questions, [])
+        }
+    }
+
+    func testAVeryLargeFileThatOnlyGalleyChangesStaysQuiet() async throws {
+        for warmCapacity in [6, 1] {
+            // The first save is in the file long before Galley hears that it has ended.
+            let gate = DispatchSemaphore(value: 0)
+            let io = CoordinatedDocumentIO(flush: { _ in
+                gate.wait()
+                gate.signal()
+            })
+            let desk = try makeDesk(["c.md": "c\n"], warmCapacity: warmCapacity, watches: true, documentIO: io)
+            try makeLargeText(desk.url("notes/big.log"))
+            try await openWatched("c.md", alone: true, on: desk)
+            try await openWatched("notes/big.log", on: desk)
+            let editor = desk.editor
+            var shown: Set<String> = []
+            let watch = Task { @MainActor in
+                while !Task.isCancelled {
+                    let scrollView = editor.scrollView as! GalleyEditorScrollView
+                    if !scrollView.newerVersionBannerView.isHidden { shown.insert("newer") }
+                    if !scrollView.conflictBannerView.isHidden { shown.insert("conflict") }
+                    if !scrollView.fileDeletedBannerView.isHidden { shown.insert("deleted") }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            defer { watch.cancel() }
+
+            desk.type("mine ")
+            desk.press("s")
+            try await waitUntil("never written") { self.start(of: desk.url("notes/big.log")) == "mine" }
+            desk.type("more ")
+            // News from before the save can be so late that the disk has the new version and the page doesn't know it.
+            desk.editor.lookForNewerVersion()
+            try await letItDecide()
+            XCTAssertTrue(desk.controller.workspaces.contains(where: \.isBeingSaved))
+            XCTAssertEqual(bars(desk), [])
+            gate.signal()
+            try await waitForSaves(desk)
+            desk.press("s")
+            try await waitForSaves(desk)
+            try await letItDecide()
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+
+            XCTAssertEqual(rename(desk.url("notes/big.log").path, desk.url("notes/new.log").path), 0)
+            try await waitUntil("not followed") { desk.controller.activeFileURL == desk.url("notes/new.log") }
+            XCTAssertEqual(utimes(desk.url("notes/new.log").path, nil), 0)
+            try await letItDecide()
+
+            desk.press("1")
+            XCTAssertEqual(utimes(desk.url("notes/new.log").path, nil), 0)
+            try await letItDecide()
+            desk.press("2")
+            try await letItDecide()
+            XCTAssertTrue(desk.text.hasPrefix("more mine word"))
+            XCTAssertEqual(shown, [], "\(warmCapacity) warm")
+            XCTAssertEqual(bars(desk), [])
+            XCTAssertEqual(questions, [])
+            XCTAssertEqual(desk.errors.count, 0, "\(desk.errors)")
+
+            desk.type("last ")
+            desk.press("s")
+            try await waitForSaves(desk)
+            XCTAssertTrue(try desk.contents("notes/new.log").hasPrefix("last more mine word"))
+        }
+    }
+
+    func testAVeryLargeFileInTwoWorkspaces() async throws {
+        let desk = try makeDesk(watches: true)
+        try makeLargeText(desk.url("notes/big.log"))
+        try await openWatched("notes/big.log", alone: true, on: desk)
+        try await openWatched("notes/big.log", on: desk)
         desk.type("mine ")
         desk.press("s")
         try await waitForSaves(desk)
-        XCTAssertEqual((desk.errors.first as? SaveFailure)?.reason, .changedOnDisk)
-        XCTAssertTrue(desk.controller.hasDocumentConflict)
-        XCTAssertEqual(desk.text, "mine one\n")
-
-        desk.coordinator.reloadFromDisk(nil)
-        try await waitUntil("a reload asks too") { self.questions.count == 1 }
-        XCTAssertEqual(desk.text, "mine one\n")
-        XCTAssertTrue(desk.controller.hasDocumentConflict)
-
-        desk.editor.keepMyEdits()
-        desk.press("s")
-        try await waitForSaves(desk)
-        XCTAssertEqual(try desk.contents("notes/a.log"), "mine one\n")
+        try await letItDecide()
+        XCTAssertEqual(bars(desk), [])
+        desk.press("1")
+        try await waitFor([.newer], on: desk, "saved in the other one")
+        newerBar(desk).buttons[0].performClick(nil)
+        try await waitFor([], on: desk)
+        XCTAssertTrue(desk.text.hasPrefix("mine "))
+        XCTAssertEqual(questions, [])
+        XCTAssertEqual(desk.errors.count, 0)
     }
 
     func testRecoveredTextComesBackWhateverItsFileIsNow() async throws {
@@ -375,12 +598,19 @@ final class BinaryAndLargeFileGuardTests: FileLifecycleTestCase {
             try RecoveryStore(folderURL: folder, process: crashed).write(copy)
             isProgram ? try program.write(to: fileURL) : try makeLarge(fileURL)
 
-            let next = try makeDesk(recovery: RecoveryStore(folderURL: folder))
+            let next = try makeDesk(watches: true, recovery: RecoveryStore(folderURL: folder))
             answerQuestions(of: next)
             try next.controller.restoreSession()
             XCTAssertEqual(next.text, "mine one\n")
             XCTAssertTrue(next.controller.missingView.isHidden)
             XCTAssertTrue(next.controller.isDocumentDirty)
+            try await waitFor(isProgram ? [.recovered] : [.conflict], on: next)
+            if isProgram {
+                let bar = (next.editor.scrollView as! GalleyEditorScrollView).recoveryBannerView
+                bar.buttons.first { $0.title == "Keep" }?.performClick(nil)
+                try await waitFor([.newer], on: next)
+            }
+            XCTAssertEqual(next.text, "mine one\n")
             XCTAssertEqual(next.errors.count, 0)
             XCTAssertEqual(questions, [])
         }

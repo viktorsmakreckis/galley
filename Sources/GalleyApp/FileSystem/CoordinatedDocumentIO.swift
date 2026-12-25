@@ -194,6 +194,23 @@ public final class CoordinatedDocumentIO: Sendable {
         }
     }
 
+    /// Why the version on the disk isn't shown by itself. `nil` when it would be, or when it is the one with `sha256`.
+    func reasonNotToShow(_ url: URL, unlessItIs sha256: Data) async -> CoordinatedDocumentIOError? {
+        let canonicalPath = CanonicalFilePath(url: url)
+        return try? await runOnIOQueue(for: url) {
+            do {
+                try TextFileCheck.check(url, allowsLargeFile: false)
+                return nil
+            } catch let reason as CoordinatedDocumentIOError where reason.isAboutContent {
+                let record = self.stateLock.withLock { $0.buffers[canonicalPath] }
+                let contents = record?.state.knownDiskSHA256 == sha256 ? record?.contents : nil
+                let byteCount = contents.flatMap { try? FileCodec.encode($0.text, metadata: $0.metadata).count }
+                return TextFileCheck.holds(sha256, byteCount: byteCount, at: url) ? nil : reason
+            }
+        }
+    }
+
+    /// `.echoIgnored` also stands for a version that isn't shown by itself. `reasonNotToShow` tells them apart.
     public func evaluateExternalChange(
         at url: URL
     ) async throws -> (outcome: DocumentReloadOutcome, state: BufferSyncState)? {
@@ -639,7 +656,13 @@ public final class CoordinatedDocumentIO: Sendable {
             return nil
         }
 
-        let read = try coordinatedReadSync(url: record.url)
+        let read: FileRead
+        do {
+            read = try coordinatedReadSync(url: record.url)
+        } catch let error as CoordinatedDocumentIOError where error.isAboutContent {
+            keepTrace(of: record.url, for: canonicalPath)
+            return .settled(url: record.url, outcome: .echoIgnored, state: record.state)
+        }
         keepTrace(of: record.url, for: canonicalPath)
         let sha256 = read.snapshot.identity.sha256
         if sha256 != unfinished, record.looksUnfinished(read) {

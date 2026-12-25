@@ -490,11 +490,6 @@ public final class WorktreeFSEventsWatcher: Sendable {
             }
         } catch CoordinatedDocumentIOError.fileNotFound {
             emit(.documentMissing(url: buffer.url), generation: generation)
-        } catch CoordinatedDocumentIOError.binaryFile, CoordinatedDocumentIOError.largeNonMarkdownFile {
-            // Nobody asked for this version, so the text on the page stays. A save finds out about it.
-            if documentIO.isRespelled(buffer.canonicalPath) {
-                emit(.documentMissing(url: buffer.url), generation: generation)
-            }
         } catch {
             emit(
                 .watcherError(

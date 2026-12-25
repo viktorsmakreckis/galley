@@ -186,6 +186,16 @@ public enum CoordinatedDocumentIOError: Error, Sendable, Equatable {
     case posixError(operation: String, code: Int32, path: String)
     case codecError(FileCodecError)
     case atomicWriteError(AtomicFileWriterError)
+
+    /// Galley can read the file, but doesn't show it by itself.
+    var isAboutContent: Bool {
+        switch self {
+        case .binaryFile, .largeNonMarkdownFile:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 public enum WorktreeWatcherError: Error, Sendable, Equatable {

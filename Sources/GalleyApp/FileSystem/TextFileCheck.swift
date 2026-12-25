@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -39,6 +40,34 @@ enum TextFileCheck {
         let isMarkdown = markdownExtensions.contains((path as NSString).pathExtension.lowercased())
         if byteCount > largestSizeWithoutAsking, !isMarkdown, !allowsLargeFile {
             throw CoordinatedDocumentIOError.largeNonMarkdownFile(path: path, byteCount: byteCount)
+        }
+    }
+
+    /// Whether the file holds the version with `sha256`, without keeping it in memory. `byteCount` is the size of that
+    /// version, if it is known. A log that grows is not read again and again then.
+    static func holds(_ sha256: Data, byteCount: Int?, at url: URL) -> Bool {
+        let fd = Darwin.open(url.path(percentEncoded: false), O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else {
+            return false
+        }
+        defer {
+            _ = Darwin.close(fd)
+        }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, byteCount == nil || info.st_size == off_t(byteCount ?? 0) else {
+            return false
+        }
+        var hash = SHA256()
+        var chunk = [UInt8](repeating: 0, count: 1024 * 1024)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                chunk.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+            } else if count == 0 {
+                return Data(hash.finalize()) == sha256
+            } else if errno != EINTR {
+                return false
+            }
         }
     }
 
