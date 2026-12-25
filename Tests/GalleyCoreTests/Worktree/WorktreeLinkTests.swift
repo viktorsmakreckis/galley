@@ -253,4 +253,30 @@ final class WorktreeLinkTests: XCTestCase {
         }
         wait(for: [isWalked], timeout: 10)
     }
+
+    /// A folder like this crashed Galley: each link goes on where the deepest path ends.
+    func testAChainOfDeepLinksEndsWhereAPathEnds() throws {
+        let depth = (Int(PATH_MAX) - root.path.utf8.count - 60) / 2
+        let folders = Array(repeating: "d", count: depth).joined(separator: "/")
+        for index in 0..<8 {
+            try write("h\(index)/\(folders)/x.md")
+            try link("h\(index)/\(folders)/n", to: root.appendingPathComponent("h\(index + 1)").path)
+        }
+        try write("h8/x.md")
+        try Data("/h*/\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+        try link("start", to: root.appendingPathComponent("h0").path)
+        let isWalked = expectation(description: "walked")
+        let path = root.path
+        nonisolated(unsafe) var walked: WorktreeSnapshot?
+        DispatchQueue(label: "deep").async {
+            walked = try? WorktreeWalker.walk(rootPath: path)
+            isWalked.fulfill()
+        }
+        wait(for: [isWalked], timeout: 30)
+        let tree = try XCTUnwrap(walked)
+        XCTAssertTrue(tree.relativePaths.contains("start/\(folders)/x.md"))
+        XCTAssertLessThan(tree.relativePaths.map(\.utf8.count).max() ?? .max, Int(PATH_MAX))
+        XCTAssertEqual(tree, try WorktreeWalker.walk(rootPath: path))
+        XCTAssertEqual(try tree.applying(changedPaths: [path + "/start/\(folders)/x.md"]), tree)
+    }
 }

@@ -282,7 +282,9 @@ public enum WorktreeWalker {
                         childRelBytes.append(0x2F)
                     }
                     childRelBytes.append(contentsOf: nameBuffer)
-                    return false
+                    // Links in deep folders can lead further than any path that can be opened, and a tree that deep
+                    // doesn't fit on the stack when it is compared or freed.
+                    return childRelBytes.count >= Int(PATH_MAX)
                 }
             }
             if shouldSkip {
