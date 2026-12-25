@@ -599,6 +599,9 @@ public final class FindController: FindBarViewDelegate {
             return nil
         }
         let text = (textView.galleyTextStorage.string as NSString).substring(with: selection)
-        return text.contains(where: \.isNewline) ? nil : text
+        guard !text.contains(where: \.isNewline) else {
+            return nil
+        }
+        return editor.documentState.metadata.hasDamagedBytes ? DamagedByte.replaced(in: text) : text
     }
 }

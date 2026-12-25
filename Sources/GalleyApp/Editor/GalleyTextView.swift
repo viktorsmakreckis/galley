@@ -45,6 +45,7 @@ public final class GalleyTextView: NSTextView {
     private var showsLinkCursor = false
     let linkTip = LinkTip()
     private var isDropping = false
+    private var isYanking = false
     private var lastAppliedEffectiveAppearanceName: NSAppearance.Name?
     private var lastNotifiedContainerWidth: CGFloat = 0
     private var pointerTrackingArea: NSTrackingArea?
@@ -356,6 +357,12 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func insertText(_ string: Any, replacementRange: NSRange) {
+        var string = string
+        if isYanking, documentState.metadata.hasDamagedBytes,
+           let text = (string as? NSAttributedString)?.string ?? string as? String
+        {
+            string = KilledText.forDamagedFile(text)
+        }
         type(edit(inserting: string, replacing: replacementRange)) {
             super.insertText(string, replacementRange: replacementRange)
         }
@@ -389,10 +396,28 @@ public final class GalleyTextView: NSTextView {
     }
 
     public override func doCommand(by selector: Selector) {
+        let name = NSStringFromSelector(selector)
         if Self.returnCommands.contains(selector) {
             type(isComposing ? .composition : .lineBreak) { super.doCommand(by: selector) }
-        } else if NSStringFromSelector(selector).hasPrefix("delete") {
+        } else if name.hasPrefix("delete") {
+            // Ctrl+Y doesn't bring back what the others delete, such as a word.
+            let isCut = name.hasPrefix("deleteTo")
+            let isDamaged = documentState.metadata.hasDamagedBytes
+            if isCut {
+                KilledText.willCut(inDamagedFile: isDamaged)
+            }
+            let length = galleyTextStorage.length
             type(isComposing ? .composition : .deletion) { super.doCommand(by: selector) }
+            if isCut, galleyTextStorage.length < length {
+                KilledText.hasCut(inDamagedFile: isDamaged)
+            }
+        } else if name.hasPrefix("yank") {
+            if !documentState.metadata.hasDamagedBytes {
+                KilledText.willLeaveDamagedFile()
+            }
+            isYanking = true
+            defer { isYanking = false }
+            super.doCommand(by: selector)
         } else {
             super.doCommand(by: selector)
         }

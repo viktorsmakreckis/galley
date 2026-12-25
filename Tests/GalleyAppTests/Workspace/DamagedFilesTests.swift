@@ -278,6 +278,125 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         XCTAssertEqual(editor.text, "a \(standIn) ba \(standIn) b")
     }
 
+    private func kill(in editor: EditorHarness, before word: String = "\u{10FFFF}end") {
+        editor.textView.setSelectedRange(NSRange(location: editor.range(word).location, length: 0))
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        XCTAssertFalse(editor.text.contains(standIn))
+    }
+
+    /// Returns what Ctrl+Y has inserted at the end of the text.
+    private func yank(in editor: EditorHarness) -> String {
+        let length = (editor.text as NSString).length
+        editor.textView.setSelectedRange(NSRange(location: length, length: 0))
+        editor.textView.doCommand(by: #selector(NSResponder.yank(_:)))
+        return (editor.text as NSString).substring(from: length)
+    }
+
+    func testKilledTextIsAByteOnlyInDamagedFiles() {
+        let damaged = openEditor(damaged: "a ¿end")
+        kill(in: damaged)
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+        XCTAssertEqual(yank(in: damaged), standIn + "end", "the byte moves, also after a visit to another file")
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end")
+
+        let healthy = openEditor("a \(standIn)end")
+        kill(in: healthy)
+        XCTAssertEqual(yank(in: openEditor(damaged: "¿ plain")), "\u{FFFD}end")
+        XCTAssertEqual(yank(in: healthy), standIn + "end", "a character like any other")
+        XCTAssertEqual(yank(in: openEditor("plain")), standIn + "end")
+    }
+
+    /// AppKit joins them, and Ctrl+Y brings all of it back.
+    func testKillingSeveralTimesInARow() {
+        let editor = openEditor(damaged: "a ¿end\nnext")
+        kill(in: editor)
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        editor.textView.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:)))
+        XCTAssertEqual(yank(in: editor), standIn + "end\nnext")
+        XCTAssertEqual(yank(in: openEditor("plain")), "\u{FFFD}end\nnext")
+    }
+
+    /// Some of these change what Ctrl+Y inserts, and some don't. That is for AppKit to say.
+    func testDeletingInAHealthyFileAfterAKillInADamagedOne() {
+        let commands = [
+            "deleteWordForward:", "deleteWordBackward:", "deleteToEndOfLine:", "deleteToBeginningOfLine:",
+            "deleteToEndOfParagraph:", "deleteToBeginningOfParagraph:", "deleteToMark:", "deleteForward:", "deleteBackward:"
+        ]
+        for command in commands {
+            for selected in [0, 3] {
+                kill(in: openEditor(damaged: "a ¿end"))
+                let healthy = openEditor("one two three")
+                healthy.textView.setSelectedRange(NSRange(location: 4, length: selected))
+                healthy.textView.doCommand(by: Selector(command))
+                XCTAssertFalse(yank(in: healthy).contains(standIn), "\(command) \(selected)")
+
+                // The other way round, and the character of the healthy file must not become a byte.
+                kill(in: openEditor("a \(standIn)end"))
+                let damaged = openEditor(damaged: "¿\n\none two three")
+                damaged.textView.setSelectedRange(NSRange(location: damaged.range("two").location, length: selected))
+                damaged.textView.doCommand(by: Selector(command))
+                XCTAssertFalse(yank(in: damaged).contains(standIn), "\(command) \(selected)")
+            }
+        }
+        // And the byte itself, deleted like a word.
+        for command in ["deleteWordForward:", "deleteToEndOfLine:"] {
+            kill(in: openEditor("plain"), before: "plain")
+            let damaged = openEditor(damaged: "a ¿end")
+            damaged.textView.setSelectedRange(NSRange(location: damaged.range(standIn).location, length: 0))
+            damaged.textView.doCommand(by: Selector(command))
+            XCTAssertFalse(yank(in: openEditor("plain")).contains(standIn), command)
+        }
+    }
+
+    func testKilledTextInTheFieldsOfTheFindBar() throws {
+        for (killed, inserted) in [(openEditor(damaged: "a ¿end"), "\u{FFFD}end"), (openEditor("a \(standIn)end"), standIn + "end")] {
+            kill(in: killed)
+            let editor = openEditor("plain text")
+            editor.openFind("plain", replacement: "")
+            let replacement = try XCTUnwrap(editor.bar.replacementField.currentEditor() as? NSTextView)
+            replacement.doCommand(by: #selector(NSResponder.yank(_:)))
+            XCTAssertEqual(editor.bar.replacement, inserted)
+            editor.find.findBarReplaceAll(editor.bar)
+            XCTAssertEqual(editor.text, inserted + " text")
+
+            editor.window.makeFirstResponder(editor.bar.queryField)
+            let query = try XCTUnwrap(editor.bar.queryField.currentEditor() as? NSTextView)
+            query.selectAll(nil)
+            query.doCommand(by: #selector(NSResponder.yank(_:)))
+            XCTAssertEqual(editor.bar.query, inserted)
+        }
+    }
+
+    /// With real key events, down to the bytes on the disk.
+    func testOptionDeleteBetweenCtrlKAndCtrlY() async throws {
+        let desk = try await open(bytes(latvian + "a ¿end\n"))
+        func press(_ character: String, _ modifier: NSEvent.ModifierFlags, _ plain: String, _ code: UInt16) {
+            let window = desk.controller.window!
+            window.makeFirstResponder(desk.editor.textView)
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(
+                    NSEvent.keyEvent(
+                        with: kind, location: .zero, modifierFlags: modifier, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: character,
+                        charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code
+                    )!
+                )
+            }
+            RunLoop.current.run(until: Date())
+        }
+        desk.editor.setSelection(NSRange(location: (desk.text as NSString).range(of: standIn).location, length: 0))
+        press("\u{0B}", .control, "k", 40)
+        XCTAssertFalse(desk.text.contains(standIn))
+        try await save(desk)
+        try Data("one two three\n".utf8).write(to: desk.url("notes/b.md"))
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+        desk.editor.setSelection(NSRange(location: 7, length: 0))
+        press("\u{7F}", .option, "\u{7F}", 51)
+        press("\u{19}", .control, "y", 16)
+        try await save(desk)
+        XCTAssertEqual(try onDisk(desk, "notes/b.md"), Data("one \u{FFFD}end three\n".utf8))
+    }
+
     // MARK: - Into the document
 
     /// Such a character of another app must not become a byte.
@@ -307,6 +426,16 @@ final class DamagedFilesTests: FileLifecycleTestCase {
         let found = try DocumentSearchEngine.search("\u{FFFD}", in: buffer).get()
         XCTAssertEqual(found.map(\.range.nsRange), [editor.range(standIn), editor.range("\u{10FF81}")])
         XCTAssertEqual(try DocumentSearchEngine.search("CAF\u{FFFD} b", in: buffer).get().count, 1)
+
+        // With such a byte selected, Cmd+F looks for what the page shows.
+        editor.textView.setSelectedRange(editor.range("caf\(standIn)"))
+        editor.find.open()
+        editor.waitForSearch()
+        XCTAssertEqual(editor.bar.query, "caf\u{FFFD}")
+        XCTAssertEqual(editor.count, "1 of 1")
+        editor.find.close()
+        editor.bar.query = ""
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 0))
 
         editor.openFind("end", replacement: "e\u{10FF80}")
         editor.find.findBarReplaceAll(editor.bar)
