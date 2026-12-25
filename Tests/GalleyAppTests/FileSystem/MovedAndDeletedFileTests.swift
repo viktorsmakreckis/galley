@@ -25,17 +25,6 @@ final class MovedAndDeletedFileTests: FileLifecycleTestCase {
         return desk
     }
 
-    private func letTheWatchersStart(_ desk: Desk) async throws {
-        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
-        for session in desk.controller.workspaces {
-            if let fileURL = session.activeFileURL {
-                // Waits for the bookmark, which is made on the same queue.
-                _ = await desk.controller.workspaceCoordinator.documentIO.whereabouts(of: fileURL)
-            }
-        }
-        try await giveWrongFollowUpsTime()
-    }
-
     private func move(_ from: String, to destination: String, on desk: Desk) {
         XCTAssertEqual(rename(desk.url(from).path, desk.url(destination).path), 0, String(cString: strerror(errno)))
     }

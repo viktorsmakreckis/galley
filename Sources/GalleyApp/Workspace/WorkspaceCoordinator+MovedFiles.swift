@@ -44,8 +44,10 @@ extension WorkspaceCoordinator {
             filesBeingLookedFor.remove(path)
             let whereabouts = await documentIO.whereabouts(of: fileURL)
             let sessions = sessions(showing: path)
-            // A save has settled on its file already. That can bring the file back.
-            guard !sessions.contains(where: \.isBeingSaved) else {
+            // A save has settled on its file already. That can bring the file back. One to another file doesn't matter,
+            // and can hang for ever.
+            let filesBeingSaved = sessions.flatMap { $0.warmStack?.filesBeingSaved ?? [] }
+            guard !filesBeingSaved.map(CanonicalFilePath.init(url:)).contains(path) else {
                 lookForFile(at: fileURL)
                 return
             }

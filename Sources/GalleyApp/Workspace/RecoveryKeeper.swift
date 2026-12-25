@@ -105,12 +105,8 @@ final class RecoveryKeeper {
         }
     }
 
-    private func editor(of session: WorkspaceSession) -> GalleyEditorController? {
-        session.warmStack?.editorController ?? session.dehydratedState?.detachedEditorController
-    }
-
     private func write(_ session: WorkspaceSession) {
-        guard let editor = editor(of: session) else {
+        guard let editor = session.editorInMemory else {
             return
         }
         let version = Version(editor, in: session)
@@ -131,10 +127,8 @@ final class RecoveryKeeper {
     /// Taking the buffer copies nothing. The text is put together on the queue of the writer.
     private func makeCopy(_ id: UUID, of editor: GalleyEditorController, in session: WorkspaceSession) -> RecoveryWriter.MakeCopy {
         // A conflict knows the version on the disk only, and the text isn't based on that.
-        var baseSHA256: Data?
-        if case .dirty(_, let sha256) = editor.bufferSyncState {
-            baseSHA256 = sha256
-        }
+        let state = editor.bufferSyncState
+        let baseSHA256 = state?.hasConflict == true ? nil : state?.knownDiskSHA256
         let buffer = editor.documentState.engine.buffer
         let metadata = editor.documentState.metadata
         let filePath = session.activeFileURL?.path(percentEncoded: false)
@@ -142,7 +136,7 @@ final class RecoveryKeeper {
         let place = session.dehydratedState?.place ?? editor.place
         let noteFolderPath = session.untitledOriginFolder?.path(percentEncoded: false)
         let date = Date()
-        return { [baseSHA256] in
+        return {
             RecoveryCopy(
                 id: id,
                 text: buffer.fullString(),
@@ -196,7 +190,7 @@ final class RecoveryKeeper {
     func leaveForNextStart(without discarded: Set<WorkspaceID>) throws {
         var left: [RecoveryCopy] = []
         for session in coordinator?.workspaces ?? [] where session.isDirty && !discarded.contains(session.id) {
-            guard let editor = editor(of: session) else {
+            guard let editor = session.editorInMemory else {
                 continue
             }
             let id = copies[session.id]?.id ?? UUID()

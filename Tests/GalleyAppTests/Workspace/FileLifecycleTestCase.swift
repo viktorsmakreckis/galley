@@ -230,6 +230,17 @@ class FileLifecycleTestCase: XCTestCase {
 
     let notes = ["notes/a.md": "# A\n", "notes/b.md": "# B\n"]
 
+    func letTheWatchersStart(_ desk: Desk) async throws {
+        desk.controller.workspaceCoordinator.waitForPendingWatcherStartups()
+        for session in desk.controller.workspaces {
+            if let fileURL = session.activeFileURL {
+                // Waits for the bookmark, which is made on the same queue.
+                _ = await desk.controller.workspaceCoordinator.documentIO.whereabouts(of: fileURL)
+            }
+        }
+        try await giveWrongFollowUpsTime()
+    }
+
     func views<View: NSView>(_ type: View.Type, in sheet: NSWindow?) -> [View] {
         func found(under view: NSView) -> [View] {
             (view as? View).map { [$0] } ?? view.subviews.flatMap(found)

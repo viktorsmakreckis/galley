@@ -120,11 +120,13 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     public private(set) var syncPhase: EditorSyncPhase = .idle
     public private(set) var currentFileURL: URL?
     public private(set) var bufferSyncState: BufferSyncState? {
-        didSet { onUnsavedTextChange?(bufferSyncState?.isDirty == false) }
+        didSet { onUnsavedTextChange?(isDirty == false) }
     }
     public private(set) var conflictBannerState: ConflictBannerState = .hidden
     /// The file was deleted, or moved to where Galley doesn't follow it. The text on screen can be the last copy.
-    public private(set) var isFileMissing = false
+    public private(set) var isFileMissing = false {
+        didSet { onUnsavedTextChange?(isDirty == false) }
+    }
     /// `nil` for text that has no file.
     var isDirty: Bool? {
         isFileMissing ? true : bufferSyncState?.isDirty
@@ -678,6 +680,10 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Shows `snapshot` unless it is known already. With unsaved edits the conflict banner comes up.
     func showVersionOnDisk(_ snapshot: DocumentSnapshot) {
+        guard !isFileMissing else {
+            fileCameBack(with: snapshot)
+            return
+        }
         let identity = snapshot.identity
         guard bufferSyncState?.knownDiskSHA256 != identity.sha256 else {
             return
@@ -720,7 +726,9 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
             bufferSyncState = .dirty(baseInode: baseInode, baseSHA256: Data())
         }
         dismissConflictDiffSheet()
-        setConflictBannerState(.hidden)
+        if conflictBannerState.isVisible {
+            setConflictBannerState(.hidden)
+        }
         setFileMissing(true)
         onSyncStateChange?(bufferSyncState)
     }
@@ -733,13 +741,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         onSyncStateChange?(bufferSyncState)
     }
 
-    func fileCameBack(with snapshot: DocumentSnapshot) {
+    private func fileCameBack(with snapshot: DocumentSnapshot) {
         fileCameBack()
         if bufferSyncState?.isDirty == true, wouldSave(snapshot.identity.sha256), let fileURL = currentFileURL {
             let cleanState: BufferSyncState = .clean(inode: snapshot.identity.inode, sha256: snapshot.identity.sha256)
             documentIO.registerBuffer(url: fileURL, state: cleanState)
             bufferSyncState = cleanState
             undoCleanTracker.resetToClean()
+            showRecoveryNotice(nil)
             updateWindowDirtyAppearance()
             onSyncStateChange?(cleanState)
         }
@@ -758,7 +767,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         }
         isFileMissing = isMissing
         let banner = editorScrollView.fileDeletedBannerView
-        let showBanner = { banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil }
+        let showBanner = {
+            banner.fileName = isMissing ? self.currentFileURL?.lastPathComponent : nil
+            // “Discard” has nothing to go back to now. When the file is the same one again, the question is too.
+            self.editorScrollView.recoveryBannerView.isHidden = isMissing || self.recoveryNotice == nil
+        }
         // Without a text view, another workspace has the memory of this one, and there is no text to keep in place.
         if scrollView.documentView == nil {
             showBanner()
@@ -1375,8 +1388,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     /// `compareRecoveredText` catches up on that.
     func loadRecovered(_ copy: RecoveryCopy, asNote isNote: Bool) {
         loadDocument(text: copy.text, metadata: copy.metadata)
-        if let path = copy.filePath, !isNote {
-            let fileURL = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
+        if let fileURL = Self.fileURL(of: copy), !isNote {
             let state = Self.stateOfRecovered(copy)
             _ = watcherBox.setTrackedURL(fileURL)
             documentIO.registerBuffer(url: fileURL, state: state)
@@ -1391,7 +1403,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
     /// Whether the text still stands to its file the way it did when it was recovered.
     func holdsRecovered(_ copy: RecoveryCopy) -> Bool {
-        bufferSyncState == Self.stateOfRecovered(copy)
+        !isFileMissing && currentFileURL == Self.fileURL(of: copy) && bufferSyncState == Self.stateOfRecovered(copy)
+    }
+
+    private static func fileURL(of copy: RecoveryCopy) -> URL? {
+        copy.filePath.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL }
     }
 
     private static func stateOfRecovered(_ copy: RecoveryCopy) -> BufferSyncState {

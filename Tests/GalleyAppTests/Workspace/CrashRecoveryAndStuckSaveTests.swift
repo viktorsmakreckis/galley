@@ -48,6 +48,7 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         _ desk: Desk,
         _ folder: URL,
         expecting unsaved: [String],
+        watches: Bool = false,
         line: UInt = #line,
         configure: (Desk) -> Void = { _ in }
     ) async throws -> (desk: Desk, folder: URL) {
@@ -60,10 +61,11 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
             try FileManager.default.moveItem(at: left.appendingPathComponent(name), to: left.appendingPathComponent(oldName))
         }
         try desk.controller.saveSession()
-        let next = try makeDesk(recovery: RecoveryStore(folderURL: left))
+        let next = try makeDesk(watches: watches, recovery: RecoveryStore(folderURL: left))
         try FileManager.default.copyItem(at: desk.url("session.json"), to: next.url("session.json"))
         configure(next)
         try next.controller.restoreSession()
+        try await letTheWatchersStart(next)
         return (next, left)
     }
 
@@ -346,26 +348,6 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         try await waitUntil { self.names(in: left) == [] }
     }
 
-    func testAFileThatIsGoneKeepsItsText() async throws {
-        let folder = try makeFolder()
-        let desk = try makeDesk(notes, in: folder)
-        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
-        desk.type("x")
-        try await waitUntil { self.texts(in: folder) == ["x# A\n"] }
-        try FileManager.default.removeItem(at: desk.url("notes/a.md"))
-        let (next, _) = try await crashAndRestart(desk, folder, expecting: ["x# A\n"])
-        XCTAssertEqual(next.text, "x# A\n")
-        XCTAssertNotNil(next.editor.scrollView.window)
-        XCTAssertFalse(bar(next).isHidden)
-        try clickBar("Discard", next)
-        try await waitUntil { !next.errors.isEmpty }
-        XCTAssertEqual(next.text, "x# A\n", "there is nothing to go back to")
-        next.press("s")
-        try await waitForSaves(next)
-        XCTAssertEqual(next.errors.count, 1)
-        XCTAssertEqual(try desk.contents("notes/a.md"), "x# A\n")
-    }
-
     func testAWorkspaceThatIsNotInTheListIsAddedAgain() async throws {
         let folder = try makeFolder()
         let desk = try makeDesk(notes, in: folder)
@@ -453,6 +435,299 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
         XCTAssertFalse(next.controller.isDocumentDirty)
     }
 
+    func testAnOldAnswerOfTheDiskDoesNotBringBackAFile() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("mine ")
+        let disk = DispatchSemaphore(value: 0)
+        let (next, _) = try await crashAndRestart(desk, folder, expecting: ["mine # A\n"]) { next in
+            next.controller.workspaceCoordinator.readContents = {
+                let old = WorkspaceContents.read($0, as: $1)
+                disk.wait()
+                return old
+            }
+        }
+        // As when another Workspace with the same file hears of it first.
+        next.editor.fileWentMissing()
+        disk.signal()
+        try await giveWrongFollowUpsTime()
+        XCTAssertEqual(bars(next), [.deleted])
+    }
+
+    // MARK: - Files that are moved or deleted
+
+    private enum Bar {
+        case recovered, deleted, conflict
+    }
+
+    private func bars(_ desk: Desk) -> [Bar] {
+        let scrollView = desk.editor.scrollView as! GalleyEditorScrollView
+        let all: [(bar: Bar, view: NSView)] = [
+            (.recovered, scrollView.recoveryBannerView),
+            (.deleted, scrollView.fileDeletedBannerView),
+            (.conflict, scrollView.conflictBannerView)
+        ]
+        return all.filter { !$0.view.isHidden }.map(\.bar)
+    }
+
+    private func saveAgain(_ desk: Desk) {
+        (desk.editor.scrollView as! GalleyEditorScrollView).fileDeletedBannerView.saveAgainButton.performClick(nil)
+    }
+
+    private func write(_ text: String, to path: String, on desk: Desk) throws {
+        try Data(text.utf8).write(to: desk.url(path))
+    }
+
+    private func move(_ path: String, to newPath: String, on desk: Desk) throws {
+        try FileManager.default.moveItem(at: desk.url(path), to: desk.url(newPath))
+    }
+
+    /// `notes/a.md` is open, and its folder is watched.
+    private func openWatched(alone: Bool = false, in folder: URL, warmCapacity: Int = 6) async throws -> Desk {
+        let store = RecoveryStore(folderURL: folder, process: crashed)
+        let desk = try makeDesk(notes, warmCapacity: warmCapacity, watches: true, recovery: store)
+        keeper(of: desk).delays = (.milliseconds(60), .milliseconds(400))
+        if alone {
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        } else {
+            _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        }
+        try await letTheWatchersStart(desk)
+        return desk
+    }
+
+    func testUnchangedTextWhoseFileIsGoneGetsACopy() async throws {
+        for isPutAway in [false, true] {
+            let folder = try makeFolder()
+            let desk = try await openWatched(in: folder, warmCapacity: isPutAway ? 1 : 6)
+            if isPutAway {
+                _ = try desk.controller.openStandaloneFile(at: desk.url("notes/b.md"))
+                XCTAssertTrue(desk.controller.workspaces[0].isDehydrated)
+            }
+            XCTAssertEqual(names(in: folder), [])
+            try move("notes/a.md", to: "copy.md", on: desk)
+            try await waitUntil("no copy") { self.texts(in: folder) == ["# A\n"] }
+            XCTAssertEqual(copies(in: folder).first?.baseSHA256, FileIdentity.sha256(of: Data("# A\n".utf8)))
+
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["# A\n"])
+            XCTAssertEqual(next.text, "# A\n")
+            XCTAssertEqual(bars(next), [.deleted])
+            XCTAssertTrue(next.controller.isDocumentDirty)
+
+            try move("copy.md", to: "notes/a.md", on: desk)
+            try await waitUntil("the copy stayed") { self.names(in: folder) == [] }
+        }
+    }
+
+    func testTextComesBackUnderTheNewNameOfItsFile() async throws {
+        for alone in [false, true] {
+            let folder = try makeFolder()
+            let desk = try await openWatched(alone: alone, in: folder)
+            desk.type("x")
+            try await waitUntil { self.texts(in: folder) == ["x# A\n"] }
+            try move("notes/a.md", to: "notes/c.md", on: desk)
+            let newPath = desk.url("notes/c.md").path
+            try await waitUntil("still the old name") { self.copies(in: folder).map(\.filePath) == [newPath] }
+
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["x# A\n"])
+            XCTAssertEqual(next.openFiles, ["c.md"])
+            XCTAssertEqual(next.controller.workspaces.map(\.id), desk.controller.workspaces.map(\.id))
+            XCTAssertEqual(next.text, "x# A\n")
+            XCTAssertEqual(bars(next), [.recovered])
+            next.press("s")
+            try await waitForSaves(next)
+            XCTAssertEqual(try desk.contents("notes/c.md"), "x# A\n")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: desk.url("notes/a.md").path))
+            XCTAssertTrue(next.errors.isEmpty, "\(next.errors)")
+        }
+    }
+
+    func testTheQuestionAboutRecoveredTextWaitsUntilTheFileIsBack() async throws {
+        let cases: [(back: String, bars: [Bar])] = [
+            ("# A\n", [.recovered]), ("theirs\n", [.conflict]), ("mine # A\n", [])
+        ]
+        for (back, barsInTheEnd) in cases {
+            let folder = try makeFolder()
+            let desk = try makeDesk(notes, in: folder)
+            _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            desk.type("mine ")
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["mine # A\n"], watches: true)
+            XCTAssertEqual(bars(next), [.recovered])
+            try FileManager.default.removeItem(at: desk.url("notes/a.md"))
+            try await waitUntil("not missed") { self.bars(next) == [.deleted] }
+
+            try write(back, to: "notes/a.md", on: desk)
+            try await waitUntil("\(back) \(bars(next))") { self.bars(next) == barsInTheEnd }
+            XCTAssertEqual(next.text, "mine # A\n")
+            XCTAssertEqual(next.controller.isDocumentDirty, !barsInTheEnd.isEmpty)
+            if barsInTheEnd == [.recovered] {
+                try clickBar("Discard", next)
+                try await waitUntil { next.text == "# A\n" }
+                XCTAssertEqual(bars(next), [])
+            }
+        }
+    }
+
+    func testTextWhoseFileIsGoneAtTheStart() async throws {
+        for (opened, gone) in [("notes", "notes/a.md"), ("notes/a.md", "notes/a.md"), ("notes", "notes")] {
+            let name = "\(opened) without \(gone)"
+            let folder = try makeFolder()
+            let desk = try makeDesk(notes, in: folder)
+            if opened == "notes" {
+                _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+            } else {
+                _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+            }
+            desk.type("x")
+            try await waitUntil { self.texts(in: folder) == ["x# A\n"] }
+            try move(gone, to: "away", on: desk)
+            let (next, left) = try await crashAndRestart(desk, folder, expecting: ["x# A\n"], watches: true)
+            XCTAssertEqual(next.text, "x# A\n", name)
+            XCTAssertEqual(bars(next), [.deleted], name)
+            XCTAssertTrue(next.controller.missingView.isHidden, name)
+            XCTAssertFalse(next.editor.scrollView.isHiddenOrHasHiddenAncestor, name)
+
+            saveAgain(next)
+            try await waitForSaves(next)
+            XCTAssertEqual(next.text, "x# A\n", name)
+            if gone == "notes" {
+                XCTAssertEqual(next.errors.count, 1, name)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: desk.root.path), name)
+                XCTAssertEqual(bars(next), [.deleted], name)
+                XCTAssertEqual(texts(in: left), ["x# A\n"], name)
+
+                try move("away", to: "notes", on: desk)
+                try write("theirs\n", to: "notes/a.md", on: desk)
+                saveAgain(next)
+                try await waitUntil("\(name): \(bars(next))") { self.bars(next) == [.conflict] }
+                try await waitForSaves(next)
+                XCTAssertEqual(try desk.contents("notes/a.md"), "theirs\n", name)
+                XCTAssertEqual(next.text, "x# A\n", name)
+            } else {
+                XCTAssertTrue(next.errors.isEmpty, "\(name) \(next.errors)")
+                XCTAssertEqual(try desk.contents("notes/a.md"), "x# A\n", name)
+                XCTAssertEqual(bars(next), [], name)
+                try await waitUntil("\(name): the copy stayed") { self.names(in: left) == [] }
+                try write("theirs\n", to: "notes/a.md", on: desk)
+                try await waitUntil("\(name): not watched") { next.text == "theirs\n" }
+            }
+        }
+    }
+
+    func testDiscardWhenTheFileIsGoneKeepsTheText() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        _ = try desk.controller.openStandaloneFile(at: desk.url("notes/a.md"))
+        desk.type("x")
+        let (next, left) = try await crashAndRestart(desk, folder, expecting: ["x# A\n"])
+        try FileManager.default.removeItem(at: desk.url("notes/a.md"))
+        try clickBar("Discard", next)
+        try await waitUntil { !next.errors.isEmpty }
+        XCTAssertEqual(next.text, "x# A\n", "there is nothing to go back to")
+        XCTAssertTrue(next.controller.isDocumentDirty)
+        XCTAssertEqual(texts(in: left), ["x# A\n"])
+        next.press("s")
+        try await waitForSaves(next)
+        XCTAssertEqual(next.errors.count, 1)
+        XCTAssertEqual(try desk.contents("notes/a.md"), "x# A\n")
+    }
+
+    func testSaveAgainWhileItsSaveIsStuck() async throws {
+        for goesElsewhere in [false, true] {
+            let folder = try makeFolder()
+            let desk = try await openWatched(alone: true, in: folder)
+            try FileManager.default.removeItem(at: desk.url("notes/a.md"))
+            try await waitUntil("not missed") { self.bars(desk) == [.deleted] }
+            let disk = makeSlow(desk.url("notes/a.md"))
+            saveAgain(desk)
+            try await waitUntil { disk.isHoldingASave }
+            XCTAssertEqual(bars(desk), [.deleted], "nothing is saved yet")
+            desk.type("late ")
+            try await waitUntil("no copy") { self.texts(in: folder) == ["late # A\n"] }
+
+            if goesElsewhere {
+                saveCopy(desk, to: "other.md")
+                try await waitUntil("held up") { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
+                XCTAssertEqual(bars(desk), [])
+            } else {
+                saveAgain(desk)
+            }
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(try desk.contents("notes/a.md"), goesElsewhere ? "# A\n" : "late # A\n")
+            XCTAssertEqual(desk.openFiles, [goesElsewhere ? "other.md" : "a.md"])
+            XCTAssertEqual(bars(desk), [])
+            XCTAssertFalse(desk.controller.isDocumentDirty)
+            XCTAssertTrue(desk.errors.isEmpty, "\(desk.errors)")
+            try await waitUntil("the copy stayed") { self.names(in: folder) == [] }
+        }
+    }
+
+    func testAStuckSaveDoesNotHideWhatHappensToTheNextFile() async throws {
+        for isRenamed in [false, true] {
+            let folder = try makeFolder()
+            let desk = try await openWatched(alone: true, in: folder)
+            desk.type("edit ")
+            let disk = try await startSlowSave(desk, of: "notes/a.md")
+            saveCopy(desk, to: "other.md")
+            try await waitUntil { desk.openFiles == ["other.md"] && !desk.controller.isDocumentDirty }
+            try await waitUntil { self.names(in: folder) == [] }
+            try await letTheWatchersStart(desk)
+
+            if isRenamed {
+                try move("other.md", to: "renamed.md", on: desk)
+                try await waitUntil("not followed") { desk.openFiles == ["renamed.md"] }
+            } else {
+                try FileManager.default.removeItem(at: desk.url("other.md"))
+                try await waitUntil("not missed") { self.bars(desk) == [.deleted] }
+                try await waitUntil("the only copy isn't kept") { self.texts(in: folder) == ["edit # A\n"] }
+            }
+            disk.letGo()
+            try await waitForSaves(desk)
+            XCTAssertEqual(bars(desk), isRenamed ? [] : [.deleted])
+            XCTAssertEqual(desk.openFiles, [isRenamed ? "renamed.md" : "other.md"])
+            XCTAssertEqual(try desk.contents("notes/a.md"), "edit # A\n")
+        }
+    }
+
+    func testALinkThatLeadsElsewhereByNowAsks() async throws {
+        for isGalleyRunning in [false, true] {
+            let folder = try makeFolder()
+            let desk = try makeDesk(
+                ["notes/real.md": "real\n", "notes/other.md": "other\n"],
+                watches: isGalleyRunning,
+                recovery: RecoveryStore(folderURL: folder, process: crashed)
+            )
+            keeper(of: desk).delays = (.milliseconds(60), .milliseconds(400))
+            let link = desk.url("notes/link.md")
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "real.md")
+            _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: link)
+            try await letTheWatchersStart(desk)
+            desk.type("mine ")
+            try await waitUntil { self.texts(in: folder) == ["mine real\n"] }
+
+            try FileManager.default.removeItem(at: link)
+            if isGalleyRunning {
+                try await waitUntil("not missed") { self.bars(desk) == [.deleted] }
+            }
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "other.md")
+            if isGalleyRunning {
+                try await waitUntil("no question") { self.bars(desk) == [.conflict] }
+                try await waitUntil("still the old base") { self.copies(in: folder).map(\.baseSHA256) == [nil] }
+            }
+
+            let (next, _) = try await crashAndRestart(desk, folder, expecting: ["mine real\n"])
+            XCTAssertEqual(next.openFiles, ["link.md"])
+            XCTAssertEqual(next.text, "mine real\n")
+            XCTAssertEqual(bars(next), [.conflict], "running: \(isGalleyRunning)")
+            next.press("s")
+            try await waitUntil { !next.errors.isEmpty }
+            XCTAssertEqual(try desk.contents("notes/real.md"), "real\n")
+            XCTAssertEqual(try desk.contents("notes/other.md"), "other\n")
+        }
+    }
+
     // MARK: - Two crashes in a row
 
     private func crashTwice(_ folder: URL) {
@@ -507,6 +782,36 @@ final class CrashRecoveryAndStuckSaveTests: FileLifecycleTestCase {
             XCTAssertFalse(names(in: folder).contains { $0.hasPrefix("start") })
             XCTAssertEqual(SessionStore(fileURL: sessionURL).load().snapshot.workspaces.map(\.id), workspaces)
         }
+    }
+
+    func testSafeStartWithAFolderThatIsGone() async throws {
+        let folder = try makeFolder()
+        let desk = try makeDesk(notes, in: folder)
+        _ = try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/a.md"))
+        desk.type("x")
+        try await waitUntil { self.texts(in: folder) == ["x# A\n"] }
+        try desk.controller.saveSession()
+        try FileManager.default.copyItem(at: desk.url("session.json"), to: desk.url("app-session.json"))
+        try move("notes", to: "away", on: desk)
+        crashTwice(folder)
+
+        let delegate = try launch(["--recovery-dir", folder.path], on: desk)
+        let controller = try XCTUnwrap(delegate.windowController)
+        try controller.selectWorkspace(atZeroBasedIndex: 0)
+        XCTAssertFalse(controller.missingView.isHidden)
+        XCTAssertEqual(texts(in: folder), ["x# A\n"], "the page is no answer to what happens to the text")
+
+        try controller.selectWorkspace(atZeroBasedIndex: 1)
+        let note = try XCTUnwrap(controller.editorController.scrollView as? GalleyEditorScrollView)
+        note.recoveryBannerView.buttons.first?.performClick(nil)
+        XCTAssertTrue(controller.missingView.isHidden)
+        XCTAssertEqual(controller.workspaces.map(\.name), ["notes"])
+        XCTAssertEqual(controller.editorController.textView.galleyTextStorage.string, "x# A\n")
+        let page = try XCTUnwrap(controller.editorController.scrollView as? GalleyEditorScrollView)
+        XCTAssertFalse(page.fileDeletedBannerView.isHidden)
+        XCTAssertTrue(page.recoveryBannerView.isHidden)
+        XCTAssertTrue(controller.isDocumentDirty)
+        XCTAssertEqual(texts(in: folder), ["x# A\n"])
     }
 
     func testAStartIsGoodAfterAWhile() async throws {

@@ -127,17 +127,22 @@ extension WorkspaceCoordinator {
         if let worktree = contents.worktree {
             handleWatcherEvent(.worktreeUpdated(snapshot: worktree, changedPaths: []), forWorkspaceId: session.id)
         }
+        // A save finds out about the version on disk by itself, and what was read before it is out of date.
+        let isUpToDate = !session.isBeingSaved && session.editorInMemory?.holdsRecovered(copy) == true
+        let isNowhere = contents.missing?.item.isNowhere == true
         if let file = contents.file {
-            if let stack = session.warmStack {
-                // A save finds out about the version on disk by itself, and what was read before it is out of date.
-                if stack.unfinishedSaves == 0, stack.editorController.holdsRecovered(copy) {
-                    stack.editorController.compareRecoveredText(with: file)
-                }
-            } else {
+            if session.warmStack == nil {
                 catchUp(session)
+            } else if isUpToDate {
+                session.editorInMemory?.compareRecoveredText(with: file)
             }
+        } else if isUpToDate, isNowhere {
+            session.editorInMemory?.fileWentMissing()
         }
-        if autoWatchFiles, contents.worktree != nil || contents.file != nil, let watchRoot = session.kind.watchRootURL {
+        if autoWatchFiles, let watchRoot = session.kind.watchRootURL,
+           contents.worktree != nil || contents.file != nil
+           || isNowhere && FileManager.default.fileExists(atPath: watchRoot.path)
+        {
             startWatchingIfNeeded(session: session, rootURL: watchRoot)
             watchLinkedFile(of: session)
         }

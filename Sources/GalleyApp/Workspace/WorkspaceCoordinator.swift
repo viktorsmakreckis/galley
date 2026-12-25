@@ -1654,11 +1654,7 @@ public final class WorkspaceCoordinator {
                 }
                 // A running save to this file catches up when it ends.
                 if let snapshot, !stack.filesBeingSaved.contains(fileURL) {
-                    if stack.editorController.isFileMissing {
-                        stack.editorController.fileCameBack(with: snapshot)
-                    } else {
-                        stack.editorController.showVersionOnDisk(snapshot)
-                    }
+                    stack.editorController.showVersionOnDisk(snapshot)
                 }
             }
         case .dehydrated(var state):

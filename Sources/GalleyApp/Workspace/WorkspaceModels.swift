@@ -288,13 +288,18 @@ public struct UnavailableItem: LocalizedError, Sendable, Equatable {
         (path as NSString).lastPathComponent
     }
 
-    public var title: String {
+    /// Nothing is at the path. A disk that doesn't answer is no reason to say so.
+    var isNowhere: Bool {
         switch reason {
         case .gone, .diskNotConnected:
-            return "“\(name)” can’t be found"
+            return true
         case .diskNotAnswering, .noPermission, .notAFile, .unknown:
-            return "“\(name)” can’t be opened"
+            return false
         }
+    }
+
+    public var title: String {
+        isNowhere ? "“\(name)” can’t be found" : "“\(name)” can’t be opened"
     }
 
     public var explanation: String {
