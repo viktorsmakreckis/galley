@@ -47,13 +47,13 @@ private extension EditorHarness {
         layout()
     }
 
-    /// Goes through AppKit's own loop, which follows the pointer until the button is up.
+    /// Goes through AppKit's own loop, which follows the pointer until the button is up. The events come during the loop,
+    /// like from a hand: late in a long test run, macOS 26 loses a mouse up that waits in the queue before the mouse down.
     func drag(_ points: [NSPoint], clicks: Int = 1, _ modifiers: NSEvent.ModifierFlags = []) {
-        XCTAssertTrue(Self.waitUntilQueueKeepsPlace(of: event(.leftMouseUp, points[0], clicks: clicks, modifiers)))
-        for point in points.dropFirst() {
-            NSApp.postEvent(event(.leftMouseDragged, point, clicks: clicks, modifiers), atStart: false)
-        }
-        NSApp.postEvent(event(.leftMouseUp, points.last!, clicks: clicks, modifiers), atStart: false)
+        let up = event(.leftMouseUp, points.last!, clicks: clicks, modifiers)
+        XCTAssertTrue(Self.waitUntilQueueKeepsPlace(of: up))
+        while NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: nil, inMode: .default, dequeue: true) != nil {}
+        Hand.send(points.dropFirst().map { event(.leftMouseDragged, $0, clicks: clicks, modifiers) } + [up], every: 0.01)
         textView.mouseDown(with: event(.leftMouseDown, points[0], clicks: clicks, modifiers))
         finishEvent()
         layout()
