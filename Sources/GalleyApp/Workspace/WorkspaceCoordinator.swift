@@ -1612,8 +1612,11 @@ public final class WorkspaceCoordinator {
             return
         }
         let box = session.workspaceRootURL == nil ? session.watcherBox : session.linkedFileWatcherBox
-        let before = box.rootPath ?? documentIO.trackedPath(of: fileURL)
-        guard before != CanonicalFilePath(url: fileURL) else {
+        // Another Workspace can already show the file the link leads to now, so go by the URL this one was opened with.
+        let opened = documentIO.trackedBuffers().first { $0.url.standardizedFileURL == fileURL.standardizedFileURL }
+        let now = CanonicalFilePath(url: fileURL)
+        let before: CanonicalFilePath = box.rootPath ?? opened?.canonicalPath ?? now
+        guard before != now else {
             return
         }
         if let keepForOthers = makeSharedDocumentIOGuard(for: before, excluding: session.id) {
@@ -1868,10 +1871,28 @@ public final class WorkspaceCoordinator {
         guard let fileURL = chosenURL ?? session.activeFileURL else {
             return false
         }
-        return workspaces.compactMap(\.workspaceRootURL).contains { folder in
-            !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
+        return workspaces.contains { workspace in
+            // The disk of a missing folder may not answer, and the file isn't in it.
+            if case .workspace = workspace.missing {
+                return false
+            }
+            guard let folder = workspace.workspaceRootURL else {
+                return false
+            }
+            return !place.isEqualOrDescendant(of: CanonicalFilePath(url: folder))
                 && Self.writtenPath(for: fileURL, under: folder) != nil
         }
+    }
+
+    /// The real path of a file that was opened alone, when a link in another open folder leads out of that folder to it.
+    func realPathToShow(for session: WorkspaceSession) -> String? {
+        guard session.workspaceRootURL == nil, let fileURL = session.activeFileURL,
+              !WorktreeFSEventsWatcher.links(on: fileURL).isEmpty
+        else {
+            return nil
+        }
+        let place = CanonicalFilePath(url: fileURL)
+        return linkLeadsOut(to: place, chosenURL: nil, in: session) ? place.path : nil
     }
 
     private static func milliseconds(since start: ContinuousClock.Instant) -> Double {

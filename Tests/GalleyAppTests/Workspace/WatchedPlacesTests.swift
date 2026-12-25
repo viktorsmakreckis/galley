@@ -101,6 +101,41 @@ final class WatchedPlacesTests: FileLifecycleTestCase {
         }
     }
 
+    func testTheTitleOfALinkOutOfAFolderThatIsOpenElsewhere() throws {
+        let desk = try makeDesk(["notes/a.md": "# A\n", "far/real.md": "real\n"])
+        try link("notes/out.md", to: "../far/real.md", on: desk)
+        try link("notes/in.md", to: "a.md", on: desk)
+        try desk.controller.openWorkspace(at: desk.root)
+        let real = (CanonicalFilePath(url: desk.url("far/real.md")).path as NSString).abbreviatingWithTildeInPath
+
+        try desk.controller.openStandaloneFile(at: desk.url("notes/out.md"))
+        XCTAssertEqual(desk.controller.window?.title, real)
+        desk.type("new ")
+        XCTAssertEqual(desk.controller.window?.title, "\(real) — Edited")
+        try desk.controller.openStandaloneFile(at: desk.url("notes/in.md"))
+        XCTAssertEqual(desk.controller.window?.title, "in.md")
+    }
+
+    func testTheTitleSaysSoWhenALinkLeavesTheFolder() async throws {
+        let desk = try makeDesk(["notes/a.md": "same\n", "far/real.md": "same\n"], watches: true)
+        try link("notes/l.md", to: "a.md", on: desk)
+        let real = (CanonicalFilePath(url: desk.url("far/real.md")).path as NSString).abbreviatingWithTildeInPath
+        try desk.controller.openWorkspace(at: desk.root, initialFileURL: desk.url("notes/l.md"))
+        try desk.controller.openStandaloneFile(at: desk.url("notes/l.md"))
+        try await letTheWatchersStart(desk)
+        XCTAssertEqual(desk.controller.window?.title, "l.md")
+        try link("notes/l.md", to: "../far/real.md", on: desk)
+        try await waitUntil("alone") { desk.controller.window?.title == real }
+        try desk.controller.openWorkspace(at: desk.root)
+        try await waitUntil("in its folder") { desk.controller.window?.title == real }
+
+        try desk.controller.openFile(atRelativePath: "a.md")
+        try await letTheWatchersStart(desk)
+        XCTAssertEqual(desk.controller.window?.title, "a.md")
+        try link("notes/a.md", to: "../far/real.md", on: desk)
+        try await waitUntil("a file that becomes a link") { desk.controller.window?.title == real }
+    }
+
     func testAFileSavedThroughALinkedFolderIsInTheSidebar() async throws {
         let desk = try makeDesk(["notes/a.md": "# A\n", "far/old.md": "old\n"], watches: true)
         try link("notes/out", to: "../far", on: desk)

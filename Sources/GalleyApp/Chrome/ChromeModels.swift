@@ -352,6 +352,7 @@ public struct BreadcrumbModel: Sendable, Equatable {
     public static func make(
         workspaceRootURL: URL?,
         activeFileURL: URL?,
+        realPath: String? = nil,
         fallbackTitle: String = "Untitled",
         isDirty: Bool,
         chromeMode: EditorChromeMode
@@ -393,7 +394,7 @@ public struct BreadcrumbModel: Sendable, Equatable {
                 ? safeFallback
                 : activeFileURL.lastPathComponent
             return BreadcrumbModel(
-                segments: [fileName],
+                segments: [realPath.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? fileName],
                 isDirty: isDirty,
                 chromeMode: chromeMode
             )

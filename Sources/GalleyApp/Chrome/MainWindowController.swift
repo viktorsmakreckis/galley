@@ -551,7 +551,11 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
     public private(set) var layoutState: ChromeLayoutState
     public private(set) var workspaceRootURL: URL?
     public private(set) var worktreeSnapshot: WorktreeSnapshot?
-    public private(set) var activeFileURL: URL?
+    public private(set) var activeFileURL: URL? {
+        didSet { updateRealPathToShow() }
+    }
+    /// Asks the disk, so it isn't looked up for every key.
+    private var realPathToShow: String?
     public private(set) var activeRelativePath: String?
     public private(set) var symbols: [DocumentSymbol] = []
     public private(set) var wordCount: Int = 0
@@ -1990,6 +1994,16 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
                     self.panelCoordinator.folderReadEnded()
                 }
             }
+            switch event {
+            case .linkChanged, .documentReloaded:
+                // The file can be a link now, also one with the same text, and the title says where that leads.
+                if workspaceId == self.activeWorkspaceId {
+                    self.updateRealPathToShow()
+                    self.syncChromeModels(refreshDirtyWindow: true)
+                }
+            case .worktreeUpdated, .treeUnreadable, .documentMissing, .watcherError:
+                break
+            }
             if case .treeUnreadable(let error) = event, let session = self.workspaceCoordinator.workspace(for: workspaceId) {
                 self.treeWasUnreadable(error, in: session)
             }
@@ -2379,10 +2393,15 @@ public final class MainWindowController: NSWindowController, NSSplitViewDelegate
         floatingOutlinePopoverView.updateActiveSymbol(index: nil)
     }
 
+    private func updateRealPathToShow() {
+        realPathToShow = activeWorkspace.flatMap(workspaceCoordinator.realPathToShow(for:))
+    }
+
     private func syncChromeModels(refreshDirtyWindow: Bool) {
         let crumbModel = BreadcrumbModel.make(
             workspaceRootURL: workspaceRootURL,
             activeFileURL: activeFileURL,
+            realPath: realPathToShow,
             fallbackTitle: fallbackDocumentTitle,
             isDirty: isDocumentDirty,
             chromeMode: layoutState.mode
