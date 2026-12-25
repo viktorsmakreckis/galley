@@ -111,6 +111,9 @@ public final class WorkspaceSession {
     /// Where the reader was in the files that were open here before. A relaunch forgets all but the open one.
     fileprivate var placesByFile: [CanonicalFilePath: DocumentPlace] = [:]
 
+    /// Whether `tryAgain` waits for the disk.
+    fileprivate(set) var isBeingRead = false
+
     /// Files the user agreed to save to. Galley asks once when a link leads to one outside the folder.
     var agreedSavePlaces: Set<CanonicalFilePath> = []
 
@@ -167,6 +170,15 @@ public final class WorkspaceSession {
         kind.workspaceRootURL
     }
 
+    var name: String {
+        switch kind {
+        case .directory(let url), .standaloneFile(let url):
+            return url.lastPathComponent
+        case .scratch:
+            return fallbackDocumentTitle
+        }
+    }
+
     public var isWarm: Bool {
         if case .warm = residency {
             return true
@@ -207,6 +219,17 @@ public final class WorkspaceSession {
             return state
         }
         return nil
+    }
+
+    public var missing: MissingPart? {
+        pendingRestoreState?.missing
+    }
+
+    fileprivate func setMissing(_ missing: MissingPart?) {
+        if case .pendingRestore(var state) = residency {
+            state.missing = missing
+            residency = .pendingRestore(state)
+        }
     }
 
     /// Text that has a file is clean only when it is known to match that file.
@@ -281,23 +304,23 @@ public struct SessionRestoreOutcome: Sendable, Equatable {
     public let source: SessionLoadSource
     public let restoredWorkspaceIDs: [WorkspaceID]
     public let activeWorkspaceId: WorkspaceID?
-    public let skippedMissingPaths: [String]
     public let diagnostics: [SessionDiagnostic]
 
     public init(
         source: SessionLoadSource,
         restoredWorkspaceIDs: [WorkspaceID],
         activeWorkspaceId: WorkspaceID?,
-        skippedMissingPaths: [String],
         diagnostics: [SessionDiagnostic]
     ) {
         self.source = source
         self.restoredWorkspaceIDs = restoredWorkspaceIDs
         self.activeWorkspaceId = activeWorkspaceId
-        self.skippedMissingPaths = skippedMissingPaths
         self.diagnostics = diagnostics
     }
 }
+
+/// Puts a Workspace on screen. Without a stack there is no text to show, and `missing` says why.
+public typealias WorkspaceMount = (WorkspaceSession, WarmWorkspaceStack?) -> Void
 
 public enum WorkspaceCoordinatorError: Error, Sendable, Equatable {
     case workspaceNotFound(WorkspaceID)
@@ -319,8 +342,16 @@ public final class WorkspaceCoordinator {
         didSet { sessionDidChange() }
     }
     public internal(set) var activeWorkspaceId: WorkspaceID? {
-        didSet { sessionDidChange() }
+        didSet {
+            if let activeWorkspaceId {
+                recentlyUsed.removeAll { $0 == activeWorkspaceId }
+                recentlyUsed.append(activeWorkspaceId)
+            }
+            sessionDidChange()
+        }
     }
+    /// The one used last comes last.
+    private var recentlyUsed: [WorkspaceID] = []
     /// Off until the app says that this run may write the session file. Probes and tests never do.
     var keepsSession = false {
         didSet { sessionDidChange() }
@@ -338,6 +369,11 @@ public final class WorkspaceCoordinator {
 
     public var onWorkspaceWatcherEvent: ((WorkspaceID, WorktreeWatcherEvent) -> Void)?
     public var onError: ((Error) -> Void)?
+    /// `tryAgain` has an answer for the Workspace on screen.
+    var onMissingWorkspaceRead: ((WorkspaceSession, WorkspaceContents) -> Void)?
+    var readContents: @Sendable (PersistedWorkspace, WorkspaceKind) -> WorkspaceContents = {
+        WorkspaceContents.read($0, as: $1)
+    }
 
     private let watcherStartupQueue = DispatchQueue(
         label: "com.galley.workspace.watcher-startup",
@@ -390,6 +426,20 @@ public final class WorkspaceCoordinator {
         return workspaces[index]
     }
 
+    /// What the Workspace menu and the Command Palette call the Workspaces, in the order of the list. Two with the same
+    /// name also say where they are.
+    var titles: [String] {
+        let names = workspaces.map(\.name)
+        return zip(workspaces, names).map { workspace, name in
+            var title = name
+            if let path = workspace.kind.rootPath, names.filter({ $0 == name }).count > 1 {
+                let folder = URL(fileURLWithPath: path).deletingLastPathComponent().path as NSString
+                title += " — \(folder.abbreviatingWithTildeInPath)"
+            }
+            return workspace.isDirty ? "\(title) — Edited" : title
+        }
+    }
+
     public func findWorkspace(matchingCanonicalRootPath canonicalRootPath: String) -> WorkspaceSession? {
         workspaces.first { $0.kind.canonicalRootPath == canonicalRootPath }
     }
@@ -403,13 +453,14 @@ public final class WorkspaceCoordinator {
         chromeMode: EditorChromeMode? = .technicalIDE,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics, wasExisting: Bool) {
         let snapshot = try WorktreeWalker.walk(rootURL: directoryURL)
         let canonicalRootURL = URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
         let canonicalPath = CanonicalFilePath(url: canonicalRootURL).path
 
         if let existing = findWorkspace(matchingCanonicalRootPath: canonicalPath) {
+            existing.setMissing(nil)
             let metrics = try selectWorkspace(
                 id: existing.id,
                 stageFrame: stageFrame,
@@ -496,12 +547,13 @@ public final class WorkspaceCoordinator {
         chromeMode: EditorChromeMode? = .monospaceWriter,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics, wasExisting: Bool) {
         let standardizedURL = fileURL.standardizedFileURL
         let canonicalPath = CanonicalFilePath(url: standardizedURL).path
 
         if let existing = findWorkspace(matchingCanonicalRootPath: canonicalPath) {
+            existing.setMissing(nil)
             let metrics = try selectWorkspace(
                 id: existing.id,
                 stageFrame: stageFrame,
@@ -583,7 +635,7 @@ public final class WorkspaceCoordinator {
         chromeMode: EditorChromeMode = .monospaceWriter,
         stageFrame: NSRect,
         reusableEmptyStack: WarmWorkspaceStack? = nil,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) -> (session: WorkspaceSession, metrics: WorkspaceSwitchMetrics) {
         let signpostState = signposts.beginInterval(.workspaceSwitch)
         let startInstant = ContinuousClock.now
@@ -633,11 +685,23 @@ public final class WorkspaceCoordinator {
         return session
     }
 
+    /// A Workspace that can't be read becomes the active one all the same. One that was missing before is looked for again
+    /// in the background.
     @discardableResult
     public func selectWorkspace(
         id: WorkspaceID,
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
+    ) throws -> WorkspaceSwitchMetrics {
+        try selectWorkspace(id: id, contents: nil, stageFrame: stageFrame, mountAndLayout: mountAndLayout)
+    }
+
+    /// `contents` is what was read already for a Workspace that isn't in memory.
+    private func selectWorkspace(
+        id: WorkspaceID,
+        contents: WorkspaceContents?,
+        stageFrame: NSRect,
+        mountAndLayout: WorkspaceMount
     ) throws -> WorkspaceSwitchMetrics {
         guard let target = workspace(for: id) else {
             throw WorkspaceCoordinatorError.workspaceNotFound(id)
@@ -764,62 +828,27 @@ public final class WorkspaceCoordinator {
             lastSwitchMetrics = metrics
             return metrics
 
-        case .pendingRestore(let pendingState):
-            let evictedId = evictLRUWorkspaceIfFull(excluding: id)
-            let (editorController, gutterView, reusedShell) = warmCache.shellPool.acquire(
-                frame: stageFrame,
-                chromeMode: target.chromeMode,
-                documentIO: documentIO
-            )
-            let stack = WarmWorkspaceStack(
-                editorController: editorController,
-                lineNumberGutterView: gutterView,
-                undoController: WorkspaceUndoController()
-            )
-
-            let showsSavedFile: Bool
-            do {
-                showsSavedFile = try hydrateFromPendingRestore(
-                    pendingState,
-                    into: target,
-                    stack: stack
-                )
-            } catch {
-                warmCache.shellPool.recycle(
-                    editorController: stack.editorController,
-                    lineNumberGutterView: stack.lineNumberGutterView,
-                    undoController: stack.undoController,
-                    preserveSharedDocumentIO: makeSharedDocumentIOGuard(
-                        for: target.activeFileURL,
-                        excluding: target.id
-                    )
-                )
-                throw error
-            }
-
-            target.residency = .warm(stack)
-            warmCache.insert(stack, for: id, isRehydration: true)
+        case .pendingRestore(let pending):
             activeWorkspaceId = id
-
-            if autoWatchFiles, let watchRoot = target.kind.watchRootURL {
-                startWatchingIfNeeded(session: target, rootURL: watchRoot)
+            let opened: (evictedId: WorkspaceID?, reusedShell: Bool)
+            if pending.missing == nil {
+                opened = show(
+                    contents ?? readContents(pending.persisted, target.kind),
+                    in: target,
+                    stageFrame: stageFrame,
+                    mountAndLayout: mountAndLayout
+                )
+            } else {
+                opened = (nil, false)
+                mountAndLayout(target, nil)
+                tryAgain(target)
             }
-
-            let savedFile = showsSavedFile ? pendingState.persisted.activeFile : nil
-            editorController.goBack(to: savedFile?.place) {
-                mountAndLayout(target, stack)
-            }
-            if let savedFile, savedFile.place == nil {
-                editorController.restore(verticalScrollOffset: savedFile.verticalScrollOffset)
-            }
-            updateCursorMetadata(for: target, stack: stack)
-            stack.lineNumberGutterView.needsDisplay = true
 
             let metrics = WorkspaceSwitchMetrics(
                 workspaceId: id,
                 wasWarmHit: false,
-                evictedWorkspaceId: evictedId,
-                reusedPooledShell: reusedShell,
+                evictedWorkspaceId: opened.evictedId,
+                reusedPooledShell: opened.reusedShell,
                 durationMilliseconds: Self.milliseconds(since: startInstant)
             )
             lastSwitchMetrics = metrics
@@ -827,11 +856,106 @@ public final class WorkspaceCoordinator {
         }
     }
 
+    /// Looks for a missing Workspace once more, away from the main thread, because its disk may take long to answer.
+    func tryAgain(_ session: WorkspaceSession) {
+        guard let pending = session.pendingRestoreState, pending.missing != nil, !session.isBeingRead else {
+            return
+        }
+        session.isBeingRead = true
+        let kind = session.kind
+        let readContents = readContents
+        DispatchQueue.global(qos: .userInitiated).async {
+            let contents = readContents(pending.persisted, kind)
+            DispatchQueue.main.async { [weak self] in
+                session.isBeingRead = false
+                // Meanwhile the user can have closed it, or opened another file in it.
+                guard let self, session.pendingRestoreState == pending, self.workspace(for: session.id) === session else {
+                    return
+                }
+                if session.id == self.activeWorkspaceId {
+                    self.onMissingWorkspaceRead?(session, contents)
+                } else {
+                    session.setMissing(contents.missing)
+                }
+            }
+        }
+    }
+
+    /// Mounts what was read for a Workspace that isn't in memory, or only the session when something is missing.
+    @discardableResult
+    func show(
+        _ contents: WorkspaceContents,
+        in session: WorkspaceSession,
+        stageFrame: NSRect,
+        mountAndLayout: WorkspaceMount
+    ) -> (evictedId: WorkspaceID?, reusedShell: Bool) {
+        guard case .pendingRestore(let pending) = session.residency else {
+            return (nil, false)
+        }
+        if session.kind != contents.kind {
+            session.kind = contents.kind
+            session.chromeMode = contents.kind.defaultChromeMode
+        }
+        session.worktreeSnapshot = contents.worktree
+        session.gitBranch = contents.gitBranch
+        session.setMissing(contents.missing)
+
+        if autoWatchFiles, contents.worktree != nil || contents.file != nil, let watchRoot = contents.kind.watchRootURL {
+            startWatchingIfNeeded(session: session, rootURL: watchRoot)
+        }
+        guard contents.missing == nil else {
+            mountAndLayout(session, nil)
+            return (nil, false)
+        }
+
+        let evictedId = evictLRUWorkspaceIfFull(excluding: session.id)
+        let (editorController, gutterView, reusedShell) = warmCache.shellPool.acquire(
+            frame: stageFrame,
+            chromeMode: session.chromeMode,
+            documentIO: documentIO
+        )
+        let stack = WarmWorkspaceStack(
+            editorController: editorController,
+            lineNumberGutterView: gutterView,
+            undoController: WorkspaceUndoController()
+        )
+        var savedFile: PersistedActiveFile?
+        var place: DocumentPlace?
+        if let file = contents.file {
+            show(file, in: session, stack: stack)
+            let path = CanonicalFilePath(url: file.url)
+            savedFile = pending.persisted.activeFile.flatMap { CanonicalFilePath(url: $0.url) == path ? $0 : nil }
+            place = savedFile?.place ?? session.placesByFile[path]
+        } else {
+            session.activeFileURL = nil
+            session.activeRelativePath = nil
+            session.fallbackDocumentTitle = "Untitled"
+            session.scratchDirty = false
+            stack.editorController.loadDocument(text: "", stabilize: true)
+            stack.undoController.bind(to: stack.editorController, resetHistory: true)
+            refreshSessionMetadata(for: session, stack: stack)
+        }
+
+        session.residency = .warm(stack)
+        warmCache.insert(stack, for: session.id, isRehydration: true)
+        sessionDidChange()
+
+        editorController.goBack(to: place) {
+            mountAndLayout(session, stack)
+        }
+        if let savedFile, savedFile.place == nil {
+            editorController.restore(verticalScrollOffset: savedFile.verticalScrollOffset)
+        }
+        updateCursorMetadata(for: session, stack: stack)
+        stack.lineNumberGutterView.needsDisplay = true
+        return (evictedId, reusedShell)
+    }
+
     @discardableResult
     public func selectWorkspace(
         atZeroBasedIndex index: Int,
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> WorkspaceSwitchMetrics {
         guard let target = workspace(atZeroBasedIndex: index) else {
             throw WorkspaceCoordinatorError.workspaceIndexOutOfBounds(index)
@@ -846,7 +970,7 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func selectPreviousWorkspace(
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> WorkspaceSwitchMetrics? {
         guard workspaces.count >= 2 else {
             return nil
@@ -863,7 +987,7 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func selectNextWorkspace(
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> WorkspaceSwitchMetrics? {
         guard workspaces.count >= 2 else {
             return nil
@@ -881,7 +1005,7 @@ public final class WorkspaceCoordinator {
     public func closeWorkspace(
         id: WorkspaceID,
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void,
+        mountAndLayout: WorkspaceMount,
         onEmptyWorkspaces: () -> Void
     ) throws -> WorkspaceSession? {
         guard let index = workspaces.firstIndex(where: { $0.id == id }) else {
@@ -889,6 +1013,7 @@ public final class WorkspaceCoordinator {
         }
 
         let closing = workspaces.remove(at: index)
+        recentlyUsed.removeAll { $0 == id }
         closing.stopWatchingForGood()
         releaseEditor(of: closing)
 
@@ -902,15 +1027,40 @@ public final class WorkspaceCoordinator {
             return closing
         }
 
-        let nextIndex = min(index, workspaces.count - 1)
-        let nextWorkspace = workspaces[nextIndex]
         activeWorkspaceId = nil
+        let (next, contents) = workspaceToShow(afterClosingAt: index)
         _ = try selectWorkspace(
-            id: nextWorkspace.id,
+            id: next.id,
+            contents: contents,
             stageFrame: stageFrame,
             mountAndLayout: mountAndLayout
         )
         return closing
+    }
+
+    /// The one used last that can be read, or else the first of the missing ones. Those that weren't used since the
+    /// launch come after the others, the nearest in the list first.
+    private func workspaceToShow(afterClosingAt index: Int) -> (WorkspaceSession, WorkspaceContents?) {
+        let used = recentlyUsed.reversed().compactMap(workspace(for:))
+        let unused = (workspaces[index...] + workspaces[..<index].reversed()).filter { !recentlyUsed.contains($0.id) }
+        for candidate in used + unused {
+            guard let pending = candidate.pendingRestoreState else {
+                return (candidate, nil)
+            }
+            if case .workspace = pending.missing {
+                continue
+            }
+            // A folder without its open file can still be read, and `selectWorkspace` looks for the file.
+            guard pending.missing == nil else {
+                return (candidate, nil)
+            }
+            let contents = readContents(pending.persisted, candidate.kind)
+            guard case .workspace = contents.missing else {
+                return (candidate, contents)
+            }
+            candidate.setMissing(contents.missing)
+        }
+        return (workspaces[0], nil)
     }
 
     func releaseEditor(of session: WorkspaceSession) {
@@ -945,7 +1095,7 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func closeActiveWorkspace(
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void,
+        mountAndLayout: WorkspaceMount,
         onEmptyWorkspaces: () -> Void
     ) throws -> WorkspaceSession? {
         guard let activeWorkspaceId else {
@@ -965,6 +1115,10 @@ public final class WorkspaceCoordinator {
         persistedWorkspaces.reserveCapacity(workspaces.count)
 
         for workspace in workspaces {
+            if case .pendingRestore(let pending) = workspace.residency {
+                persistedWorkspaces.append(pending.persisted)
+                continue
+            }
             guard workspace.kind.isPersistable,
                   let rootPath = workspace.kind.rootPath
             else {
@@ -991,8 +1145,8 @@ public final class WorkspaceCoordinator {
                     )
                 }
 
-            case .pendingRestore(let pending):
-                persistedActiveFile = pending.persisted.activeFile
+            case .pendingRestore:
+                continue
             }
 
             if let entry = PersistedWorkspace(
@@ -1044,7 +1198,7 @@ public final class WorkspaceCoordinator {
     @discardableResult
     public func restoreSession(
         stageFrame: NSRect,
-        mountAndLayout: (WorkspaceSession, WarmWorkspaceStack) -> Void
+        mountAndLayout: WorkspaceMount
     ) throws -> SessionRestoreOutcome {
         let loadResult = sessionStore.load()
         let snapshot = loadResult.snapshot
@@ -1054,30 +1208,19 @@ public final class WorkspaceCoordinator {
                 source: loadResult.source,
                 restoredWorkspaceIDs: [],
                 activeWorkspaceId: nil,
-                skippedMissingPaths: [],
                 diagnostics: loadResult.diagnostics
             )
         }
 
         shutdownWorkspacesOnly()
 
-        var skippedMissingPaths: [String] = []
-        var seenCanonicalPaths = Set<String>()
+        // The list is the user's, so whatever can't be read stays in it. Nobody asks the disk before a Workspace is shown.
+        var seenPaths = Set<String>()
 
-        for persisted in snapshot.workspaces {
-            guard let kind = Self.resolveExistingWorkspaceKind(atPath: persisted.rootPath) else {
-                skippedMissingPaths.append(persisted.rootPath)
-                continue
-            }
-            if let canonicalRoot = kind.canonicalRootPath,
-               !seenCanonicalPaths.insert(canonicalRoot).inserted
-            {
-                continue
-            }
-
-            let activeFileURL = persisted.activeFile.map { URL(fileURLWithPath: $0.path).standardizedFileURL }
-            let fallbackTitle = activeFileURL?.lastPathComponent
-                ?? URL(fileURLWithPath: persisted.rootPath).lastPathComponent
+        for persisted in snapshot.workspaces where seenPaths.insert(persisted.rootPath).inserted {
+            let kind = persisted.kind
+            let activeFileURL = persisted.activeFile?.url
+            let fallbackTitle = activeFileURL?.lastPathComponent ?? (persisted.rootPath as NSString).lastPathComponent
 
             let session = WorkspaceSession(
                 id: persisted.id,
@@ -1090,16 +1233,6 @@ public final class WorkspaceCoordinator {
                 isFloatingOutlineVisible: false
             )
             workspaces.append(session)
-        }
-
-        guard !workspaces.isEmpty else {
-            return SessionRestoreOutcome(
-                source: loadResult.source,
-                restoredWorkspaceIDs: [],
-                activeWorkspaceId: nil,
-                skippedMissingPaths: skippedMissingPaths,
-                diagnostics: loadResult.diagnostics
-            )
         }
 
         let desiredActiveId: WorkspaceID
@@ -1121,7 +1254,6 @@ public final class WorkspaceCoordinator {
             source: loadResult.source,
             restoredWorkspaceIDs: workspaces.map(\.id),
             activeWorkspaceId: activeWorkspaceId,
-            skippedMissingPaths: skippedMissingPaths,
             diagnostics: loadResult.diagnostics
         )
     }
@@ -1261,50 +1393,6 @@ public final class WorkspaceCoordinator {
         session.residency = .dehydrated(dehydrated)
     }
 
-    /// Returns whether it opened the file that was on screen before, and not another one from the folder.
-    private func hydrateFromPendingRestore(
-        _ pending: PendingSessionRestoreState,
-        into session: WorkspaceSession,
-        stack: WarmWorkspaceStack
-    ) throws -> Bool {
-        switch session.kind {
-        case .directory(let rootURL):
-            let snapshot = try WorktreeWalker.walk(rootURL: rootURL)
-            let canonicalRootURL = URL(fileURLWithPath: snapshot.rootPath, isDirectory: true)
-            session.worktreeSnapshot = snapshot
-            session.gitBranch = StatusStripModel.readGitBranch(workspaceRootURL: canonicalRootURL)
-
-            if let persistedFile = pending.persisted.activeFile,
-               FileManager.default.fileExists(atPath: persistedFile.path)
-            {
-                let fileURL = URL(fileURLWithPath: persistedFile.path).standardizedFileURL
-                try loadFile(fileURL, into: session, stack: stack)
-                return true
-            } else if let fallbackURL = StartupTarget.selectInitialFile(in: snapshot) {
-                try loadFile(fallbackURL, into: session, stack: stack)
-            } else {
-                session.activeFileURL = nil
-                session.activeRelativePath = nil
-                session.fallbackDocumentTitle = "Untitled"
-                session.scratchDirty = false
-                stack.editorController.loadDocument(text: "", stabilize: true)
-                stack.undoController.bind(to: stack.editorController, resetHistory: true)
-                refreshSessionMetadata(for: session, stack: stack)
-            }
-            return false
-
-        case .standaloneFile(let fileURL):
-            try loadFile(fileURL, into: session, stack: stack)
-            return true
-
-        case .scratch:
-            stack.editorController.loadDocument(text: "", stabilize: true)
-            stack.undoController.bind(to: stack.editorController, resetHistory: true)
-            refreshSessionMetadata(for: session, stack: stack)
-            return false
-        }
-    }
-
     /// Goes back to where the reader was when `fileURL` was last open in this workspace.
     func openFile(_ fileURL: URL, in session: WorkspaceSession, stack: WarmWorkspaceStack) throws {
         session.rememberPlace()
@@ -1314,17 +1402,41 @@ public final class WorkspaceCoordinator {
         sessionDidChange()
     }
 
+    /// Opens a file of a folder that has another file missing.
+    func openFile(
+        _ fileURL: URL,
+        inPlaceOfMissingFileIn session: WorkspaceSession,
+        stageFrame: NSRect,
+        mountAndLayout: WorkspaceMount
+    ) throws {
+        let file = try GalleyEditorController.read(fileURL)
+        if let missingFile = session.pendingRestoreState?.persisted.activeFile {
+            session.placesByFile[CanonicalFilePath(path: missingFile.path)] = missingFile.place
+        }
+        let contents = WorkspaceContents(
+            kind: session.kind,
+            worktree: session.worktreeSnapshot,
+            gitBranch: session.gitBranch,
+            file: file
+        )
+        show(contents, in: session, stageFrame: stageFrame, mountAndLayout: mountAndLayout)
+    }
+
     internal func loadFile(
         _ fileURL: URL,
         into session: WorkspaceSession,
         stack: WarmWorkspaceStack
     ) throws {
+        show(try GalleyEditorController.read(fileURL), in: session, stack: stack)
+    }
+
+    private func show(_ file: DocumentSnapshot, in session: WorkspaceSession, stack: WarmWorkspaceStack) {
         let previousURL = session.activeFileURL
         let sharedGuard = makeSharedDocumentIOGuard(for: previousURL, excluding: session.id)
-        try stack.editorController.loadFile(at: fileURL)
+        stack.editorController.load(file)
         sharedGuard?()
 
-        let standardized = fileURL.standardizedFileURL
+        let standardized = file.url.standardizedFileURL
         session.activeFileURL = standardized
         session.fallbackDocumentTitle = standardized.lastPathComponent
         session.scratchDirty = false
@@ -1523,21 +1635,6 @@ public final class WorkspaceCoordinator {
             return {
                 io.registerBuffer(url: otherURL, state: state)
             }
-        }
-        return nil
-    }
-
-    private static func resolveExistingWorkspaceKind(atPath path: String) -> WorkspaceKind? {
-        var st = stat()
-        guard stat(path, &st) == 0 else {
-            return nil
-        }
-        let fileType = st.st_mode & S_IFMT
-        if fileType == S_IFDIR {
-            return .directory(rootURL: URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL)
-        }
-        if fileType == S_IFREG {
-            return .standaloneFile(fileURL: URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL)
         }
         return nil
     }

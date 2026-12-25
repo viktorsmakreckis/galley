@@ -388,8 +388,11 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
     }
 
     public func loadFile(at url: URL) throws {
-        let snapshot = try Self.readSingleFD(url: url)
+        load(try Self.read(url))
+    }
 
+    func load(_ snapshot: DocumentSnapshot) {
+        let url = snapshot.url
         openRequestGeneration &+= 1
         documentLoadGeneration &+= 1
         editRevision &+= 1
@@ -1330,7 +1333,7 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
         return NSRange(location: start, length: end - start)
     }
 
-    private static func readSingleFD(url: URL) throws -> DocumentSnapshot {
+    nonisolated static func read(_ url: URL) throws -> DocumentSnapshot {
         guard url.isFileURL, !url.hasDirectoryPath else {
             throw CoordinatedDocumentIOError.invalidFileURL(url)
         }

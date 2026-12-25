@@ -63,7 +63,9 @@ public final class GalleyPaletteCommandGate: NSObject, NSWindowDelegate, NSUserI
 }
 
 @MainActor
-public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInterfaceValidations, GalleyInputContextProviding {
+public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate, NSUserInterfaceValidations,
+    GalleyInputContextProviding
+{
     public weak var windowController: MainWindowController?
     public let builtMainMenu: BuiltMainMenu
     public let router: OptionCInputRouter
@@ -115,6 +117,8 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         self.windowController = windowController
         windowController.window?.delegate = self
         syncAppearanceMenuItemStates()
+        builtMainMenu.workspaceMenu?.delegate = self
+        syncWorkspaceMenu()
 
         if installEventMonitor {
             keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -189,7 +193,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             fileURL: controller.activeFileURL,
             worktreeRootURL: controller.workspaceRootURL,
             fallbackTitle: controller.fallbackDocumentTitle,
-            hasActiveDocument: controller.activeWorkspace != nil
+            hasActiveDocument: controller.hasOpenDocument
         )
     }
 
@@ -206,7 +210,7 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
         }
         return CommandRuntimeState(
             focusContext: focusContext,
-            hasActiveDocument: controller.activeWorkspace != nil,
+            hasActiveDocument: controller.hasOpenDocument,
             hasConflict: controller.hasDocumentConflict,
             hasMarkedText: controller.editorController.textView.hasMarkedText(),
             openWorkspaceCount: controller.workspaces.count
@@ -226,9 +230,14 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
     }
 
     public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        guard let action = item.action,
-              let descriptor = registry.descriptor(forSelector: NSStringFromSelector(action))
-        else {
+        guard let action = item.action else {
+            return false
+        }
+        if action == #selector(selectWorkspaceWithoutShortcut(_:)) {
+            // Being in the second or a later place takes as many Workspaces as switching to the next one.
+            return validateCommand(.nextWorkspace)
+        }
+        guard let descriptor = registry.descriptor(forSelector: NSStringFromSelector(action)) else {
             return false
         }
         if let menuItem = item as? NSMenuItem,
@@ -245,6 +254,48 @@ public final class GalleyInputCoordinator: NSObject, NSWindowDelegate, NSUserInt
             builtMainMenu.menuItem(for: preference.commandId)?.state =
                 (preference == activePreference) ? .on : .off
         }
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === builtMainMenu.workspaceMenu {
+            syncWorkspaceMenu()
+        }
+    }
+
+    /// Gives every open Workspace an item with its name. Only the first nine have a shortcut.
+    func syncWorkspaceMenu() {
+        guard let menu = builtMainMenu.workspaceMenu, let controller = windowController else {
+            return
+        }
+        let titles = controller.workspaceCoordinator.titles
+        let activeIndex = controller.workspaceCoordinator.activeWorkspaceIndex
+        let slots = CommandId.workspaceSlots.compactMap(builtMainMenu.menuItem(for:))
+        for (index, item) in slots.enumerated() {
+            item.isHidden = index >= titles.count
+            item.title = index < titles.count ? titles[index] : registry.descriptor(for: CommandId.workspaceSlots[index]).title
+            item.state = index == activeIndex ? .on : .off
+        }
+        // Two lines with nothing between them would look broken.
+        if let first = slots.first, menu.index(of: first) > 0 {
+            menu.items[menu.index(of: first) - 1].isHidden = titles.isEmpty
+        }
+
+        let withoutShortcut = menu.items.filter { $0.action == #selector(selectWorkspaceWithoutShortcut(_:)) }
+        withoutShortcut.forEach(menu.removeItem)
+        guard titles.count > slots.count, let last = slots.last else {
+            return
+        }
+        for index in slots.count..<titles.count {
+            let item = NSMenuItem(title: titles[index], action: #selector(selectWorkspaceWithoutShortcut(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = index == activeIndex ? .on : .off
+            menu.insertItem(item, at: menu.index(of: last) + 1 + index - slots.count)
+        }
+    }
+
+    @objc func selectWorkspaceWithoutShortcut(_ sender: NSMenuItem) {
+        windowController?.selectWorkspaceAtIndexAction(sender.tag)
     }
 
     public func validateCommandViaResponderChain(

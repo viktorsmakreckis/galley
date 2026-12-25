@@ -241,25 +241,6 @@ final class SessionPersistenceAndPlaceTests: FileLifecycleTestCase {
 
     // MARK: - The session file
 
-    private func launch(_ arguments: [String], on desk: Desk) throws -> GalleyAppDelegate {
-        let keymap = desk.url("keymap.json")
-        try Data("{}".utf8).write(to: keymap)
-        let delegate = GalleyAppDelegate(
-            configuration: .parse(arguments: [
-                "--session-file", desk.url("app-session.json").path, "--keymap-file", keymap.path
-            ] + arguments),
-            launchStart: .now
-        )
-        let menu = NSApplication.shared.mainMenu
-        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        addTeardownBlock { @MainActor in
-            delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-            delegate.windowController?.close()
-            NSApplication.shared.mainMenu = menu
-        }
-        return delegate
-    }
-
     private func savedFiles(on desk: Desk) -> [String] {
         let session = SessionStore(fileURL: desk.url("app-session.json")).load().snapshot
         return session.workspaces.map { workspace in

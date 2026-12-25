@@ -535,11 +535,11 @@ final class WorkspaceTests: XCTestCase {
         let cmdW = try synthesizeKeyEvent(characters: "w", modifiers: [.command], windowNumber: window.windowNumber)
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 2)
-        XCTAssertEqual(controller.activeWorkspaceId, ws3.id)
+        XCTAssertEqual(controller.activeWorkspaceId, ws1.id, "the one used last")
 
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 1)
-        XCTAssertEqual(controller.activeWorkspaceId, ws1.id)
+        XCTAssertEqual(controller.activeWorkspaceId, ws3.id)
 
         XCTAssertTrue(controller.chromeRootView.performKeyEquivalent(with: cmdW))
         XCTAssertEqual(controller.workspaces.count, 0)
@@ -646,7 +646,6 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(restoreOutcome.source, .loadedFile)
         XCTAssertEqual(restoreOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id, wsD.id])
         XCTAssertEqual(restoreOutcome.activeWorkspaceId, wsB.id)
-        XCTAssertTrue(restoreOutcome.skippedMissingPaths.isEmpty)
 
         XCTAssertTrue(controller2.workspaces[0].isPendingRestore)
         XCTAssertTrue(controller2.workspaces[1].isWarm)
@@ -672,8 +671,10 @@ final class WorkspaceTests: XCTestCase {
         try FileManager.default.removeItem(at: dirD)
         let controller3 = try makeWindowController(sessionStore: store, warmCapacity: 6)
         let partialOutcome = try controller3.restoreSession()
-        XCTAssertEqual(partialOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id])
-        XCTAssertEqual(partialOutcome.skippedMissingPaths.count, 1)
+        XCTAssertEqual(partialOutcome.restoredWorkspaceIDs, [wsA.id, wsB.id, wsD.id], "a missing folder stays in the list")
+        let savedAgain = try controller3.saveSession()
+        XCTAssertEqual(savedAgain.workspaces.map(\.id), [wsA.id, wsB.id, wsD.id])
+        XCTAssertEqual(savedAgain.workspaces[2], resaved.workspaces[2], "with the place in its file")
     }
 
     func testDeepLineScrollRestorationOnHostile50kBothRehydrationAndRelaunch() throws {
