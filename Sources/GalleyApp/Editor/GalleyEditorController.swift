@@ -2214,12 +2214,14 @@ public final class GalleyEditorController: NSObject, NSTextStorageDelegate, NSTe
 
             let layoutManager = textView.galleyTextLayoutManager
             // AppKit scrolls to the caret next. Where the text above it has no layout, AppKit would go by a guess and could
-            // leave a page that shows the caret already.
+            // leave a page that shows the caret already. In a long document only the text near the page counts, because
+            // Replace All can change every line.
             let nearby = documentState.currentPlan.viewportUTF16Range.nsRange
             for dirty in coalesced where NSIntersectionRange(dirty, nearby).length > 0 {
-                let end = min(NSMaxRange(dirty), savedSelection.location)
-                if end > dirty.location,
-                   let aboveCaret = makeTextRange(for: NSRange(location: dirty.location, length: end - dirty.location))
+                let changed = textView.staysLaidOut ? dirty : NSIntersectionRange(dirty, nearby)
+                let end = min(NSMaxRange(changed), savedSelection.location)
+                if end > changed.location,
+                   let aboveCaret = makeTextRange(for: NSRange(location: changed.location, length: end - changed.location))
                 {
                     layoutManager.ensureLayout(for: aboveCaret)
                 }

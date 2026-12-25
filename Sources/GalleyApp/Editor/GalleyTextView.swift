@@ -463,7 +463,7 @@ public final class GalleyTextView: NSTextView {
     /// off screen by itself, and laying them out again would take longer with every line.
     nonisolated static let fullLayoutLimit = (characters: 100_000, lines: 2_000)
 
-    private var staysLaidOut: Bool {
+    var staysLaidOut: Bool {
         galleyTextStorage.length <= Self.fullLayoutLimit.characters
             && documentState.engine.bridge.lineCount <= Self.fullLayoutLimit.lines
     }
